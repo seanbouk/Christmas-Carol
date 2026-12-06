@@ -1,25 +1,42 @@
 #!/usr/bin/env bash
-# Boot a Saturn build headless in Yabause (emulated BIOS, so no BIOS file needed) and grab
-# screenshots. A quick smoke test, not an accuracy check.
-# Usage (WSL): bash saturn/shots.sh build/saturn/lightdemo.cue OUTDIR [count] [interval]
+# Boot a Saturn build headless and grab screenshots.
+# Usage (WSL): bash saturn/shots.sh build/saturn/room.cue OUTDIR [count] [interval] [first_delay]
+#   EMU=mednafen (default): accurate; needs ~/.mednafen/firmware/mpr-17933.bin; boot ~15 s
+#   EMU=yabause: emulated BIOS, no BIOS file needed; a smoke test only
 set -uo pipefail
 CUE="$(realpath "$1")"
 OUT="$(realpath -m "$2")"
 COUNT="${3:-6}"
 INTERVAL="${4:-1.5}"
+EMU="${EMU:-mednafen}"
+if [ "$EMU" = mednafen ]; then FIRST="${5:-16}"; else FIRST="${5:-1.5}"; fi
 mkdir -p "$OUT"
 TMP="$(mktemp -d)"
 cp "${CUE%.cue}.iso" "$CUE" "$TMP/"
 rm -f "$OUT"/shot*.png
+DISC="$TMP/$(basename "$CUE")"
 
-env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 800x600x24" bash -c '
-  yabause -a -nb -ns --iso="$1" >/dev/null 2>&1 &
+if [ "$EMU" = mednafen ]; then
+  # 1x scale in a 320x224 window, so the root window is the Saturn screen
+  CMD=(/usr/games/mednafen -sound 0 -video.fs 0 -ss.xscale 1 -ss.yscale 1 -ss.stretch 0 "$DISC")
+  GEOM="320x224"
+  SCREEN="320x224x24"
+else
+  CMD=(yabause -a -nb -ns --iso="$DISC")
+  GEOM="640x448+0+52"
+  SCREEN="800x600x24"
+fi
+
+env -u WAYLAND_DISPLAY SDL_AUDIODRIVER=dummy xvfb-run -a -s "-screen 0 $SCREEN" bash -c '
+  out="$1"; count="$2"; interval="$3"; first="$4"; geom="$5"; shift 5
+  "$@" >/dev/null 2>&1 &
   pid=$!
-  for i in $(seq 1 "$3"); do
-    sleep "$4"
-    import -window root -crop 640x448+0+52 "$2/shot$i.png"
+  sleep "$first"
+  for i in $(seq 1 "$count"); do
+    import -window root -crop "$geom" +repage "$out/shot$i.png"
+    sleep "$interval"
   done
   kill $pid
-' _ "$TMP/$(basename "$CUE")" "$OUT" "$COUNT" "$INTERVAL"
+' _ "$OUT" "$COUNT" "$INTERVAL" "$FIRST" "$GEOM" "${CMD[@]}"
 rm -rf "$TMP"
 ls "$OUT"

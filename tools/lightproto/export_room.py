@@ -1,0 +1,173 @@
+"""Export everything the Saturn room program needs as C arrays: geometry, lighting links,
+a baked visibility grid for the hand-held candle, and lookup tables.
+
+Writes saturn/room/gen/room_data.{c,h}. Positions are Q10 (1024 = 1 m).
+"""
+import math
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(__file__))
+from run import World, TEX_K  # noqa: E402
+from raycast import occluded  # noqa: E402
+from scene import ROOM  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.path.join(ROOT, "saturn", "room", "gen")
+
+Q = 1024
+CANDLE_Y = 1.20            # the candle is carried at a fixed height
+CANDLE_RADIUS = 0.06
+GRID_STEP = 0.25
+GRID_X0, GRID_Z0 = 0.0, 0.0
+LUT_SIZE = 4096            # falloff LUT indexed by distance^2 in 1/64 m^2
+
+# Furniture footprints the player can't walk into (x0, z0, x1, z1), before padding.
+OBSTACLES = [
+    (3.30, 2.00, 4.40, 2.80),   # table
+    (0.75, 1.00, 1.50, 1.60),   # chair
+    (0.00, 2.60, 0.50, 3.80),   # cupboard
+    (1.55, 0.00, 3.45, 0.85),   # fireplace + hearth
+]
+PLAYER_RADIUS = 0.30
+
+
+def carray(ctype, name, arr, per_line=16):
+    arr = np.asarray(arr).reshape(-1)
+    body = "\n".join("    " + ", ".join(str(int(v)) for v in arr[i:i + per_line]) + ","
+                     for i in range(0, len(arr), per_line))
+    return f"const {ctype} {name}[{len(arr)}] = {{\n{body}\n}};\n"
+
+
+def bake_visibility(world):
+    """Soft visibility (0..3) from each candle grid point to each vertex."""
+    W, _, D = ROOM
+    gx = int(round((W - GRID_X0) / GRID_STEP)) + 1
+    gz = int(round((D - GRID_Z0) / GRID_STEP)) + 1
+    o = world.vprobe
+    nv = len(o)
+    samples = world.light_samples * CANDLE_RADIUS * 0.8
+    vis = np.zeros((gz, gx, nv), np.uint8)
+    for iz in range(gz):
+        for ix in range(gx):
+            c = np.array([GRID_X0 + ix * GRID_STEP, CANDLE_Y, GRID_Z0 + iz * GRID_STEP])
+            lp = c[None, None] + samples[:, None]            # (S,1,3)
+            v = (lp - o[None]).reshape(-1, 3)
+            dist = np.linalg.norm(v, axis=1)
+            d = v / np.maximum(dist, 1e-6)[:, None]
+            oo = np.tile(o, (len(samples), 1))
+            blocked = occluded(oo, d, dist - 1e-3, world.quads).reshape(len(samples), nv)
+            vis[iz, ix] = np.round((1 - blocked.mean(0)) * 3).astype(np.uint8)
+    return gx, gz, vis
+
+
+def pack2(vis):
+    """Pack 2-bit values, 4 per byte, low bits first, per grid cell."""
+    gz, gx, nv = vis.shape
+    stride = (nv + 3) // 4
+    padded = np.zeros((gz, gx, stride * 4), np.uint8)
+    padded[..., :nv] = vis
+    p = padded.reshape(gz, gx, stride, 4)
+    return stride, (p[..., 0] | (p[..., 1] << 2) | (p[..., 2] << 4) | (p[..., 3] << 6)).astype(np.uint8)
+
+
+def main():
+    t0 = time.time()
+    world = World()
+    d = world.data
+    faces = world.faces
+    fi = d["face_info"]                       # nu, nv, patch_base, vert_base
+    nf, nv, np_ = len(faces), len(world.vpos), len(d["patch_cluster"])
+
+    face_vert_start = list(fi[:, 3]) + [nv]
+    face_quad_start = list(fi[:, 2]) + [np_]
+    face_axis = [f["axis"] for f in faces]
+    face_sign = [f["sign"] for f in faces]
+    face_coord = [round(f["coord"] * Q) for f in faces]
+    vert_face = np.zeros(nv, np.uint8)
+    for k in range(nf):
+        vert_face[face_vert_start[k]:face_vert_start[k + 1]] = k
+
+    corners = d["patch_corners"]               # v00, v10, v01, v11
+    quad_verts = corners[:, [0, 1, 3, 2]]      # VDP1 order A, B, C, D
+    quad_colour = np.clip(np.round(d["patch_albedo_f"] * TEX_K), 0, 31).astype(np.uint8)
+
+    adj = np.full((nv, 4), 0xFFFF, np.uint16)
+    fill = np.zeros(nv, int)
+    for p in range(np_):
+        for v in corners[p]:
+            adj[v, fill[v]] = p
+            fill[v] += 1
+
+    gx, gz, vis = bake_visibility(world)
+    stride, packed = pack2(vis)
+
+    r2 = CANDLE_RADIUS ** 2
+    d2 = (np.arange(LUT_SIZE) + 0.5) / 64.0
+    lut = np.clip(np.round(65536.0 / (np.sqrt(d2) * (d2 + r2))), 0, 2**31 - 1).astype(np.int64)
+
+    sin_table = np.round(np.sin(np.arange(1024) * 2 * np.pi / 1024) * 16384).astype(np.int16)
+
+    pad = PLAYER_RADIUS
+    obst = np.array([[round((a - pad) * Q), round((b - pad) * Q), round((c + pad) * Q), round((e + pad) * Q)]
+                     for a, b, c, e in OBSTACLES])
+
+    os.makedirs(OUT, exist_ok=True)
+    arrays = [
+        # lighting system
+        ("uint32_t", "room_link_start", d["link_start"]),
+        ("uint16_t", "room_link_cluster", d["link_cluster"]),
+        ("int16_t", "room_link_weight", d["link_weight"]),
+        ("uint16_t", "room_patch_cluster", d["patch_cluster"]),
+        ("int16_t", "room_patch_share", d["patch_share"]),
+        ("int16_t", "room_patch_albedo", d["patch_albedo"]),
+        # geometry
+        ("int16_t", "room_vert_pos", np.round(world.vpos * Q).astype(np.int32)),
+        ("uint8_t", "room_vert_face", vert_face),
+        ("uint16_t", "room_vert_patches", adj),
+        ("uint8_t", "room_face_axis", face_axis),
+        ("int8_t", "room_face_sign", face_sign),
+        ("int16_t", "room_face_coord", face_coord),
+        ("uint16_t", "room_face_vert_start", face_vert_start),
+        ("uint16_t", "room_face_quad_start", face_quad_start),
+        ("uint16_t", "room_quad_verts", quad_verts),
+        ("uint8_t", "room_quad_colour", quad_colour),
+        ("int16_t", "room_obstacles", obst),
+        # candle
+        ("uint8_t", "room_candle_vis", packed),
+        ("int32_t", "room_candle_falloff", lut),
+        # maths
+        ("int16_t", "room_sin", sin_table),
+    ]
+    with open(os.path.join(OUT, "room_data.h"), "w") as f:
+        f.write("/* Generated by tools/lightproto/export_room.py; do not edit. */\n")
+        f.write("#ifndef ROOM_DATA_H\n#define ROOM_DATA_H\n#include <stdint.h>\n\n")
+        defs = dict(ROOM_NUM_PATCHES=np_, ROOM_NUM_CLUSTERS=int(d["nclusters"]),
+                    ROOM_NUM_LINKS=len(d["link_cluster"]), ROOM_NUM_VERTS=nv, ROOM_NUM_FACES=nf,
+                    ROOM_NUM_QUADS=np_, ROOM_NUM_OBSTACLES=len(OBSTACLES),
+                    ROOM_W=round(ROOM[0] * Q), ROOM_H=round(ROOM[1] * Q), ROOM_D=round(ROOM[2] * Q),
+                    ROOM_PLAYER_RADIUS=round(PLAYER_RADIUS * Q),
+                    ROOM_CANDLE_Y=round(CANDLE_Y * Q), ROOM_GRID_X0=round(GRID_X0 * Q),
+                    ROOM_GRID_Z0=round(GRID_Z0 * Q), ROOM_GRID_STEP=round(GRID_STEP * Q),
+                    ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE)
+        for k, v in defs.items():
+            f.write(f"#define {k} {v}\n")
+        f.write("\n")
+        for ctype, name, arr in arrays:
+            f.write(f"extern const {ctype} {name}[{np.asarray(arr).size}];\n")
+        f.write("\n#endif\n")
+    with open(os.path.join(OUT, "room_data.c"), "w") as f:
+        f.write('/* Generated by tools/lightproto/export_room.py; do not edit. */\n#include "room_data.h"\n\n')
+        for ctype, name, arr in arrays:
+            f.write(carray(ctype, name, arr))
+    size = sum(np.asarray(a).size * {"uint8_t": 1, "int8_t": 1, "int16_t": 2, "uint16_t": 2,
+                                     "int32_t": 4, "uint32_t": 4}[t] for t, _, a in arrays)
+    print(f"wrote {OUT}: {nv} verts, {np_} quads, {nf} faces, vis grid {gx}x{gz} "
+          f"({packed.size // 1024} KiB), total ~{size // 1024} KiB, {time.time() - t0:.1f}s")
+
+
+if __name__ == "__main__":
+    main()

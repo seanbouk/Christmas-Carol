@@ -38,6 +38,23 @@ wsl -- bash saturn/shots.sh build/saturn/lightdemo.cue out/shots   # headless Ya
 
 `saturn/lightdemo` shows the room's floor from above as VDP1 gouraud quads, one per lighting patch. The slave runs `lt_sweep()` on the full room data non-stop. A candle switches on and off every 4 s (or on the A button), and the screen shows the slave's sweep rate.
 
+`saturn/room` is the first-person room: walk around carrying the candle, at 30 fps in Mednafen.
+
+```
+python tools/lightproto/bake.py
+python tools/lightproto/export_room.py      # geometry, links, candle visibility grid -> saturn/room/gen/
+wsl -- bash saturn/build.sh room
+```
+
+Controls: D-pad up/down to walk, left/right to turn, L/R to strafe. With no input it walks a loop by itself; START goes back to that demo walk, or toggles the HUD while it's running. The HUD shows fps, bounce sweeps/s, quads drawn and per-stage master timings.
+
+How a frame works:
+- The master lights only vertices of quads that survive near-plane and screen culling. It refreshes the slave's per-patch candle light a quarter of the vertices at a time, since the slave only sweeps ~15–20×/s.
+- Candle shadows come from a baked visibility grid: 21×19 candle positions at hand height, 2 bits per vertex, blended bilinearly.
+- The slave sweeps the bounce light, then averages it onto vertices for the master.
+- **SH-2 performance rule:** there's no barrel shifter, so signed `>> n` turns into a slow helper call. Hot code uses only unsigned shifts, signed `>> 16`, and the high word of 32×32→64 multiplies. That took the frame from 12 to 30 fps.
+- Gouraud tables are written directly after `vdp1_sync_wait()`, alternating between two VRAM halves. Queuing them on the DMA queue let the VDP1 draw with stale tables.
+
 For accurate testing use Mednafen (needs a Saturn BIOS dumped from your own console, e.g. `mpr-17933.bin` in its `firmware/` folder; never commit it) or real hardware. Yabause's built-in BIOS emulation is only a smoke test.
 
 ## What the prototype established
