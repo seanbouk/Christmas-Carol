@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Build a Saturn program in WSL. Usage (from Windows): wsl -d Ubuntu-24.04 -- bash saturn/build.sh [program]
+#
+# The repo path has a space in it, which make can't cope with, so this mirrors the sources
+# into ~/xmas-build, builds there, and copies the .iso/.cue back to build/saturn/.
+set -euo pipefail
+PROGRAM="${1:-lightdemo}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="$HOME/xmas-build"
+
+source "$HOME/.yaul.env"
+
+mkdir -p "$WORK"
+rsync -a --delete --exclude build/ "$REPO/saturn/$PROGRAM/" "$WORK/$PROGRAM/"
+cp "$REPO"/src/lighting/*.c "$REPO"/src/lighting/*.h "$WORK/$PROGRAM/"
+
+make -C "$WORK/$PROGRAM" -j"$(nproc)"
+
+mkdir -p "$REPO/build/saturn"
+cp "$WORK/$PROGRAM/$PROGRAM.iso" "$WORK/$PROGRAM/$PROGRAM.cue" "$REPO/build/saturn/"
+echo "built: build/saturn/$PROGRAM.cue"
