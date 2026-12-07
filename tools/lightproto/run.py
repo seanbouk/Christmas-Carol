@@ -108,10 +108,10 @@ class Lighting:
 # ----------------------------------------------------------------- scene + direct light
 
 class World:
-    def __init__(self):
-        self.faces = build_scene()
+    def __init__(self, npz=None, scene_kwargs=None):
+        self.faces = build_scene(**(scene_kwargs or {}))
         self.quads = Quads(self.faces)
-        self.data = np.load(os.path.join(ROOT, "data", "room_light.npz"))
+        self.data = np.load(npz or os.path.join(ROOT, "data", "room_light.npz"))
         d = self.data
         self.vpos, self.vnrm, self.vprobe = d["vert_pos"], d["vert_nrm"], d["vert_probe"]
         self.corners = d["patch_corners"]

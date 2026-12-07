@@ -74,7 +74,8 @@ def _cut_hidden(faces, solids):
     return out
 
 
-def build_scene():
+def build_scene(cupboard_gap=0.0):
+    """cupboard_gap: pull the cupboard off the left wall by this much (metres)."""
     W, H, D = ROOM
     f = []
     solids = []
@@ -108,7 +109,8 @@ def build_scene():
     solid((0.75, 0.00, 1.00), (0.90, 1.10, 1.60), "fabric", skip=("-y",))
 
     # Cupboard against the left wall.
-    solid((0.00, 0.00, 2.60), (0.50, 1.90, 3.80), "wood", skip=("-x", "-y"))
+    g = cupboard_gap
+    solid((0.00 + g, 0.00, 2.60), (0.50 + g, 1.90, 3.80), "wood", skip=("-x", "-y"))
 
     # Floor, walls and ceiling also lose the parts covered by furniture.
     return _cut_hidden(f, solids)

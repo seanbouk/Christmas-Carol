@@ -115,10 +115,10 @@ def cluster_of_hit(faces, face_info, quad, point):
     return out
 
 
-def bake():
+def bake(scene_kwargs=None, out=OUT, quiet=False):
     t0 = time.time()
     rng = np.random.default_rng(SEED)
-    faces = build_scene()
+    faces = build_scene(**(scene_kwargs or {}))
     quads = Quads(faces)
     P, face_info, nverts, nclusters, cluster_face = build_model(faces)
     npatch = len(P["face"])
@@ -194,9 +194,9 @@ def bake():
         return np.clip(np.round(np.asarray(x) * 32768), 0, 32767).astype(np.int16)
 
     vpos, vnrm, vprobe = vertex_positions(faces, face_info, nverts)
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     np.savez_compressed(
-        OUT,
+        out,
         link_start=np.array(starts, dtype=np.uint32),
         link_cluster=np.array(link_c, dtype=np.uint16),
         link_weight=q15(link_w),
@@ -218,7 +218,7 @@ def bake():
           f"mean {captured.mean() * 100:.1f}%  worst {captured.min() * 100:.1f}%")
     print(f"mean form-factor sum {F.sum(1).mean():.3f} (1.0 = closed, less = lost to back faces)")
     mem = nl * 4 + (npatch + 1) * 4 + npatch * (2 + 2 + 6 + 6 + 6) + nclusters * 6
-    print(f"runtime data ~{mem / 1024:.1f} KiB   bake {time.time() - t0:.1f}s -> {OUT}")
+    print(f"runtime data ~{mem / 1024:.1f} KiB   bake {time.time() - t0:.1f}s -> {out}")
 
 
 if __name__ == "__main__":
