@@ -169,7 +169,7 @@ main(void)
 #ifndef NO_SLAVE
         if (_sweeps == 0) cpu_dual_slave_notify();   /* until the slave reports in */
 #endif
-        if ((_digital.pressed.raw & PERIPHERAL_DIGITAL_START) != 0) {
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_START) != 0) {
             if (manual) manual = false; else hud = !hud;
         }
 
@@ -274,7 +274,7 @@ _blocked(int32_t x, int32_t z)
 static void
 _update_camera(bool *manual, uint32_t frame)
 {
-    const uint16_t held = _digital.held.raw;
+    const uint16_t held = _digital.pressed.raw;   /* libyaul: "pressed" = down now, "held" = went down this frame */
     const uint16_t moves = PERIPHERAL_DIGITAL_UP | PERIPHERAL_DIGITAL_DOWN | PERIPHERAL_DIGITAL_LEFT |
                            PERIPHERAL_DIGITAL_RIGHT | PERIPHERAL_DIGITAL_L | PERIPHERAL_DIGITAL_R;
     if ((held & moves) != 0) *manual = true;
