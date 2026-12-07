@@ -43,12 +43,14 @@
 #define ORDER_SYSTEM_CLIP 0
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
-#define CMDT_COUNT (NQ + 3)
+#define CMDT_COUNT (NQ + 3 + 16 + 3)   /* room quads + arm + flame */
 
 #define NBUCKETS 256
 #define BUCKET_SHIFT 5             /* Q10 z >> 5 -> 1/32 m buckets, 8 m deep */
 #define SLICES 4                   /* candle light for the slave: 1/SLICES of vertices per frame */
 
+#define ARM_FLAME_R 174          /* body frame, Q10: 0.17 m right */
+#define ARM_FLAME_F 461          /* 0.45 m forward (height comes from ROOM_CANDLE_Y) */
 #define CANDLE_I8 435              /* intensity 1.7, Q8 */
 static const uint32_t _candle_col[3] = { 256, 159, 77 };  /* warm, Q8 */
 static const uint32_t _ambient[3] = { 102, 123, 184 };    /* faint night blue, Q12 */
@@ -58,6 +60,7 @@ static int16_t _direct[NP * 3] __uncached;     /* master -> slave */
 static int16_t _indirect[NP * 3] __uncached;   /* slave's patch bounce */
 static uint16_t _vind[NV * 3] __uncached;      /* slave -> master: bounce per vertex */
 static volatile uint32_t _sweeps __uncached;
+static int16_t _cl_shared[ROOM_NUM_CLUSTERS * 3] __uncached;   /* slave -> master: cluster radiosity */
 static int16_t _cluster_out[ROOM_NUM_CLUSTERS * 3];
 static int32_t _cluster_acc[ROOM_NUM_CLUSTERS * 3];
 static lt_system _sys;
@@ -89,7 +92,7 @@ typedef struct {
 
 static quad_out_t _quads[NQ];
 static uint16_t _bucket_head[NBUCKETS];
-static vdp1_gouraud_table_t _gouraud[NQ] __aligned(16);
+static vdp1_gouraud_table_t _gouraud[NQ + 32] __aligned(16);
 static uint32_t _gouraud_half;
 
 static vdp1_cmdt_list_t *_cmdt_list;
@@ -138,6 +141,9 @@ static void _emit(void);
 
 static inline int32_t _sin(int32_t a) { return room_sin[a & 1023]; }
 static inline int32_t _cos(int32_t a) { return room_sin[(a + 256) & 1023]; }
+static inline uint16_t _gouraud_colour(const uint8_t *scale, const uint8_t *m);
+static void _arm_init(void);
+static void _arm_update(void);
 
 int
 main(void)
@@ -180,6 +186,7 @@ main(void)
     dbgio_dev_font_load();
 
     _init_vdp1();
+    _arm_init();
 
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.47 us, wraps at 293 ms */
     cpu_dual_comm_mode_set(CPU_DUAL_ENTRY_ICI);
@@ -220,6 +227,7 @@ main(void)
         _transform();
         const uint16_t t2 = cpu_frt_count_get();
         quads = _build_quads();
+        _arm_update();
         const uint16_t t3 = cpu_frt_count_get();
         _emit();
         const uint16_t t4 = cpu_frt_count_get();
@@ -265,7 +273,8 @@ user_init(void)
     smpc_peripheral_init();
     vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_NONE, VDP2_TVMD_HORZ_NORMAL_A, VDP2_TVMD_VERT_224);
     vdp2_scrn_back_color_set(VDP2_VRAM_ADDR(3, 0x01FFFE), RGB1555(1, 0, 0, 0));
-    vdp2_sprite_priority_set(0, 6);
+    vdp2_sprite_priority_set(0, 6);   /* room, arm: colour-calculated (halved) */
+    vdp2_sprite_priority_set(1, 7);   /* flame (palette pixels, PR=1): not halved */
     vdp_sync_vblank_in_set(_vblank_in_handler, NULL);
     vdp_sync_vblank_out_set(_vblank_out_handler, NULL);
     vdp2_tvmd_display_set();
@@ -280,6 +289,7 @@ _slave_entry(void)
 {
     while (true) {
         lt_sweep(&_sys);
+        for (uint32_t i = 0; i < ROOM_NUM_CLUSTERS * 3; i++) _cl_shared[i] = _cluster_out[i];
 
         /* average each vertex's surrounding patches, so the master reads 3 values per vertex */
         for (uint32_t v = 0; v < NV; v++) {
@@ -355,9 +365,9 @@ _update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
 
     /* the candle is held in front, a little to the right and below the eye */
     const int32_t s = _sin(_yaw), c = _cos(_yaw);
-    _candle[0] = _cam_x + (360 * s + 190 * c) / 16384;
+    _candle[0] = _cam_x + (ARM_FLAME_F * s + ARM_FLAME_R * c) / 16384;   /* the flame */
     _candle[1] = ROOM_CANDLE_Y;
-    _candle[2] = _cam_z + (-360 * c + 190 * s) / 16384;
+    _candle[2] = _cam_z + (-ARM_FLAME_F * c + ARM_FLAME_R * s) / 16384;
 
     static uint32_t seed = 12345;   /* flicker */
     seed = seed * 1103515245u + 12345u;
@@ -463,6 +473,276 @@ _lit(uint32_t v)
         t->lit = _frame_tag;
     }
     return t->scale;
+}
+
+
+/* ---------------------------------------------------------------- Scrooge's arm + candle flame
+ *
+ * A lit moving object test. The arm lives in the "body frame" (right, up, forward from the eye,
+ * turning with yaw, not pitch) and is lit by the flame directly, by the room's bounce light via
+ * an "ambient cube" probe (the slave's cluster radiosity gathered into six directional buckets
+ * at the forearm each frame), and by the ambient term. The flame is drawn with palette colours
+ * at a higher VDP2 sprite priority so it escapes the x2/VDP2 halving: full brightness.
+ */
+#define ARM_MAXV 40
+#define ARM_MAXQ 16
+#define FLAME_LAYERS 3
+#define FLAME_CRAM 0x100
+
+static int32_t _probe[6][3];                  /* ambient cube (+x,-x,+y,-y,+z,-z), Q12 light */
+static int32_t _armb[ARM_MAXV][3];            /* body-frame position, Q10 (right, up, forward) */
+static int32_t _armn[ARM_MAXV][3];            /* body-frame normal, Q12 */
+static uint8_t _armq[ARM_MAXQ][4];
+static uint8_t _armc[ARM_MAXQ][3];            /* colour, x1 5-bit */
+static uint32_t _arm_nv, _arm_nq;
+static int32_t _arm_probe_b[3];               /* probe point, body frame Q10 */
+
+typedef struct {
+    int16_vec2_t pts[4];
+    uint16_t g[4];
+    uint16_t colour;
+    uint8_t gouraud;     /* 0: flame (palette, no gouraud) */
+} extra_t;
+
+static extra_t _extra[ARM_MAXQ + FLAME_LAYERS];
+static uint32_t _n_extra;
+
+static uint32_t
+_arm_vert(double r, double u, double f, double nr, double nu, double nf)
+{
+    const uint32_t i = _arm_nv++;
+    _armb[i][0] = (int32_t)(r * 1024.0); _armb[i][1] = (int32_t)(u * 1024.0); _armb[i][2] = (int32_t)(f * 1024.0);
+    _armn[i][0] = (int32_t)(nr * 4096.0); _armn[i][1] = (int32_t)(nu * 4096.0); _armn[i][2] = (int32_t)(nf * 4096.0);
+    return i;
+}
+
+static void
+_arm_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d, const uint8_t *col)
+{
+    const uint32_t q = _arm_nq++;
+    _armq[q][0] = (uint8_t)a; _armq[q][1] = (uint8_t)b; _armq[q][2] = (uint8_t)c; _armq[q][3] = (uint8_t)d;
+    _armc[q][0] = col[0]; _armc[q][1] = col[1]; _armc[q][2] = col[2];
+}
+
+/* Axis-aligned box in the body frame; only faces that face the eye are kept (the arm never
+ * moves relative to the eye, so this is decided once). */
+static void
+_arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const uint8_t *col)
+{
+    const double c[3] = { cx, cy, cz }, h[3] = { hx, hy, hz };
+    for (int k = 0; k < 3; k++) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            const int u = (k + 1) % 3, v = (k + 2) % 3;
+            if (sgn * c[k] + h[k] >= 0.0 && sgn * c[k] > -h[k]) {
+                /* eye (origin) is on the outer side of this face only if sgn*(0 - (c+sgn*h)) > 0 */
+            }
+            const double plane = c[k] + sgn * h[k];
+            if (sgn * (0.0 - plane) <= 0.0) continue;   /* eye behind this face: cull */
+            uint32_t idx[4];
+            const int su[4] = { -1, 1, 1, -1 }, sv[4] = { -1, -1, 1, 1 };
+            for (int i = 0; i < 4; i++) {
+                double p[3], n[3] = { 0, 0, 0 };
+                p[k] = plane;
+                p[u] = c[u] + su[i] * h[u];
+                p[v] = c[v] + sv[i] * h[v];
+                n[k] = sgn;
+                idx[i] = _arm_vert(p[0], p[1], p[2], n[0], n[1], n[2]);
+            }
+            _arm_quad(idx[0], idx[1], idx[2], idx[3], col);
+        }
+    }
+}
+
+/* init-time only (no libm sqrt here) */
+static double
+_sqrt_init(double x)
+{
+    double r = x > 1.0 ? x : 1.0;
+    for (int i = 0; i < 40; i++) r = 0.5 * (r + x / r);
+    return r;
+}
+
+static void
+_arm_init(void)
+{
+    /* Base colours stay <= 8 here (<= 16 once doubled for x2/VDP2): above that the add-only
+     * gouraud can't darken them fully, and in dim light all three channels clamp to the same
+     * grey, losing any colour bleed. White reads as light grey in neutral light and brightens
+     * towards full near the flame. */
+    static const uint8_t sleeve[3] = { 8, 8, 8 }, flesh[3] = { 8, 6, 4 }, tallow[3] = { 8, 8, 6 };
+    const double fy = (ROOM_CANDLE_Y - EYE_Y) / 1024.0;        /* flame height relative to the eye */
+
+    /* forearm: diamond cross-section, only the top two faces (all that's ever seen) */
+    const double E[3] = { 0.36, fy - 0.26, 0.22 }, Wr[3] = { 0.18, fy - 0.11, 0.40 };
+    double a[3] = { Wr[0] - E[0], Wr[1] - E[1], Wr[2] - E[2] };
+    double al = _sqrt_init(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    a[0] /= al; a[1] /= al; a[2] /= al;
+    double left[3] = { -a[2], 0.0, a[0] };                       /* cross(a, up) */
+    double ll = _sqrt_init(left[0] * left[0] + left[2] * left[2]);
+    left[0] /= ll; left[2] /= ll;
+    const double right[3] = { -left[0], 0.0, -left[2] };
+    double top[3] = { a[1] * right[2] - a[2] * right[1], a[2] * right[0] - a[0] * right[2],
+                      a[0] * right[1] - a[1] * right[0] };           /* cross(a, right) */
+    double tl = _sqrt_init(top[0] * top[0] + top[1] * top[1] + top[2] * top[2]);
+    top[0] /= tl; top[1] /= tl; top[2] /= tl;
+    const double re = 0.06, rw = 0.042;   /* a baggy sleeve */
+    const uint32_t et = _arm_vert(E[0] + top[0] * re, E[1] + top[1] * re, E[2] + top[2] * re, top[0], top[1], top[2]);
+    const uint32_t el = _arm_vert(E[0] + left[0] * re, E[1], E[2] + left[2] * re, left[0], 0, left[2]);
+    const uint32_t er = _arm_vert(E[0] + right[0] * re, E[1], E[2] + right[2] * re, right[0], 0, right[2]);
+    const uint32_t wt = _arm_vert(Wr[0] + top[0] * rw, Wr[1] + top[1] * rw, Wr[2] + top[2] * rw, top[0], top[1], top[2]);
+    const uint32_t wl = _arm_vert(Wr[0] + left[0] * rw, Wr[1], Wr[2] + left[2] * rw, left[0], 0, left[2]);
+    const uint32_t wr = _arm_vert(Wr[0] + right[0] * rw, Wr[1], Wr[2] + right[2] * rw, right[0], 0, right[2]);
+    _arm_quad(et, wt, wl, el, sleeve);
+    _arm_quad(et, er, wr, wt, sleeve);
+
+    /* hand: a flesh cube; candle: a tallow stick rising from it to the flame */
+    _arm_box(0.17, fy - 0.095, 0.445, 0.035, 0.035, 0.035, flesh);
+    _arm_box(0.17, fy - 0.035, 0.45, 0.010, 0.025, 0.010, tallow);
+
+    _arm_probe_b[0] = (int32_t)((E[0] + Wr[0]) * 512.0);        /* mid-forearm */
+    _arm_probe_b[1] = (int32_t)((E[1] + Wr[1]) * 512.0);
+    _arm_probe_b[2] = (int32_t)((E[2] + Wr[2]) * 512.0);
+
+    /* flame colours: outer orange, yellow, near-white core */
+    volatile uint16_t * const cram = (volatile uint16_t *)VDP2_CRAM_ADDR(FLAME_CRAM);
+    cram[0] = RGB1555(1, 31, 12, 2).raw;
+    cram[1] = RGB1555(1, 31, 24, 6).raw;
+    cram[2] = RGB1555(1, 31, 31, 22).raw;
+}
+
+static inline void
+_body_to_world(const int32_t *b, int32_t s, int32_t c, int32_t *w)
+{
+    w[0] = _cam_x + (b[0] * c + b[2] * s) / 16384;
+    w[1] = EYE_Y + b[1];
+    w[2] = _cam_z + (b[0] * s - b[2] * c) / 16384;
+}
+
+/* Gather the room's bounce light at a point into the six-direction ambient cube. */
+static void
+_arm_probe(const int32_t *p)
+{
+    int64_t acc[6][3];
+    memset(acc, 0, sizeof(acc));
+    for (uint32_t c = 0; c < ROOM_NUM_CLUSTERS; c++) {
+        const int16_t *cp = &room_cluster_pos[c * 3];
+        const int32_t v[3] = { cp[0] - p[0], cp[1] - p[1], cp[2] - p[2] };   /* probe -> cluster */
+        const int32_t comp = v[room_cluster_axis[c]];
+        const int32_t ndot = room_cluster_sign[c] > 0 ? -comp : comp;      /* cluster faces the probe? */
+        if (ndot <= 0) continue;
+        uint32_t idx = (uint32_t)(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) >> 14;
+        if (idx >= ROOM_FALLOFF_SIZE) idx = ROOM_FALLOFF_SIZE - 1;
+        /* A * cos_c / (pi d^2) * direction, in Q18 */
+        const int64_t g = ((int64_t)room_cluster_area[c] * ndot * room_probe_lut[idx]) >> 20;
+        for (uint32_t j = 0; j < 3; j++) {
+            const int32_t vj = v[j];
+            const uint32_t bucket = j * 2 + (vj < 0);
+            const int64_t gj = (g * (vj < 0 ? -vj : vj)) >> 10;
+            for (uint32_t k = 0; k < 3; k++)
+                acc[bucket][k] += ((int64_t)_cl_shared[c * 3 + k] * gj) >> 18;
+        }
+    }
+    for (uint32_t b = 0; b < 6; b++)
+        for (uint32_t k = 0; k < 3; k++)
+            _probe[b][k] = (int32_t)(acc[b][k] > 32767 ? 32767 : acc[b][k]);
+}
+
+static bool
+_project_world(const int32_t *w, int16_t *sx, int16_t *sy, int32_t *zout)
+{
+    const int32_t dx = w[0] - _cam_x, dy = w[1] - EYE_Y, dz = w[2] - _cam_z;
+    const int32_t x = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
+    const int32_t y = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
+    const int32_t z = (_m[2][0] * dx + _m[2][1] * dy + _m[2][2] * dz) >> 16;
+    *zout = z;
+    if (z < NEAR_Z) return false;
+    cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+    const int32_t inv = (int32_t)cpu_divu_quotient_get();
+    int32_t px = (x * inv) >> 16, py = -((y * inv) >> 16);
+    if (px > COORD_LIMIT) px = COORD_LIMIT; else if (px < -COORD_LIMIT) px = -COORD_LIMIT;
+    if (py > COORD_LIMIT) py = COORD_LIMIT; else if (py < -COORD_LIMIT) py = -COORD_LIMIT;
+    *sx = (int16_t)px;
+    *sy = (int16_t)py;
+    return true;
+}
+
+/* Light, project and queue the arm, candle and flame (drawn after the room, always in front). */
+static void
+_arm_update(void)
+{
+    const int32_t s = _sin(_yaw), c = _cos(_yaw);
+    int32_t w[3];
+    _body_to_world(_arm_probe_b, s, c, w);
+    _arm_probe(w);
+
+    static int16_t sx[ARM_MAXV], sy[ARM_MAXV];
+    static uint8_t sc[ARM_MAXV][3];
+    static bool ok[ARM_MAXV];
+    for (uint32_t i = 0; i < _arm_nv; i++) {
+        int32_t z;
+        _body_to_world(_armb[i], s, c, w);
+        ok[i] = _project_world(w, &sx[i], &sy[i], &z);
+        const int32_t nx = (_armn[i][0] * c + _armn[i][2] * s) / 16384, ny = _armn[i][1];
+        const int32_t nz = (_armn[i][0] * s - _armn[i][2] * c) / 16384;
+        /* direct from the flame (no shadowing) */
+        uint32_t e = 0;
+        const int32_t vx = _candle[0] - w[0], vy = _candle[1] - w[1], vz = _candle[2] - w[2];
+        const int32_t ndotv = (nx * vx + ny * vy + nz * vz) / 4096;
+        if (ndotv > 0) {
+            uint32_t idx = (uint32_t)(vx * vx + vy * vy + vz * vz) >> 14;
+            if (idx >= ROOM_FALLOFF_SIZE) idx = ROOM_FALLOFF_SIZE - 1;
+            e = (uint32_t)(((int64_t)((_candle_i8 * ndotv) << 9) * (room_candle_falloff[idx] << 1)) >> 32);
+        }
+        /* ambient cube by normal */
+        const uint32_t wx = (uint32_t)(nx * nx) >> 12, wy = (uint32_t)(ny * ny) >> 12, wz = (uint32_t)(nz * nz) >> 12;
+        const uint32_t bx = nx > 0 ? 0 : 1, by = ny > 0 ? 2 : 3, bz = nz > 0 ? 4 : 5;
+        for (uint32_t k = 0; k < 3; k++) {
+            const uint32_t direct = (e * _candle_col[k]) >> 8;
+            const uint32_t bounce = (wx * (uint32_t)_probe[bx][k] + wy * (uint32_t)_probe[by][k] +
+                                     wz * (uint32_t)_probe[bz][k]) >> 12;
+            uint32_t l = _view == VIEW_DIRECT ? direct : _view == VIEW_BOUNCE ? bounce
+                       : direct + bounce + _ambient[k];
+            if (l > 32767) l = 32767;
+            sc[i][k] = _scale_lut[l >> 4];
+        }
+    }
+
+    _n_extra = 0;
+    for (uint32_t q = 0; q < _arm_nq; q++) {
+        const uint8_t *qv = _armq[q];
+        if (!ok[qv[0]] || !ok[qv[1]] || !ok[qv[2]] || !ok[qv[3]]) continue;
+        extra_t *x = &_extra[_n_extra++];
+        uint8_t m2[3];
+        for (uint32_t k = 0; k < 3; k++) m2[k] = (uint8_t)(_armc[q][k] * 2 > 31 ? 31 : _armc[q][k] * 2);
+        for (uint32_t i = 0; i < 4; i++) {
+            x->pts[i].x = sx[qv[i]];
+            x->pts[i].y = sy[qv[i]];
+            x->g[i] = _gouraud_colour(sc[qv[i]], m2);
+        }
+        x->colour = (uint16_t)(0x8000 | (m2[2] << 10) | (m2[1] << 5) | m2[0]);
+        x->gouraud = 1;
+    }
+
+    /* flame: three nested flickering diamonds, palette colours (escape the VDP2 halving) */
+    int16_t fx, fy;
+    int32_t fz;
+    if (_project_world(_candle, &fx, &fy, &fz)) {
+        static uint32_t seed = 777;
+        seed = seed * 1103515245u + 12345u;
+        const int32_t flick = 220 + (int32_t)((seed >> 16) % 72);          /* 0.86..1.14, Q8 */
+        const int32_t H = (FOCAL * 58 / fz) * flick / 256, Wd = FOCAL * 22 / fz;
+        static const int32_t layer[FLAME_LAYERS] = { 256, 174, 97 };      /* Q8 scales */
+        for (uint32_t k = 0; k < FLAME_LAYERS; k++) {
+            extra_t *x = &_extra[_n_extra++];
+            const int32_t h = H * layer[k] / 256, wd = Wd * layer[k] / 256 + 1;
+            x->pts[0].x = fx;      x->pts[0].y = (int16_t)(fy - h * 3 / 4);
+            x->pts[1].x = (int16_t)(fx + wd); x->pts[1].y = fy;
+            x->pts[2].x = fx;      x->pts[2].y = (int16_t)(fy + h / 4);
+            x->pts[3].x = (int16_t)(fx - wd); x->pts[3].y = fy;
+            x->colour = (uint16_t)((1u << 14) | (FLAME_CRAM + k));   /* sprite register 1 (priority 7) */
+            x->gouraud = 0;
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- geometry */
@@ -658,6 +938,24 @@ _emit(void)
             slot++;
         }
     }
+    /* the arm, candle and flame: always in front */
+    static const vdp1_cmdt_draw_mode_t flame_mode = { .cc_mode = 0 };
+    for (uint32_t i = 0; i < _n_extra; i++) {
+        const extra_t *x = &_extra[i];
+        vdp1_cmdt_t *c = &cmdts[ORDER_FIRST_QUAD + slot];
+        memset(c, 0, sizeof(*c));
+        vdp1_cmdt_polygon_set(c);
+        vdp1_cmdt_color_set(c, (rgb1555_t) { .raw = x->colour });
+        vdp1_cmdt_vtx_set(c, x->pts);
+        if (x->gouraud) {
+            vdp1_cmdt_draw_mode_set(c, mode);
+            vdp1_cmdt_gouraud_base_set(c, (uint32_t)&gbase[slot]);
+            for (uint32_t k = 0; k < 4; k++) _gouraud[slot].colors[k].raw = x->g[k];
+        } else {
+            vdp1_cmdt_draw_mode_set(c, flame_mode);
+        }
+        slot++;
+    }
     vdp1_cmdt_end_set(&cmdts[ORDER_FIRST_QUAD + slot]);
     _cmdt_list->count = ORDER_FIRST_QUAD + slot + 1;
 
@@ -684,6 +982,7 @@ _init_vdp1(void)
     vdp1_env_t env;
     vdp1_env_default_init(&env);
     env.erase_color = RGB1555(1, 0, 0, 0);
+    env.color_mode = VDP1_ENV_COLOR_MODE_RGB_PALETTE;   /* RGB pixels and palette pixels mixed */
     vdp1_env_set(&env);
 
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
@@ -720,7 +1019,7 @@ _set_double(bool on)
     if (on) {
         /* sprite colour calc: condition "priority <= 7" (always), ratio 16/32 against the
          * back screen, which is black */
-        r->spctl = (r->spctl & ~0x3700) | (0 << 12) | (7 << 8);
+        r->spctl = (r->spctl & ~0x3700) | (0 << 12) | (6 << 8);   /* calc when priority <= 6 */
         r->ccrsa = (r->ccrsa & ~0x001F) | 16;
         r->ccctl |= 0x0040;   /* SPCCEN */
     } else {

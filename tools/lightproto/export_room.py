@@ -19,7 +19,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "saturn", "room", "gen")
 
 Q = 1024
-CANDLE_Y = 1.20            # the candle is carried at a fixed height
+CANDLE_Y = 1.50            # the candle is held out just below eye level (in view)
 CANDLE_RADIUS = 0.06
 GRID_STEP = 0.25
 GRID_X0, GRID_Z0 = 0.0, 0.0
@@ -138,12 +138,33 @@ def main():
             adj[v, fill[v]] = p
             fill[v] += 1
 
+    # Clusters (the bounce senders): centre, normal and area, so moving objects (Scrooge's
+    # arm, later the ghost) can gather the slave's bounce light into a light probe.
+    ncl = int(d["nclusters"])
+    pc = d["patch_cluster"]
+    pcen = world.vpos[corners].mean(axis=1)
+    parea = np.array([np.linalg.norm(world.vpos[c[1]] - world.vpos[c[0]]) *
+                      np.linalg.norm(world.vpos[c[2]] - world.vpos[c[0]]) for c in corners])
+    carea = np.zeros(ncl)
+    np.add.at(carea, pc, parea)
+    ccen = np.zeros((ncl, 3))
+    np.add.at(ccen, pc, pcen * parea[:, None])
+    ccen /= np.maximum(carea, 1e-9)[:, None]
+    cl_face = np.zeros(ncl, int)
+    cl_face[pc] = d["patch_face"]
+    cl_axis = np.array([faces[k]["axis"] for k in cl_face], np.uint8)
+    cl_sign = np.array([faces[k]["sign"] for k in cl_face], np.int8)
+
     gx, gz, vis = bake_visibility(world)
     stride, packed = pack2(vis)
 
     r2 = CANDLE_RADIUS ** 2
     d2 = (np.arange(LUT_SIZE) + 0.5) / 64.0
     lut = np.clip(np.round(65536.0 / (np.sqrt(d2) * (d2 + r2))), 0, 2**31 - 1).astype(np.int64)
+
+    # light-probe gather LUT: 1/(pi d^4) * 2^20, d clamped to >= 0.3 m, indexed like the falloff LUT
+    d2p = np.maximum((np.arange(LUT_SIZE) + 0.5) / 64.0, 0.09)
+    probe_lut = np.clip(np.round(2 ** 20 / (np.pi * d2p * d2p)), 0, 2 ** 31 - 1).astype(np.int64)
 
     sin_table = np.round(np.sin(np.arange(1024) * 2 * np.pi / 1024) * 16384).astype(np.int16)
 
@@ -176,9 +197,14 @@ def main():
         ("uint16_t", "room_quad_tex_w", np.array(tex_w, np.uint16)),
         ("uint8_t", "room_quad_tex_h", np.array(tex_h, np.uint8)),
         ("int16_t", "room_obstacles", obst),
+        ("int16_t", "room_cluster_pos", np.round(ccen * Q).astype(np.int32)),
+        ("uint8_t", "room_cluster_axis", cl_axis),
+        ("int8_t", "room_cluster_sign", cl_sign),
+        ("uint16_t", "room_cluster_area", np.clip(np.round(carea * 256), 1, 65535).astype(np.uint32)),   # Q8 m^2
         # candle
         ("uint8_t", "room_candle_vis", packed),
         ("int32_t", "room_candle_falloff", lut),
+        ("int32_t", "room_probe_lut", probe_lut),
         # maths
         ("int16_t", "room_sin", sin_table),
     ]

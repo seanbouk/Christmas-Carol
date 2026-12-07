@@ -112,7 +112,7 @@ def build_scene(cupboard_gap=0.0):
 
     # Cupboard against the left wall.
     g = cupboard_gap
-    solid((0.00 + g, 0.00, 2.60), (0.50 + g, 1.90, 3.80), "wood", skip=("-x", "-y"))
+    solid((0.00 + g, 0.00, 2.60), (0.50 + g, 1.90, 3.80), "wardrobe", skip=("-x", "-y"))
 
     # Floor, walls and ceiling also lose the parts covered by furniture.
     return _apply_edges(_cut_hidden(f, solids))
@@ -160,14 +160,14 @@ def flat_albedo(mat, p):
     y, x, z = p[:, 1], p[:, 0], p[:, 2]
     out = np.empty((len(p), 3))
     if mat == "wall":
-        out[:] = (0.27, 0.395, 0.295)                       # wallpaper
+        out[:] = (0.20, 0.44, 0.22)                         # wallpaper
         out[y < 0.9] = (0.33, 0.21, 0.12)                   # panelling
         out[np.abs(y - 0.9) < 0.06] = (0.42, 0.28, 0.15)    # rail
         firebox = (z < 0.01) & (x > 2.05) & (x < 2.95) & (y < 1.10)
         out[firebox] = (0.10, 0.09, 0.08)
     else:
         flat = {"floor": (0.42, 0.27, 0.15), "ceiling": (0.72, 0.69, 0.62), "stone": (0.55, 0.53, 0.50),
-                "wood": (0.34, 0.21, 0.11), "fabric": (0.48, 0.13, 0.11)}
+                "wood": (0.34, 0.21, 0.11), "fabric": (0.48, 0.13, 0.11), "wardrobe": (0.56, 0.11, 0.08)}
         out[:] = flat.get(mat, (0.5, 0.5, 0.5))
     return out
 
@@ -187,8 +187,8 @@ def albedo(mat, p):
         out[gap] *= 0.35
     elif mat == "wall":
         stripe = (np.floor((x + z) / 0.12) % 2) == 0
-        out[:] = np.array([0.24, 0.36, 0.27])
-        out[stripe] = np.array([0.30, 0.43, 0.32])
+        out[:] = np.array([0.17, 0.40, 0.19])
+        out[stripe] = np.array([0.23, 0.48, 0.25])
         dado = y < 0.9
         out[dado] = np.array([0.33, 0.21, 0.12]) * (0.9 + 0.1 * np.sin(x * 20 + z * 20))[dado, None]
         rail = np.abs(y - 0.9) < 0.03
@@ -204,6 +204,8 @@ def albedo(mat, p):
         out[:] = np.array([0.55, 0.53, 0.50]) * (0.85 + 0.25 * _hash(bx * 3.7 + by))[:, None]
     elif mat == "wood":
         out[:] = np.array([0.34, 0.21, 0.11]) * (0.85 + 0.15 * np.sin((x + z) * 30 + y * 5))[:, None]
+    elif mat == "wardrobe":
+        out[:] = np.array([0.56, 0.11, 0.08]) * (0.85 + 0.15 * np.sin((x + z) * 30 + y * 5))[:, None]
     elif mat == "fabric":
         out[:] = np.array([0.48, 0.13, 0.11]) * (0.9 + 0.1 * np.sin(x * 60) * np.sin(z * 60))[:, None]
     else:

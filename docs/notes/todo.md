@@ -20,6 +20,15 @@
 - Sharp texture changes must still be quad edges (the add-only gouraud uses the quad's average colour); otherwise bright texels in a mixed quad don't darken enough. Handled by edge loops in split.json.
 - The ceiling is the brightest material, so it can't reach black under x2/VDP2 (a pale band at the top of the view). A darker, smoke-stained ceiling would fix it.
 
+## Lessons from the arm test (2026-12-07)
+- **x2/VDP2 caps VDP1 at 50% brightness.** Anything that must be bright (flame, ghost glow) is drawn with palette pixels on sprite priority 7, which VDP2 doesn't colour-calculate (rooms and objects use priority 6). Flame colours live at CRAM 0x100.
+- **Base colour <= 16 in VDP1's doubled space** for anything that must go dark *and* keep colour: above that, dim light clamps all three channels to the same grey. Moving objects use colours <= 8 before doubling.
+- **Moving objects get room bounce from an ambient-cube probe:** six directional buckets gathered each frame from the slave's cluster radiosity (about 130 clusters). Cheap, and it works for the ghost later.
+- Under a warm candle, green walls bounce fairly neutral light. Strong colour bleed needs either strongly coloured surfaces near the object or a whiter light.
+
+## Level build: things to fix before the real map
+- **Cut faces get their own grid origin.** The hidden-face cut breaks a wall into arbitrary strips (e.g. a thin band at mantel height), and each strip starts its own 0.8 m grid, so rows don't line up with the wall above and below. Fix in the build: snap every piece of a plane to one shared world grid, and merge slivers into neighbours.
+
 ## Decided
 - x2 VDP1 brightness halved by VDP2 colour calculation is the shading system.
 - VDP1 runs in variable mode capped at 30 Hz (the auto mode cut off nearest quads on heavy frames).
