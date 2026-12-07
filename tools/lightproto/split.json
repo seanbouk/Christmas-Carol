@@ -1,0 +1,17 @@
+{
+  "_comment": "How surfaces are cut into quads (metres). Each quad is also a lighting patch: its corners are the only points that get light, and VDP1 blends between them. Clusters are the coarser groups the bounce light is sent from. Change these and rebuild; see docs/experiments/adaptive-quads.",
+  "patch": 0.8,
+  "cluster": 1.6,
+  "materials": {
+    "ceiling": 1.6
+  },
+  "edges": {
+    "_comment": "Edge loops: always cut these materials at these world coordinates (metres). Needed where a texture changes sharply (the add-only gouraud uses the quad's average colour).",
+    "wall": {
+      "y": [
+        0.84,
+        0.96
+      ]
+    }
+  }
+}

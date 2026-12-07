@@ -3,6 +3,8 @@
 Everything is axis-aligned boxes, so every surface is a quad, which matches VDP1's native primitive.
 Units are metres. y is up. The fireplace is on the z=0 wall; the camera looks at it from near z=4.5.
 """
+import os
+
 import numpy as np
 
 # Face record: normal axis, plane coordinate, normal sign, the two in-plane axes (u, v),
@@ -113,7 +115,35 @@ def build_scene(cupboard_gap=0.0):
     solid((0.00 + g, 0.00, 2.60), (0.50 + g, 1.90, 3.80), "wood", skip=("-x", "-y"))
 
     # Floor, walls and ceiling also lose the parts covered by furniture.
-    return _cut_hidden(f, solids)
+    return _apply_edges(_cut_hidden(f, solids))
+
+
+def _apply_edges(faces):
+    """Cut faces along the edge loops in split.json (sharp texture/material changes must be
+    quad edges, because the add-only gouraud works from each quad's average colour)."""
+    import json
+    with open(os.path.join(os.path.dirname(__file__), "split.json")) as fh:
+        edges = json.load(fh).get("edges", {})
+    axes = {"x": 0, "y": 1, "z": 2}
+    out = []
+    for f in faces:
+        rule = edges.get(f["mat"], {})
+        cu, cv = [], []
+        for ax_name, coords in rule.items():
+            ax = axes.get(ax_name)
+            if ax == f["ua"]:
+                cu += coords
+            elif ax == f["va"]:
+                cv += coords
+        (lu, lv), (hu, hv) = f["lo"], f["hi"]
+        us = [lu] + sorted(c for c in cu if lu + 1e-6 < c < hu - 1e-6) + [hu]
+        vs = [lv] + sorted(c for c in cv if lv + 1e-6 < c < hv - 1e-6) + [hv]
+        for a, b in zip(us, us[1:]):
+            for c, d in zip(vs, vs[1:]):
+                g = dict(f)
+                g["lo"], g["hi"] = (a, c), (b, d)
+                out.append(g)
+    return out
 
 
 # ---------------------------------------------------------------- materials (albedo 0..1)

@@ -83,6 +83,7 @@ typedef struct {
     int16_vec2_t pts[4];
     uint16_t g[4];
     uint16_t colour;
+    uint16_t quad;                 /* source quad, for its texture */
     uint16_t next;
 } quad_out_t;
 
@@ -104,9 +105,9 @@ static volatile uint32_t _vb_total;   /* never reset: movement is scaled by vbla
 static bool _double;
 
 /* Debug views (X cycles). The flat ones colour each quad by an id so you can see the geometry. */
-enum { VIEW_NORMAL, VIEW_QUADS, VIEW_CLUSTERS, VIEW_FACES, VIEW_DIRECT, VIEW_BOUNCE, VIEW_COUNT };
+enum { VIEW_NORMAL, VIEW_FLAT, VIEW_QUADS, VIEW_CLUSTERS, VIEW_FACES, VIEW_DIRECT, VIEW_BOUNCE, VIEW_COUNT };
 static const char *const _view_names[VIEW_COUNT] = {
-    "normal", "quads (=patches)", "clusters (senders)", "faces", "direct only", "bounce only"
+    "textured", "flat colour", "quads (=patches)", "clusters (senders)", "faces", "direct only", "bounce only"
 };
 static uint32_t _view = VIEW_NORMAL;
 static uint8_t _qcol2[ROOM_NUM_QUADS * 3];
@@ -601,6 +602,7 @@ _build_quads(void)
             }
 
             o->colour = (uint16_t)(0x8000 | (m[2] << 10) | (m[1] << 5) | m[0]);
+            o->quad = (uint16_t)q;
             if (_view == VIEW_QUADS || _view == VIEW_CLUSTERS || _view == VIEW_FACES) {
                 const uint32_t id = _view == VIEW_QUADS ? q : (_view == VIEW_CLUSTERS ? room_patch_cluster[q] : f);
                 const uint32_t h = (id + 1) * 2654435761u;
@@ -622,6 +624,12 @@ static void
 _emit(void)
 {
     static const vdp1_cmdt_draw_mode_t mode = { .cc_mode = 4 };   /* gouraud */
+    /* textured: RGB texels + gouraud; texels all have the MSB set, so nothing is transparent */
+    static const vdp1_cmdt_draw_mode_t tex_mode = {
+        .cc_mode = 4, .color_mode = VDP1_CMDT_CM_RGB_32768,
+        .trans_pixel_disable = 1, .end_code_disable = 1
+    };
+    const bool textured = _view == VIEW_NORMAL || _view == VIEW_DIRECT || _view == VIEW_BOUNCE;
     vdp1_cmdt_t *cmdts = &_cmdt_list->cmdts[0];
     uint32_t slot = 0;
     /* alternate halves so we never overwrite tables the VDP1 may still be drawing with */
@@ -632,9 +640,18 @@ _emit(void)
         for (uint16_t i = _bucket_head[b]; i != 0xFFFF; i = _quads[i].next) {
             const quad_out_t *o = &_quads[i];
             vdp1_cmdt_t *c = &cmdts[ORDER_FIRST_QUAD + slot];
-            vdp1_cmdt_polygon_set(c);
-            vdp1_cmdt_color_set(c, (rgb1555_t) { .raw = o->colour });
-            vdp1_cmdt_draw_mode_set(c, mode);
+            memset(c, 0, sizeof(*c));
+            if (textured) {
+                const uint32_t qi = o->quad;
+                vdp1_cmdt_distorted_sprite_set(c);
+                vdp1_cmdt_draw_mode_set(c, tex_mode);
+                vdp1_cmdt_char_base_set(c, (vdp1_vram_t)((uintptr_t)_vram.texture_base + room_quad_tex_off[qi] * 2u));
+                vdp1_cmdt_char_size_set(c, room_quad_tex_w[qi], room_quad_tex_h[qi]);
+            } else {
+                vdp1_cmdt_polygon_set(c);
+                vdp1_cmdt_color_set(c, (rgb1555_t) { .raw = o->colour });
+                vdp1_cmdt_draw_mode_set(c, mode);
+            }
             vdp1_cmdt_vtx_set(c, o->pts);
             vdp1_cmdt_gouraud_base_set(c, (uint32_t)&gbase[slot]);
             for (uint32_t k = 0; k < 4; k++) _gouraud[slot].colors[k].raw = o->g[k];
@@ -670,13 +687,19 @@ _init_vdp1(void)
     vdp1_env_set(&env);
 
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
-    vdp1_vram_partitions_set(CMDT_COUNT + 8, 0x40000, 2048, 256);
+    /* command tables, a big texture area for the per-quad textures, two halves of 1024
+     * gouraud tables, CLUT space */
+    vdp1_vram_partitions_set(CMDT_COUNT + 8, 0x60000, 2048, 256);
 
     /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
      * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list
      * (always the nearest quads) whenever a frame took more than 1/60 s: the flickering holes. */
     vdp1_sync_interval_set(-2);
     vdp1_vram_partitions_get(&_vram);
+
+    /* upload every quad's texture once; they never change */
+    _Static_assert(ROOM_TEX_BYTES <= 0x60000, "quad textures exceed the VDP1 texture area");
+    memcpy(_vram.texture_base, room_tex, ROOM_TEX_BYTES);
 
     _cmdt_list = vdp1_cmdt_list_alloc(CMDT_COUNT);
     memset(&_cmdt_list->cmdts[0], 0, sizeof(vdp1_cmdt_t) * CMDT_COUNT);

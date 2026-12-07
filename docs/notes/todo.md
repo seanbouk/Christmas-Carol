@@ -13,6 +13,13 @@
 - T-junctions where cut faces meet with different vertex grids (possible cracks and lighting seams).
 - Untextured quads get only a few gouraud steps on dark materials (x2/VDP2 doubled them). Textures will hide most of the banding.
 
+## Status (2026-12-07): coarse quads + textures
+- Quads are 0.8 m (ceiling 1.6 m), set in `tools/lightproto/split.json` along with edge loops. Room: 368 quads / 904 verts (was 941 / 1625).
+- Every quad has its own baked texture (32 texels/m, 252 KiB RGB in VDP1 VRAM), drawn as a distorted sprite with gouraud.
+- Demo walk: a solid 30 fps, ~20 ms master, ~105-170 quads drawn, bounce ~33 sweeps/s.
+- Sharp texture changes must still be quad edges (the add-only gouraud uses the quad's average colour); otherwise bright texels in a mixed quad don't darken enough. Handled by edge loops in split.json.
+- The ceiling is the brightest material, so it can't reach black under x2/VDP2 (a pale band at the top of the view). A darker, smoke-stained ceiling would fix it.
+
 ## Decided
 - x2 VDP1 brightness halved by VDP2 colour calculation is the shading system.
 - VDP1 runs in variable mode capped at 30 Hz (the auto mode cut off nearest quads on heavy frames).

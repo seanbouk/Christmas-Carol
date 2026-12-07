@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from run import World, TEX_K  # noqa: E402
 from raycast import occluded  # noqa: E402
-from scene import ROOM, flat_albedo  # noqa: E402
+from scene import ROOM, albedo  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "saturn", "room", "gen")
@@ -24,6 +24,8 @@ CANDLE_RADIUS = 0.06
 GRID_STEP = 0.25
 GRID_X0, GRID_Z0 = 0.0, 0.0
 LUT_SIZE = 4096            # falloff LUT indexed by distance^2 in 1/64 m^2
+TEX_BUDGET = 360 * 1024    # bytes of VDP1 VRAM for quad textures (RGB 16-bit)
+TEX_MAX_DENSITY = 32       # texels per metre at most
 
 # Furniture footprints the player can't walk into (x0, z0, x1, z1), before padding.
 OBSTACLES = [
@@ -93,14 +95,41 @@ def main():
 
     corners = d["patch_corners"]               # v00, v10, v01, v11
     quad_verts = corners[:, [0, 1, 3, 2]]      # VDP1 order A, B, C, D
-    # flat colour per material zone, sampled at each patch centre
-    centres = world.vpos[corners].mean(axis=1)
-    flat = np.zeros((np_, 3))
+    # One texture per quad, baked from the procedural materials over exactly that quad's patch
+    # of surface (VDP1 sprites show their whole texture, there are no UVs). Texels are stored at
+    # double brightness for the x2/VDP2 system. The quad's mean colour drives the gouraud.
     pf = d["patch_face"]
-    for k in range(nf):
-        m = pf == k
-        flat[m] = flat_albedo(faces[k]["mat"], centres[m])
-    quad_colour = np.clip(np.round(flat * TEX_K), 0, 31).astype(np.uint8)
+    vpos = world.vpos
+    lens = []
+    for q in range(np_):
+        f = faces[pf[q]]
+        a, b, c = vpos[corners[q, 0]], vpos[corners[q, 1]], vpos[corners[q, 2]]   # v00, v10, v01
+        lens.append((np.linalg.norm(b - a), np.linalg.norm(c - a)))
+    lens = np.array(lens)
+    density = min(TEX_MAX_DENSITY, math.sqrt(TEX_BUDGET / 2 / (lens[:, 0] * lens[:, 1]).sum()) * 0.9)
+    tex_chunks, tex_off, tex_w, tex_h, means = [], [], [], [], []
+    off = 0
+    for q in range(np_):
+        f = faces[pf[q]]
+        lu, lv = lens[q]
+        w = int(min(504, max(8, 8 * math.ceil(lu * density / 8))))
+        h = int(min(255, max(4, round(lv * density))))
+        a, b, c = vpos[corners[q, 0]], vpos[corners[q, 1]], vpos[corners[q, 2]]
+        tx = (np.arange(w) + 0.5) / w
+        ty = (np.arange(h) + 0.5) / h
+        pts = a[None, None] + tx[None, :, None] * (b - a)[None, None] + ty[:, None, None] * (c - a)[None, None]
+        alb = albedo(f["mat"], pts.reshape(-1, 3)).reshape(h, w, 3)
+        t5 = np.clip(np.round(alb * TEX_K * 2), 0, 31).astype(np.uint16)          # doubled
+        rgb = 0x8000 | (t5[..., 2] << 10) | (t5[..., 1] << 5) | t5[..., 0]
+        tex_chunks.append(rgb.ravel())
+        tex_off.append(off)
+        tex_w.append(w)
+        tex_h.append(h)
+        means.append(t5.reshape(-1, 3).mean(0) / 2)                              # back to x1 units
+        off += w * h
+    tex = np.concatenate(tex_chunks).astype(np.uint16)
+    quad_colour = np.clip(np.round(np.array(means)), 0, 31).astype(np.uint8)
+    print(f"textures: {density:.1f} texels/m, {tex.size * 2 // 1024} KiB")
 
     adj = np.full((nv, 4), 0xFFFF, np.uint16)
     fill = np.zeros(nv, int)
@@ -142,6 +171,10 @@ def main():
         ("uint16_t", "room_face_quad_start", face_quad_start),
         ("uint16_t", "room_quad_verts", quad_verts),
         ("uint8_t", "room_quad_colour", quad_colour),
+        ("uint16_t", "room_tex", tex),
+        ("uint32_t", "room_quad_tex_off", np.array(tex_off, np.uint32)),
+        ("uint16_t", "room_quad_tex_w", np.array(tex_w, np.uint16)),
+        ("uint8_t", "room_quad_tex_h", np.array(tex_h, np.uint8)),
         ("int16_t", "room_obstacles", obst),
         # candle
         ("uint8_t", "room_candle_vis", packed),
@@ -159,7 +192,8 @@ def main():
                     ROOM_PLAYER_RADIUS=round(PLAYER_RADIUS * Q),
                     ROOM_CANDLE_Y=round(CANDLE_Y * Q), ROOM_GRID_X0=round(GRID_X0 * Q),
                     ROOM_GRID_Z0=round(GRID_Z0 * Q), ROOM_GRID_STEP=round(GRID_STEP * Q),
-                    ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE)
+                    ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE,
+                    ROOM_TEX_BYTES=int(tex.size * 2))
         for k, v in defs.items():
             f.write(f"#define {k} {v}\n")
         f.write("\n")

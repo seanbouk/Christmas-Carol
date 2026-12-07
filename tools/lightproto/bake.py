@@ -21,8 +21,18 @@ sys.path.insert(0, os.path.dirname(__file__))
 from scene import build_scene, albedo  # noqa: E402
 from raycast import Quads, first_hit  # noqa: E402
 
-PATCH = 0.40
-CLUSTER = 1.20
+import json
+
+SPLIT_FILE = os.path.join(os.path.dirname(__file__), "split.json")
+with open(SPLIT_FILE) as _f:
+    SPLIT = json.load(_f)
+PATCH = float(SPLIT.get("patch", 0.4))
+CLUSTER = float(SPLIT.get("cluster", 1.2))
+
+
+def patch_size(face):
+    """Quad/patch size for a face: per-material override from split.json, else the default."""
+    return float(SPLIT.get("materials", {}).get(face["mat"], PATCH))
 RAYS = 1024
 MAX_LINKS = 48
 SEED = 1
@@ -44,8 +54,10 @@ def build_model(faces):
     for fi, f in enumerate(faces):
         lu, lv = f["lo"]
         hu, hv = f["hi"]
-        nu, nv = grid(lu, hu, PATCH), grid(lv, hv, PATCH)
-        cu, cv = grid(lu, hu, CLUSTER), grid(lv, hv, CLUSTER)
+        ps = patch_size(f)
+        cs = max(CLUSTER, ps)
+        nu, nv = grid(lu, hu, ps), grid(lv, hv, ps)
+        cu, cv = grid(lu, hu, cs), grid(lv, hv, cs)
         du, dv = (hu - lu) / nu, (hv - lv) / nv
         info = dict(nu=nu, nv=nv, du=du, dv=dv, cu=cu, cv=cv,
                     patch_base=len(P["face"]), vert_base=nverts, cluster_base=nclusters)

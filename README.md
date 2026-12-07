@@ -38,11 +38,11 @@ wsl -- bash saturn/shots.sh build/saturn/lightdemo.cue out/shots   # headless Ya
 
 `saturn/lightdemo` shows the room's floor from above as VDP1 gouraud quads, one per lighting patch. The slave runs `lt_sweep()` on the full room data non-stop. A candle switches on and off every 4 s (or on the A button), and the screen shows the slave's sweep rate.
 
-`saturn/room` is the first-person room: walk around carrying the candle, at 30 fps in Mednafen.
+`saturn/room` is the first-person room: walk around carrying the candle, at 30 fps in Mednafen. Quad sizes and edge loops live in `tools/lightproto/split.json` (default 0.8 m), so re-splitting the map is a config change plus a rebuild. Every quad gets its own texture, baked from the procedural materials.
 
 ```
 python tools/lightproto/bake.py
-python tools/lightproto/export_room.py      # geometry, links, candle visibility grid -> saturn/room/gen/
+python tools/lightproto/export_room.py      # geometry, links, candle visibility grid, quad textures -> saturn/room/gen/
 wsl -- bash saturn/build.sh room
 ```
 
