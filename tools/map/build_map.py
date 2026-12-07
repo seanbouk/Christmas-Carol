@@ -1,0 +1,910 @@
+"""Reference map of the scene's route through Scrooge's house, built headless in Blender.
+
+    blender --background --factory-startup --python tools/map/build_map.py -- docs/map
+
+Route: just inside the front door -> hall -> wide open-well staircase -> first-floor landing ->
+Scrooge's heavy door -> lobby -> sitting-room (bedroom and lumber-room off it). The stair carries
+on up to a second-floor landing and into darkness. Office interiors, the cellar and the outside
+are not modelled (closed doors only).
+
+Detail is deliberately higher than the game (mouldings, panelled doors, sashes, turned balusters)
+but the rooms are sparsely furnished, with the props Dickens names (see
+docs/research/scrooges-house.md) plus a few plausible additions.
+
+Axes: x across the house from the left party wall, y from the front wall to the back, z up (m).
+Outputs: scrooges_house_map.blend, scrooges_house_map.fbx (textures in ./textures), previews/.
+"""
+import math
+import os
+import sys
+
+import bpy
+
+OUT = os.path.abspath(sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else ".")
+TEX = os.path.join(OUT, "textures")
+PREV = os.path.join(OUT, "previews")
+os.makedirs(PREV, exist_ok=True)
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+
+# ------------------------------------------------------------------ levels and plan
+G0, G1 = 0.0, 3.05          # ground floor: floor, ceiling
+F0, F1 = 3.30, 6.50         # first floor
+S0, S1 = 6.80, 9.60         # second floor (stair hall only)
+HALF1, HALF2 = 1.65, 4.95   # half-landing levels
+LAND_Y = 5.90               # front edge of the stair flights (landings run 4.975..5.9)
+WELL_X0, WELL_X1 = 1.925, 2.275
+BAYS = [1.20, 3.07, 4.93, 6.80]
+
+# ------------------------------------------------------------------ collections / materials
+COLL = {}
+
+
+def coll(name):
+    if name not in COLL:
+        c = bpy.data.collections.new(name)
+        scene.collection.children.link(c)
+        COLL[name] = c
+    return COLL[name]
+
+
+MATS = {}
+
+
+def mat(name, tex=None, rgb=(0.5, 0.5, 0.5), rough=0.75, scale=1.0, emit=None, alpha=1.0, metal=0.0):
+    """scale: metres per texture repeat (used for world-space UVs)."""
+    if name in MATS:
+        return MATS[name]
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    bsdf.inputs["Roughness"].default_value = rough
+    bsdf.inputs["Metallic"].default_value = metal
+    if tex:
+        img = bpy.data.images.load(os.path.join(TEX, tex + ".png"), check_existing=True)
+        node = nt.nodes.new("ShaderNodeTexImage")
+        node.image = img
+        node.location = (-400, 200)
+        nt.links.new(node.outputs["Color"], bsdf.inputs["Base Color"])
+    else:
+        bsdf.inputs["Base Color"].default_value = (*rgb, 1)
+    if emit:
+        bsdf.inputs["Emission Color"].default_value = (*emit[0], 1)
+        bsdf.inputs["Emission Strength"].default_value = emit[1]
+    if alpha < 1:
+        bsdf.inputs["Alpha"].default_value = alpha
+        if hasattr(m, "surface_render_method"):
+            m.surface_render_method = "BLENDED"
+    m.diffuse_color = (*rgb, alpha)
+    m["uv_scale"] = scale
+    MATS[name] = m
+    return m
+
+
+M = dict(
+    wp_sitting=mat("Wallpaper: sitting-room (green damask)", "wallpaper_sitting", scale=0.53),
+    wp_hall=mat("Wallpaper: hall and stair (ochre stripe)", "wallpaper_hall", scale=0.53),
+    wp_bed=mat("Wallpaper: bedroom (blue-grey sprig)", "wallpaper_bedroom", scale=0.53),
+    lime=mat("Limewash plaster (lumber-room)", "limewash_plaster", scale=1.4),
+    ceiling=mat("Ceiling plaster (smoke-stained)", "ceiling_plaster", scale=1.6),
+    boards=mat("Floorboards (deal)", "floorboards", scale=1.3),
+    flags=mat("Stone flags (hall)", "stone_flags", scale=1.4),
+    panel=mat("Painted panelling / joinery (drab)", "panelling_paint", scale=1.1),
+    door=mat("Door paint (dark brown)", "door_paint", scale=1.0),
+    portland=mat("Portland stone", "portland_stone", scale=0.8),
+    mahog=mat("Mahogany (handrail)", "mahogany", rough=0.4, scale=0.6),
+    oak=mat("Oak (stair treads)", "oak_tread", rough=0.5, scale=0.9),
+    tiles=mat("Delft tiles (Scripture)", "delft_tiles", rough=0.25, scale=0.39),
+    oxblood=mat("Fabric: oxblood (chairs)", "fabric_oxblood", scale=0.5),
+    greenwool=mat("Fabric: green wool (bed curtains)", "fabric_green_wool", scale=0.6),
+    charcoal=mat("Wool: charcoal (coat, sofa)", "wool_charcoal", scale=0.5),
+    structure=mat("Wall structure (brick/plaster core)", rgb=(0.32, 0.28, 0.25), rough=0.9),
+    iron=mat("Iron (blackened)", rgb=(0.04, 0.04, 0.045), rough=0.6, metal=0.6),
+    brass=mat("Brass", rgb=(0.72, 0.52, 0.22), rough=0.35, metal=1.0),
+    glass=mat("Window glass (night)", rgb=(0.03, 0.04, 0.07), rough=0.05, alpha=0.6),
+    night=mat("Night beyond the window", rgb=(0.005, 0.007, 0.015), rough=1.0),
+    tallow=mat("Tallow", rgb=(0.86, 0.80, 0.62), rough=0.6),
+    coal=mat("Coal", rgb=(0.02, 0.02, 0.02), rough=0.9),
+    ember=mat("Embers (low fire)", rgb=(0.3, 0.06, 0.0), emit=((1.0, 0.35, 0.08), 6.0)),
+    flesh_bread=mat("Bread crust", rgb=(0.55, 0.35, 0.15), rough=0.8),
+    cheese=mat("Cheese", rgb=(0.85, 0.72, 0.38), rough=0.6),
+    pewter=mat("Pewter / basin", rgb=(0.55, 0.55, 0.52), rough=0.4, metal=0.8),
+    leather=mat("Old leather (shoes, ledger)", rgb=(0.18, 0.10, 0.06), rough=0.7),
+    wicker=mat("Wicker (fish-baskets)", rgb=(0.48, 0.38, 0.22), rough=0.9),
+    feather=mat("Quill feather", rgb=(0.85, 0.83, 0.78), rough=0.7),
+    ink=mat("Ink pot (black glaze)", rgb=(0.02, 0.02, 0.03), rough=0.2),
+    gown=mat("Dressing-gown (faded red)", "fabric_oxblood", scale=0.4),
+    label=mat("Label", rgb=(1.0, 0.85, 0.3), emit=((1.0, 0.85, 0.3), 2.0)),
+)
+
+# ------------------------------------------------------------------ mesh helpers (world coords)
+
+
+def finish_mesh(name, verts, faces, material, collection):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.update(calc_edges=True)
+    me.materials.append(material)
+    s = float(material.get("uv_scale", 1.0))
+    uv = me.uv_layers.new(name="UVMap")
+    for poly in me.polygons:
+        n = poly.normal
+        ax = max(range(3), key=lambda i: abs(n[i]))
+        a, b = [(1, 2), (0, 2), (0, 1)][ax]
+        for li in poly.loop_indices:
+            co = me.vertices[me.loops[li].vertex_index].co
+            uv.data[li].uv = (co[a] / s, co[b] / s)
+    ob = bpy.data.objects.new(name, me)
+    collection.objects.link(ob)
+    return ob
+
+
+def box(name, x0, y0, z0, x1, y1, z1, material, collection, xf=None):
+    x0, x1 = min(x0, x1), max(x0, x1)
+    y0, y1 = min(y0, y1), max(y0, y1)
+    z0, z1 = min(z0, z1), max(z0, z1)
+    v = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+         (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)]
+    if xf:
+        v = [xf(p) for p in v]
+    f = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return finish_mesh(name, v, f, material, collection)
+
+
+def plane(name, axis, at, u0, u1, v0, v1, normal_sign, material, collection):
+    """Axis-aligned rectangle; axis 'x' means the plane x=at spanning y(u), z(v), etc."""
+    if axis == "x":
+        v = [(at, u0, v0), (at, u1, v0), (at, u1, v1), (at, u0, v1)]
+    elif axis == "y":
+        v = [(u0, at, v0), (u1, at, v0), (u1, at, v1), (u0, at, v1)]
+    else:
+        v = [(u0, v0, at), (u1, v0, at), (u1, v1, at), (u0, v1, at)]
+    f = [(0, 1, 2, 3)]
+    ob = finish_mesh(name, v, f, material, collection)
+    # orient the normal the requested way
+    n = ob.data.polygons[0].normal
+    idx = {"x": 0, "y": 1, "z": 2}[axis]
+    if (n[idx] > 0) != (normal_sign > 0):
+        ob.data.polygons[0].flip()
+        ob.data.update()
+    return ob
+
+
+def cyl(name, cx, cy, z0, z1, r, material, collection, seg=16, r1=None, xf=None, axis="z"):
+    r1 = r if r1 is None else r1
+    v, f = [], []
+    for k in range(seg):
+        a = 2 * math.pi * k / seg
+        c, s = math.cos(a), math.sin(a)
+        if axis == "z":
+            v.append((cx + r * c, cy + r * s, z0))
+            v.append((cx + r1 * c, cy + r1 * s, z1))
+        elif axis == "x":   # cx=y centre, cy=z centre, z0..z1 along x
+            v.append((z0, cx + r * c, cy + r * s))
+            v.append((z1, cx + r1 * c, cy + r1 * s))
+        else:               # axis y: cx=x centre, cy=z centre, z0..z1 along y
+            v.append((cx + r * c, z0, cy + r * s))
+            v.append((cx + r1 * c, z1, cy + r1 * s))
+    for k in range(seg):
+        a, b = 2 * k, 2 * ((k + 1) % seg)
+        f.append((a, b, b + 1, a + 1))
+    f.append(tuple(2 * k for k in range(seg))[::-1])
+    f.append(tuple(2 * k + 1 for k in range(seg)))
+    if xf:
+        v = [xf(p) for p in v]
+    return finish_mesh(name, v, f, material, collection)
+
+
+def lathe(name, cx, cy, z0, profile, material, collection, seg=12):
+    """Turned shape: profile = [(height, radius), ...] from z0 up."""
+    v, f = [], []
+    n = len(profile)
+    for (h, r) in profile:
+        for k in range(seg):
+            a = 2 * math.pi * k / seg
+            v.append((cx + r * math.cos(a), cy + r * math.sin(a), z0 + h))
+    for i in range(n - 1):
+        for k in range(seg):
+            a, b = i * seg + k, i * seg + (k + 1) % seg
+            f.append((a, b, b + seg, a + seg))
+    f.append(tuple(range(seg))[::-1])
+    f.append(tuple((n - 1) * seg + k for k in range(seg)))
+    return finish_mesh(name, v, f, material, collection)
+
+
+def prism(name, pts2d, axis, a0, a1, material, collection):
+    """Extrude a 2D polygon (in the plane perpendicular to axis) from a0 to a1."""
+    n = len(pts2d)
+    v = []
+    for a in (a0, a1):
+        for (p, q) in pts2d:
+            v.append({"x": (a, p, q), "y": (p, a, q), "z": (p, q, a)}[axis])
+    f = [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
+    for i in range(n):
+        j = (i + 1) % n
+        f.append((i, j, j + n, i + n))
+    return finish_mesh(name, v, f, material, collection)
+
+
+def subtract(rect, hole):
+    u0, v0, u1, v1 = rect
+    h0, k0, h1, k1 = max(u0, hole[0]), max(v0, hole[1]), min(u1, hole[2]), min(v1, hole[3])
+    if h1 - h0 <= 1e-6 or k1 - k0 <= 1e-6:
+        return [rect]
+    out = []
+    if k0 > v0 + 1e-6: out.append((u0, v0, u1, k0))
+    if v1 > k1 + 1e-6: out.append((u0, k1, u1, v1))
+    if h0 > u0 + 1e-6: out.append((u0, k0, h0, k1))
+    if u1 > h1 + 1e-6: out.append((h1, k0, u1, k1))
+    return out
+
+
+def cut(rects, holes):
+    for (a, b, c, d) in holes:
+        rects = [r for rr in rects for r in subtract(rr, (a, c, b, d))]
+    return rects
+
+
+def rot_z(cx, cy, ang):
+    c, s = math.cos(ang), math.sin(ang)
+    return lambda p: (cx + p[0] * c - p[1] * s, cy + p[0] * s + p[1] * c, p[2])
+
+
+# ------------------------------------------------------------------ structure
+C_STRUCT = coll("Structure (walls, floors)")
+C_CEIL_G = coll("Ceilings: ground floor")
+C_CEIL_F = coll("Ceilings: first floor")
+C_CEIL_S = coll("Ceilings: stair hall top")
+C_HALL = coll("Hall (ground floor)")
+C_STAIR = coll("Staircase")
+C_LOBBY = coll("Lobby (first floor)")
+C_SIT = coll("Sitting-room")
+C_BED = coll("Bedroom")
+C_LUMBER = coll("Lumber-room")
+C_PROPS = coll("Props (from the book)")
+C_DOORS = coll("Doors and windows")
+C_LABELS = coll("Labels (plans)")
+
+
+def wall(name, axis, at, u0, u1, z0, z1, thick, openings=(), collection=None):
+    rects = cut([(u0, z0, u1, z1)], openings)
+    for i, (a, c, b, d) in enumerate(rects):
+        if axis == "x":
+            box(f"{name} {i}", a, at - thick / 2, c, b, at + thick / 2, d, M["structure"], collection or C_STRUCT)
+        else:
+            box(f"{name} {i}", at - thick / 2, a, c, at + thick / 2, b, d, M["structure"], collection or C_STRUCT)
+
+
+# openings (u0, u1, z0, z1)
+FRONT_DOOR = (0.70, 1.75, G0, 2.60)
+FANLIGHT = (0.70, 1.75, 2.66, 3.00)
+WIN_F = lambda b: (b - 0.50, b + 0.50, F0 + 0.75, F0 + 2.90)
+STAIR_WIN = lambda z: (1.50, 2.60, z + 0.95, z + 2.75)
+BED_WIN = (5.40, 6.40, F0 + 0.80, F0 + 2.70)
+ARCH = (0.40, 2.80, G0, 2.70)
+HEAVY_DOOR = (0.60, 1.60, F0, F0 + 2.30)
+OFFICE2_DOOR = (0.60, 1.60, S0, S0 + 2.25)
+HALL_OFFICE_DOOR = (1.80, 2.80, G0, G0 + 2.25)
+CELLAR_DOOR = (5.40, 6.20, G0, G0 + 2.05)
+BACK_OFFICE_DOOR = (7.60, 8.50, G0, G0 + 2.25)
+LUMBER_DOOR = (0.70, 1.50, F0, F0 + 2.10)
+SIT_DOOR = (3.40, 4.30, F0, F0 + 2.25)
+BED_DOOR = (5.40, 6.30, F0, F0 + 2.25)
+
+# party walls, front and back
+wall("Left party wall", "y", 0.0, -0.225, 10.225, -0.3, S1 + 0.3, 0.45)
+wall("Right party wall", "y", 8.0, -0.225, 10.225, -0.3, F1 + 0.3, 0.45)
+wall("Front wall", "x", 0.0, 0.0, 8.0, -0.3, F1 + 0.3, 0.45,
+     [FRONT_DOOR, FANLIGHT] + [WIN_F(b) for b in BAYS])
+wall("Back wall", "x", 10.0, 0.0, 8.0, -0.3, S1 + 0.3, 0.45,
+     [STAIR_WIN(HALF1), STAIR_WIN(HALF2), BED_WIN])
+# partitions (0.15 thick)
+wall("Hall / front office", "y", 3.0, 0.225, 4.9, G0, F0, 0.15, [HALL_OFFICE_DOOR])
+wall("Hall / stair hall", "x", 4.9, 0.225, 4.0, G0, F0, 0.15, [ARCH])
+wall("Stair hall / back office", "y", 4.0, 4.9, 9.775, G0, F0, 0.15, [CELLAR_DOOR, BACK_OFFICE_DOOR])
+wall("Landing / lobby", "x", 4.9, 0.225, 4.0, F0, S0, 0.15, [HEAVY_DOOR])
+wall("Sitting-room / bedroom", "x", 4.9, 4.0, 7.775, F0, F1, 0.15, [BED_DOOR])
+wall("Stair hall / bedroom", "y", 4.0, 4.9, 9.775, F0, S1, 0.15)
+wall("Lobby / lumber-room", "x", 2.9, 0.225, 2.4, F0, F1, 0.15, [LUMBER_DOOR])
+wall("Lobby, lumber / sitting-room", "y", 2.4, 0.225, 4.9, F0, F1, 0.15, [SIT_DOOR])
+wall("Second floor landing / office", "x", 4.9, 0.225, 4.0, S0, S1, 0.15, [OFFICE2_DOOR])
+# floors (with the stair well cut out above ground)
+box("Ground slab", -0.225, -0.225, -0.3, 8.225, 10.225, G0, M["structure"], C_STRUCT)
+well = (0.225, LAND_Y, 3.925, 9.775)
+for i, (a, b, c, d) in enumerate(cut([(0.0, 0.0, 8.0, 10.0)], [(well[0], well[2], well[1], well[3])])):
+    box(f"First floor slab {i}", a, b, G1, c, d, F0, M["structure"], C_STRUCT)
+for i, (a, b, c, d) in enumerate(cut([(0.0, 4.9, 4.0, 10.0)], [(well[0], well[2], well[1], well[3])])):
+    box(f"Second floor slab (stair hall) {i}", a, b, F1 + 0.0, c, d, S0, M["structure"], C_STRUCT)
+box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, 10.0, S1 + 0.3, M["structure"], C_STRUCT)
+
+# ------------------------------------------------------------------ room finishes
+
+
+def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, ceil_coll,
+                panel_mat=None, openings=None, dado=0.95, skirt=0.18, cornice=0.12, floor=True, ceiling=True):
+    openings = openings or {}
+    e = 0.002   # finishes sit 2 mm proud of the structure
+    sides = {   # (plane axis, at, u0, u1, normal sign)
+        "S": ("y", y0 + e, x0, x1, +1), "N": ("y", y1 - e, x0, x1, -1),
+        "W": ("x", x0 + e, y0, y1, +1), "E": ("x", x1 - e, y0, y1, -1),
+    }
+    for side, (ax, at, u0, u1, sg) in sides.items():
+        ops = openings.get(side, [])
+        top = z1 - cornice
+        if panel_mat:
+            bands = [(z0 + skirt, z0 + dado, panel_mat), (z0 + dado + 0.05, top, wall_mat)]
+        else:
+            bands = [(z0 + skirt, top, wall_mat)]
+        for bi, (b0, b1, bm) in enumerate(bands):
+            for i, (a, c, b, d) in enumerate(cut([(u0, b0, u1, b1)], ops)):
+                plane(f"{name} {side} wall {bi}.{i}", ax, at, a, b, c, d, sg, bm, collection)
+
+        def trim(tname, h0, h1, proud, tm):
+            for i, (a, c, b, d) in enumerate(cut([(u0, h0, u1, h1)], ops)):
+                if ax == "y":
+                    box(f"{name} {side} {tname} {i}", a, at, c, b, at + sg * proud, d, tm, collection)
+                else:
+                    box(f"{name} {side} {tname} {i}", at, a, c, at + sg * proud, b, d, tm, collection)
+        trim("skirting", z0, z0 + skirt, 0.022, M["panel"])
+        if panel_mat or dado:
+            trim("dado rail", z0 + dado, z0 + dado + 0.05, 0.03, M["panel"])
+        trim("cornice", top, z1, 0.07, M["panel"])
+    if floor:
+        plane(f"{name} floor", "z", z0 + e, x0, x1, y0, y1, +1, floor_mat, collection)
+    if ceiling:
+        plane(f"{name} ceiling", "z", z1 - e, x0, x1, y0, y1, -1, M["ceiling"], ceil_coll)
+
+
+room_finish("Hall", 0.225, 0.225, 2.925, 4.825, G0, G1, M["wp_hall"], C_HALL, M["flags"], C_CEIL_G,
+            panel_mat=M["panel"],
+            openings={"S": [FRONT_DOOR, FANLIGHT], "E": [HALL_OFFICE_DOOR], "N": [ARCH]})
+# stair hall: one tall space, wallpaper above a dado at ground level only (stair walls plain papered)
+room_finish("Stair hall", 0.225, 4.975, 3.925, 9.775, G0, S1, M["wp_hall"], C_STAIR, M["flags"], C_CEIL_S,
+            panel_mat=None, dado=0, cornice=0.14,
+            openings={"S": [ARCH, (0.225, 4.0, G1, F0), HEAVY_DOOR, (0.225, 4.0, F1, S0), OFFICE2_DOOR],
+                      "E": [CELLAR_DOOR, BACK_OFFICE_DOOR, (4.9, 9.775, G1, F0), (4.9, 9.775, F1, S0)],
+                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2), (0.225, 3.925, G1, F0), (0.225, 3.925, F1, S0)],
+                      "W": [(4.975, 9.775, G1, F0), (4.975, 9.775, F1, S0)]})
+for lvl, zz in (("first", F0), ("second", S0)):    # landing floors
+    plane(f"{lvl} floor landing", "z", zz + 0.002, 0.225, 3.925, 4.975, LAND_Y, +1, M["boards"], C_STAIR)
+room_finish("Lobby", 0.225, 2.975, 2.325, 4.825, F0, F1, M["wp_sitting"], C_LOBBY, M["boards"], C_CEIL_F,
+            panel_mat=M["panel"], openings={"N": [HEAVY_DOOR], "E": [SIT_DOOR], "S": [LUMBER_DOOR]})
+room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMBER, M["boards"], C_CEIL_F,
+            panel_mat=None, dado=0, openings={"S": [WIN_F(BAYS[0])], "N": [LUMBER_DOOR]})
+room_finish("Sitting-room", 2.475, 0.225, 7.775, 4.825, F0, F1, M["wp_sitting"], C_SIT, M["boards"], C_CEIL_F,
+            panel_mat=M["panel"],
+            openings={"S": [WIN_F(b) for b in BAYS[1:]], "W": [SIT_DOOR], "N": [BED_DOOR]})
+room_finish("Bedroom", 4.075, 4.975, 7.775, 9.775, F0, F1, M["wp_bed"], C_BED, M["boards"], C_CEIL_F,
+            panel_mat=None, openings={"S": [BED_DOOR], "N": [BED_WIN]})
+
+# ------------------------------------------------------------------ doors and windows
+
+
+def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
+    """Six-panel door leaf in local coords: u across (0..w), v up (0..h), t thickness centred."""
+    box(name, 0, -t / 2, 0, w, t / 2, h, material, collection, xf)
+    rail = 0.11 if not heavy else 0.13
+    cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
+    rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
+    for side in (-1, 1):
+        for i, (u0, u1) in enumerate(cols):
+            for j, (v0, v1) in enumerate(rows):
+                z = side * (t / 2)
+                box(f"{name} panel {side}{i}{j}", u0, z, v0, u1, z + side * 0.010, v1, material, collection, xf)
+
+
+def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, heavy=False, collection=None,
+               knocker=False, bolts=0):
+    """Door in a wall opening. axis 'x' = wall runs along x (plane y=at); open_angle in radians,
+    swinging towards +normal of the plane."""
+    c = collection or C_DOORS
+    u0, u1, z0, z1 = opening
+    w, h = u1 - u0, z1 - z0
+    t = 0.06 if heavy else 0.045
+    hu = u0 if hinge_end == 0 else u1
+    sgn = 1 if hinge_end == 0 else -1
+
+    def xf(p):
+        lu, lt, lv = p[0], p[1], p[2]
+        a = open_angle
+        uu = sgn * (lu * math.cos(a)) - lt * math.sin(a) * 0
+        du = sgn * lu * math.cos(a)
+        dn = lu * math.sin(a) + lt
+        if axis == "x":
+            return (hu + du, at + dn, z0 + lv)
+        return (at + dn, hu + du, z0 + lv)
+    door_leaf(name, w, h, t, xf, M["door"], c, heavy)
+    # linings and architraves on both faces
+    for sd in (-1, 1):
+        off = sd * (wall_t / 2 + 0.012)
+        for (a0, a1, b0, b1) in ((u0 - 0.08, u0, z0, z1 + 0.08), (u1, u1 + 0.08, z0, z1 + 0.08), (u0 - 0.08, u1 + 0.08, z1, z1 + 0.08)):
+            if axis == "x":
+                box(f"{name} architrave", a0, at + off - 0.012, b0, a1, at + off + 0.012, b1, M["panel"], c)
+            else:
+                box(f"{name} architrave", at + off - 0.012, a0, b0, at + off + 0.012, a1, b1, M["panel"], c)
+    if open_angle == 0.0:
+        # rim lock and knob on the +normal face
+        lu = u1 - 0.12 if hinge_end == 0 else u0 + 0.12
+        if axis == "x":
+            box(f"{name} rim lock", lu - 0.10, at + t / 2, z0 + 0.95, lu + 0.04, at + t / 2 + 0.03, z0 + 1.10, M["iron"], c)
+        else:
+            box(f"{name} rim lock", at + t / 2, lu - 0.10, z0 + 0.95, at + t / 2 + 0.03, lu + 0.04, z0 + 1.10, M["iron"], c)
+        for b in range(bolts):
+            zb = z0 + (h - 0.25 if b == 0 else 0.25)
+            if axis == "x":
+                box(f"{name} bolt {b}", lu - 0.05, at + t / 2, zb - 0.02, lu + 0.10, at + t / 2 + 0.02, zb + 0.02, M["iron"], c)
+            else:
+                box(f"{name} bolt {b}", at + t / 2, lu - 0.05, zb - 0.02, at + t / 2 + 0.02, lu + 0.10, zb + 0.02, M["iron"], c)
+        if knocker:
+            # the back of the knocker: a plate with its screws and nuts (the book: "nothing on the
+            # back of the door, except the screws and nuts that held the knocker on")
+            cu = (u0 + u1) / 2
+            box(f"{name} knocker backplate", cu - 0.07, at + t / 2, z0 + 1.45, cu + 0.07, at + t / 2 + 0.006, z0 + 1.65, M["iron"], c)
+            for k, (du, dz) in enumerate(((-0.045, 0.06), (0.045, 0.06), (-0.045, -0.06), (0.045, -0.06))):
+                cyl(f"{name} knocker nut {k}", cu + du, z0 + 1.55 + dz, at + t / 2 + 0.006, at + t / 2 + 0.024, 0.014,
+                    M["iron"], c, seg=6, axis="y")
+
+
+def place_window(name, opening, wall_y, inner_sign, collection):
+    """Sash window (six over six) in the front/back wall, with folded shutters and a window board.
+    inner_sign: +1 if the room is on the +y side of the wall."""
+    u0, u1, z0, z1 = opening
+    yf = wall_y - inner_sign * 0.10       # frame plane, set back towards the outside
+    yi = wall_y + inner_sign * 0.225      # inner face of the wall
+    c = collection
+    plane(f"{name} night", "y", wall_y - inner_sign * 0.22, u0, u1, z0, z1, inner_sign, M["night"], c)
+    plane(f"{name} glass", "y", yf, u0, u1, z0, z1, inner_sign, M["glass"], c)
+    zm = (z0 + z1) / 2
+    tb = 0.035
+    for (a, b, cc, d) in ((u0, u1, z0, z0 + 0.06), (u0, u1, z1 - 0.06, z1), (u0, u1, zm - 0.03, zm + 0.03),
+                          (u0, u0 + 0.06, z0, z1), (u1 - 0.06, u1, z0, z1)):
+        box(f"{name} frame", a, yf - 0.03, cc, b, yf + 0.03, d, M["panel"], c)
+    for half in ((z0, zm), (zm, z1)):            # glazing bars: 3 wide x 2 high per sash
+        for k in (1, 2):
+            uu = u0 + (u1 - u0) * k / 3
+            box(f"{name} bar", uu - tb / 2, yf - 0.015, half[0], uu + tb / 2, yf + 0.015, half[1], M["panel"], c)
+        zz = (half[0] + half[1]) / 2
+        box(f"{name} bar", u0, yf - 0.015, zz - tb / 2, u1, yf + 0.015, zz + tb / 2, M["panel"], c)
+    # window board and folded shutters in the reveals
+    box(f"{name} window board", u0 - 0.05, yf, z0 - 0.04, u1 + 0.05, yi + inner_sign * 0.03, z0, M["panel"], c)
+    for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
+        box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
+
+
+# hall: front door (closed, bolted, with the knocker's nuts showing), fanlight, office doors
+place_door("Front door", "x", 0.0, FRONT_DOOR, 0.45, heavy=True, collection=C_HALL, knocker=True, bolts=2)
+plane("Fanlight glass", "y", -0.05, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["glass"], C_HALL)
+plane("Fanlight night", "y", -0.20, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["night"], C_HALL)
+for k in range(1, 6):
+    uu = FANLIGHT[0] + (FANLIGHT[1] - FANLIGHT[0]) * k / 6
+    box("Fanlight bar", uu - 0.012, -0.06, FANLIGHT[2], uu + 0.012, -0.04, FANLIGHT[3], M["panel"], C_HALL)
+place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL)
+place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
+place_door("Back office door", "y", 4.0, BACK_OFFICE_DOOR, 0.15, collection=C_STAIR)
+place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
+# Scrooge's heavy door: closed, double-locked, bolted
+place_door("Scrooge's heavy door", "x", 4.9, HEAVY_DOOR, 0.15, heavy=True, collection=C_LOBBY, bolts=2)
+# inside his chambers the doors stand open so the rooms read together
+place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(95), collection=C_LOBBY)
+place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(100), hinge_end=1, collection=C_SIT)
+place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radians(95), collection=C_BED)
+# windows
+for b in BAYS[1:]:
+    place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)
+place_window("Lumber-room window", WIN_F(BAYS[0]), 0.0, +1, C_LUMBER)
+place_window("Bedroom window", BED_WIN, 10.0, -1, C_BED)
+place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), 10.0, -1, C_STAIR)
+place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), 10.0, -1, C_STAIR)
+
+# ------------------------------------------------------------------ staircase
+RISE_N = 10
+
+
+def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection):
+    n = RISE_N
+    run = (y_top - y_bottom) / n
+    rise = (z_top - z_bottom) / n
+    d = 1 if y_top > y_bottom else -1
+    for s in range(n):
+        ya = y_bottom + run * s
+        yb = ya + run
+        zr0, zr1 = z_bottom + rise * s, z_bottom + rise * (s + 1)
+        box(f"{name} riser {s}", x0, ya - d * 0.012, zr0, x1, ya + d * 0.012, zr1 - 0.03, M["panel"], collection)
+        box(f"{name} tread {s}", x0, ya - d * 0.03, zr1 - 0.03, x1, yb, zr1, M["oak"], collection)
+    # strings (wall side and well side) and plastered soffit
+    for xs, nm in ((x0 - 0.035, "wall string"), (x1, "well string")):
+        pts = [(y_bottom, z_bottom - 0.05), (y_top, z_top - 0.05), (y_top, z_top + 0.16), (y_bottom, z_bottom + 0.16)]
+        prism(f"{name} {nm}", pts, "x", xs, xs + 0.035, M["panel"], collection)
+    sp = [(y_bottom, z_bottom - 0.20), (y_top, z_top - 0.20), (y_top, z_top - 0.05), (y_bottom, z_bottom - 0.05)]
+    prism(f"{name} soffit", sp, "x", x0, x1, M["ceiling"], collection)
+    # balusters on the well side, one per tread, and the mahogany handrail
+    well_x = x1 - 0.06 if x1 < 2.1 else x0 + 0.06
+    prof = [(0.0, 0.022), (0.10, 0.022), (0.12, 0.016), (0.30, 0.026), (0.42, 0.030), (0.52, 0.018),
+            (0.80, 0.014), (0.86, 0.020), (0.90, 0.020)]
+    for s in range(n):
+        y = y_bottom + run * (s + 0.5)
+        z = z_bottom + rise * (s + 1)
+        lathe(f"{name} baluster {s}", well_x, y, z, prof, M["mahog"], collection)
+    za, zb = z_bottom + rise + 0.90, z_top + 0.90
+    hp = [(y_bottom, za), (y_top, zb), (y_top, zb + 0.065), (y_bottom, za + 0.065)]
+    prism(f"{name} handrail", hp, "x", well_x - 0.035, well_x + 0.035, M["mahog"], collection)
+
+
+def newel(name, x, y, z, collection):
+    box(name, x - 0.05, y - 0.05, z, x + 0.05, y + 0.05, z + 1.05, M["mahog"], collection)
+    box(name + " cap", x - 0.065, y - 0.065, z + 1.05, x + 0.065, y + 0.065, z + 1.10, M["mahog"], collection)
+
+
+for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
+    c = C_STAIR
+    flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, 8.50, lo, zm, c)
+    box(f"Half landing {label_}", 0.225, 8.50, zm - 0.20, 3.925, 9.775, zm, M["structure"], c)
+    plane(f"Half landing {label_} boards", "z", zm + 0.002, 0.225, 3.925, 8.50, 9.775, +1, M["boards"], c)
+    flight(f"Flight {label_} B", WELL_X1, 3.925, 8.50, LAND_Y, zm, hi, c)
+    newel(f"Newel {label_} foot", WELL_X0 - 0.05, LAND_Y - 0.05, lo, c)
+    newel(f"Newel {label_} turn A", WELL_X0 - 0.05, 8.50, zm, c)
+    newel(f"Newel {label_} turn B", WELL_X1 + 0.05, 8.50, zm, c)
+    newel(f"Newel {label_} head", WELL_X1 + 0.05, LAND_Y - 0.05, hi, c)
+    # balustrade along the half-landing's well edge
+    for k in range(4):
+        lathe(f"Half landing {label_} baluster {k}", WELL_X0 + 0.06 + k * 0.08, 8.52, zm,
+              [(0.0, 0.016), (0.40, 0.024), (0.85, 0.014), (0.90, 0.018)], M["mahog"], c)
+    box(f"Half landing {label_} rail", WELL_X0, 8.48, zm + 0.90, WELL_X1, 8.56, zm + 0.965, M["mahog"], c)
+
+# ------------------------------------------------------------------ sitting-room fireplace (right party wall)
+FX = 7.775                   # wall face
+BX = FX - 0.45               # chimney breast front face
+FY0, FY1 = 1.60, 3.50        # breast
+OY0, OY1 = 2.10, 3.00        # fire opening
+OZ1 = F0 + 0.95
+cs = C_SIT
+# the breast is masonry around a real fire opening (the firebox sits inside it)
+box("Chimney breast (left of opening)", BX, FY0, F0, FX, OY0, F1, M["structure"], cs)
+box("Chimney breast (right of opening)", BX, OY1, F0, FX, FY1, F1, M["structure"], cs)
+box("Chimney breast (over the opening)", BX, OY0, OZ1, FX, OY1, F1, M["structure"], cs)
+box("Firebox back", FX - 0.08, OY0, F0, FX, OY1, OZ1, M["structure"], cs)
+plane("Chimney breast paper (front)", "x", BX - 0.002, FY0, FY1, OZ1 + 0.35, F1 - 0.12, -1, M["wp_sitting"], cs)
+for yy, sg in ((FY0 - 0.002, -1), (FY1 + 0.002, +1)):
+    plane("Chimney breast paper (side)", "y", yy, BX, FX, F0 + 1.0, F1 - 0.12, sg, M["wp_sitting"], cs)
+    plane("Chimney breast panelling (side)", "y", yy, BX, FX, F0 + 0.18, F0 + 0.95, sg, M["panel"], cs)
+plane("Chimney breast panelling (front)", "x", BX - 0.002, FY0, OY0 - 0.25, F0 + 0.18, OZ1 + 0.35, -1, M["panel"], cs)
+plane("Chimney breast panelling (front)", "x", BX - 0.002, OY1 + 0.25, FY1, F0 + 0.18, OZ1 + 0.35, -1, M["panel"], cs)
+# Portland stone bolection surround and mantel
+box("Surround jamb L", BX - 0.06, OY0 - 0.22, F0, BX, OY0, OZ1, M["portland"], cs)
+box("Surround jamb R", BX - 0.06, OY1, F0, BX, OY1 + 0.22, OZ1, M["portland"], cs)
+box("Surround lintel", BX - 0.06, OY0 - 0.22, OZ1, BX, OY1 + 0.22, OZ1 + 0.24, M["portland"], cs)
+box("Surround bolection roll", BX - 0.09, OY0 - 0.24, OZ1 + 0.18, BX - 0.06, OY1 + 0.24, OZ1 + 0.24, M["portland"], cs)
+box("Mantel shelf", BX - 0.16, OY0 - 0.32, OZ1 + 0.26, BX, OY1 + 0.32, OZ1 + 0.31, M["portland"], cs)
+box("Hearth stone", BX - 0.45, OY0 - 0.35, F0, BX, OY1 + 0.35, F0 + 0.03, M["portland"], cs)
+# firebox lined with Dutch tiles ("paved all round with quaint Dutch tiles")
+plane("Dutch tiles, back", "x", FX - 0.08, OY0, OY1, F0, OZ1, -1, M["tiles"], cs)
+plane("Dutch tiles, left cheek", "y", OY0 + 0.001, BX, FX - 0.08, F0, OZ1, +1, M["tiles"], cs)
+plane("Dutch tiles, right cheek", "y", OY1 - 0.001, BX, FX - 0.08, F0, OZ1, -1, M["tiles"], cs)
+plane("Firebox throat (soot)", "z", OZ1 - 0.002, BX, FX - 0.08, OY0, OY1, -1, M["coal"], cs)
+# hob grate: a barred basket between two iron hobs, a low fire, the saucepan of gruel on the hob
+gx0, gx1 = BX + 0.04, FX - 0.12
+box("Hob (left)", gx0, OY0 + 0.01, F0, gx1, OY0 + 0.20, F0 + 0.38, M["iron"], cs)
+box("Hob (right)", gx0, OY1 - 0.20, F0, gx1, OY1 - 0.01, F0 + 0.38, M["iron"], cs)
+box("Grate bottom", gx0 + 0.02, OY0 + 0.20, F0 + 0.12, gx1, OY1 - 0.20, F0 + 0.16, M["iron"], cs)
+for k in range(5):
+    zz = F0 + 0.18 + k * 0.045
+    box(f"Grate bar {k}", gx0, OY0 + 0.20, zz, gx0 + 0.015, OY1 - 0.20, zz + 0.012, M["iron"], cs)
+box("Coals (a handful)", gx0 + 0.03, OY0 + 0.24, F0 + 0.16, gx1 - 0.03, OY1 - 0.24, F0 + 0.22, M["coal"], cs)
+for k, (dy, dz) in enumerate(((0.32, 0.0), (0.42, 0.02), (0.52, 0.0), (0.38, 0.03))):
+    box(f"Ember {k}", gx0 + 0.06, OY0 + dy, F0 + 0.21 + dz, gx0 + 0.12, OY0 + dy + 0.05, F0 + 0.24 + dz, M["ember"], cs)
+cyl("Saucepan of gruel (on the hob)", gx0 + 0.13, OY1 - 0.11, F0 + 0.38, F0 + 0.48, 0.075, M["iron"], C_PROPS)
+box("Saucepan handle", gx0 - 0.12, OY1 - 0.125, F0 + 0.45, gx0 + 0.06, OY1 - 0.095, F0 + 0.47, M["iron"], C_PROPS)
+cyl("Brass candlestick (mantel)", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.48, 0.02, M["brass"], C_PROPS)
+cyl("Candlestick base", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.33, 0.045, M["brass"], C_PROPS)
+cyl("Spare candle", BX - 0.08, OY1 + 0.20, OZ1 + 0.48, OZ1 + 0.62, 0.012, M["tallow"], C_PROPS)
+# the disused bell, high up, on its coiled spring, wired up towards the top floor
+cyl("Disused bell (wired to the top floor)", FX - 0.12, 4.15, F1 - 0.62, F1 - 0.52, 0.055, M["brass"], C_PROPS, r1=0.03)
+box("Bell spring bracket", FX - 0.13, 4.13, F1 - 0.52, FX - 0.002, 4.17, F1 - 0.49, M["iron"], C_PROPS)
+cyl("Bell wire", FX - 0.03, 4.15, F1 - 0.50, F1, 0.004, M["iron"], C_PROPS, seg=6)
+
+# ------------------------------------------------------------------ furniture and props
+
+
+def chair_wing(name, cx, cy, ang, c):
+    xf = rot_z(cx, cy, ang)
+    w, d = 0.70, 0.70
+    box(f"{name} seat", -w / 2, -d / 2, F0 + 0.18, w / 2, d / 2, F0 + 0.44, M["oxblood"], c, xf)
+    box(f"{name} back", -w / 2, d / 2 - 0.14, F0 + 0.44, w / 2, d / 2, F0 + 1.20, M["oxblood"], c, xf)
+    for sx in (-1, 1):
+        box(f"{name} wing", sx * w / 2 - 0.08 * (sx > 0), 0.05, F0 + 0.62, sx * w / 2 + 0.08 * (sx < 0), d / 2 - 0.14,
+            F0 + 1.15, M["oxblood"], c, xf)
+        box(f"{name} arm", sx * w / 2 - 0.09 * (sx > 0), -d / 2, F0 + 0.44, sx * w / 2 + 0.09 * (sx < 0), d / 2 - 0.14,
+            F0 + 0.64, M["oxblood"], c, xf)
+    for (lx, ly) in ((-0.3, -0.3), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)):
+        box(f"{name} leg", lx - 0.025, ly - 0.025, F0, lx + 0.025, ly + 0.025, F0 + 0.18, M["mahog"], c, xf)
+
+
+def chair_side(name, cx, cy, ang, c):
+    xf = rot_z(cx, cy, ang)
+    box(f"{name} seat", -0.24, -0.22, F0 + 0.42, 0.24, 0.22, F0 + 0.47, M["oxblood"], c, xf)
+    for (lx, ly) in ((-0.21, -0.19), (0.21, -0.19), (-0.21, 0.19), (0.21, 0.19)):
+        box(f"{name} leg", lx - 0.02, ly - 0.02, F0, lx + 0.02, ly + 0.02, F0 + 0.42, M["mahog"], c, xf)
+    for sx in (-0.21, 0.21):
+        box(f"{name} back post", sx - 0.02, 0.17, F0 + 0.47, sx + 0.02, 0.21, F0 + 1.00, M["mahog"], c, xf)
+    for zz in (F0 + 0.70, F0 + 0.92):
+        box(f"{name} back rail", -0.21, 0.17, zz, 0.21, 0.21, zz + 0.06, M["mahog"], c, xf)
+
+
+cp = C_PROPS
+# Scrooge's chair before the fire, and the one opposite where Marley sits
+chair_wing("Scrooge's chair", BX - 1.15, OY0 - 0.35, math.radians(-115), cs)
+chair_side("Chair opposite (Marley sits here)", BX - 1.10, OY1 + 0.55, math.radians(-55), cs)
+# small table at his elbow: basin and spoon, a heel of bread and a crumb of cheese
+tx, ty = BX - 1.70, OY0 - 0.95
+cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
+cyl("Elbow table pillar", tx, ty, F0 + 0.10, F0 + 0.68, 0.035, M["mahog"], cs)
+for k in range(3):
+    a = 2 * math.pi * k / 3
+    box(f"Elbow table foot {k}", -0.02, 0.0, F0, 0.02, 0.28, F0 + 0.10, M["mahog"], cs, rot_z(tx, ty, a))
+cyl("Basin (for the gruel)", tx + 0.08, ty - 0.06, F0 + 0.71, F0 + 0.77, 0.075, M["pewter"], cp, r1=0.095, seg=20)
+box("Spoon", tx - 0.02, ty - 0.13, F0 + 0.712, tx + 0.13, ty - 0.115, F0 + 0.72, M["pewter"], cp)
+cyl("Plate", tx - 0.12, ty + 0.10, F0 + 0.71, F0 + 0.72, 0.09, M["pewter"], cp, seg=20)
+box("Heel of bread", tx - 0.17, ty + 0.06, F0 + 0.72, tx - 0.08, ty + 0.13, F0 + 0.78, M["flesh_bread"], cp)
+prism("Crumb of cheese", [(tx - 0.07, ty + 0.13), (tx - 0.02, ty + 0.13), (tx - 0.05, ty + 0.17)], "z",
+      F0 + 0.72, F0 + 0.75, M["cheese"], cp)
+# writing table under the left window: ledger, inkwell and quill
+wx, wy = BAYS[1], 0.80
+box("Writing table top", wx - 0.45, wy - 0.30, F0 + 0.72, wx + 0.45, wy + 0.30, F0 + 0.76, M["mahog"], cs)
+for (lx, ly) in ((-0.40, -0.25), (0.40, -0.25), (-0.40, 0.25), (0.40, 0.25)):
+    box("Writing table leg", wx + lx - 0.025, wy + ly - 0.025, F0, wx + lx + 0.025, wy + ly + 0.025, F0 + 0.72, M["mahog"], cs)
+box("Ledger (closed)", wx - 0.25, wy - 0.12, F0 + 0.76, wx + 0.05, wy + 0.10, F0 + 0.81, M["leather"], cp)
+cyl("Inkwell", wx + 0.20, wy + 0.05, F0 + 0.76, F0 + 0.82, 0.035, M["ink"], cp)
+quill = lambda p: (wx + 0.20 + p[0] * math.cos(0.5) - p[1] * math.sin(0.5),
+                   wy + 0.05 + p[0] * math.sin(0.5) + p[1] * math.cos(0.5), F0 + 0.80 + p[0] * 0.55 + p[2])
+box("Quill", 0.0, -0.006, 0.0, 0.26, 0.006, 0.004, M["feather"], cp, quill)
+box("Quill vane", 0.10, -0.02, 0.0, 0.26, 0.02, 0.002, M["feather"], cp, quill)
+# the sofa ("nobody under the sofa") against the lobby wall
+sx0 = 2.475
+box("Sofa seat", sx0 + 0.02, 1.00, F0 + 0.16, sx0 + 0.72, 2.70, F0 + 0.44, M["charcoal"], cs)
+box("Sofa back", sx0 + 0.02, 1.00, F0 + 0.44, sx0 + 0.20, 2.70, F0 + 0.95, M["charcoal"], cs)
+for yy in (1.00, 2.56):
+    box("Sofa arm", sx0 + 0.02, yy, F0 + 0.44, sx0 + 0.72, yy + 0.14, F0 + 0.66, M["charcoal"], cs)
+for (lx, ly) in ((0.06, 1.04), (0.66, 1.04), (0.06, 2.66), (0.66, 2.66)):
+    box("Sofa leg", sx0 + lx - 0.025, ly - 0.025, F0, sx0 + lx + 0.025, ly + 0.025, F0 + 0.16, M["mahog"], cs)
+
+# lobby: coat pegs by the heavy door, his great-coat and hat
+box("Peg rail", 0.227, 3.30, F0 + 1.70, 0.25, 4.60, F0 + 1.80, M["mahog"], C_LOBBY)
+for py in (3.55, 4.05):
+    cyl("Peg", 0.25, F0 + 1.75, py - 0.0, py + 0.0, 0.015, M["mahog"], C_LOBBY, axis="x") if False else \
+        box("Peg", 0.25, py - 0.015, F0 + 1.73, 0.33, py + 0.015, F0 + 1.77, M["mahog"], C_LOBBY)
+coat = [(0.0, 0.00), (0.20, 0.06), (0.24, 0.40), (0.22, 1.05), (-0.22, 1.05), (-0.24, 0.40), (-0.20, 0.06)]
+prism("Great-coat (hanging)", [(3.55 + u, F0 + 1.76 - v) for (u, v) in coat], "x", 0.26, 0.40, M["charcoal"], C_LOBBY)
+cyl("Hat brim", 4.05, F0 + 1.78, 0.26, 0.28, 0.17, M["charcoal"], C_LOBBY, axis="x") if False else None
+cyl("Top hat crown", 0.40, 4.05, F0 + 1.80, F0 + 1.98, 0.09, M["ink"], C_LOBBY)
+cyl("Top hat brim", 0.40, 4.05, F0 + 1.78, F0 + 1.80, 0.16, M["ink"], C_LOBBY, seg=20)
+
+# bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
+bx0, bx1, by0, by1 = 5.70, 7.72, 7.30, 8.90
+box("Bed frame", bx0, by0, F0 + 0.25, bx1, by1, F0 + 0.50, M["mahog"], C_BED)
+box("Mattress and coverlet", bx0 + 0.03, by0 + 0.03, F0 + 0.50, bx1 - 0.03, by1 - 0.03, F0 + 0.72, M["greenwool"], C_BED)
+box("Bolster", bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0.86, M["ceiling"], C_BED)
+for (px, py) in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
+    box("Bed post", px - 0.045, py - 0.045, F0, px + 0.045, py + 0.045, F0 + 2.35, M["mahog"], C_BED)
+box("Tester (canopy)", bx0 - 0.06, by0 - 0.06, F0 + 2.30, bx1 + 0.06, by1 + 0.06, F0 + 2.45, M["greenwool"], C_BED)
+for (yy, a, b) in ((by0 - 0.05, bx0 + 0.05, bx0 + 0.55), (by1 + 0.05, bx0 + 0.05, bx0 + 0.55),
+                   (by0 - 0.05, bx1 - 0.45, bx1 - 0.05), (by1 + 0.05, bx1 - 0.45, bx1 - 0.05)):
+    box("Bed curtain (gathered, on rings)", a, yy - 0.04, F0 + 0.30, b, yy + 0.04, F0 + 2.30, M["greenwool"], C_BED)
+box("Closet", 4.10, 8.95, F0, 4.85, 9.75, F0 + 2.40, M["door"], C_BED)
+box("Closet door panel", 4.85, 9.05, F0 + 0.15, 4.865, 9.65, F0 + 2.25, M["door"], C_BED)
+gown = [(0.0, 0.0), (0.16, 0.05), (0.26, 0.32), (0.30, 1.30), (-0.30, 1.30), (-0.26, 0.32), (-0.16, 0.05)]
+prism("Dressing-gown (on its hook)", [(5.75 + u, F0 + 1.95 - v) for (u, v) in gown], "x", 4.09, 4.24, M["gown"], C_BED)
+for sgn in (-1, 1):
+    box("Dressing-gown sleeve", 4.10, 5.75 + sgn * 0.26, F0 + 1.05, 4.22, 5.75 + sgn * 0.36, F0 + 1.88, M["gown"], C_BED)
+box("Hook", 4.077, 5.73, F0 + 1.93, 4.12, 5.77, F0 + 1.97, M["iron"], C_BED)
+
+# lumber-room: "Old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."
+cl = C_LUMBER
+box("Old fire-guard (frame)", 0.40, 0.30, F0, 1.10, 0.33, F0 + 0.55, M["iron"], cl)
+for k in range(8):
+    uu = 0.42 + k * 0.085
+    box("Fire-guard wire", uu, 0.31, F0 + 0.02, uu + 0.006, 0.32, F0 + 0.53, M["iron"], cl)
+box("Old shoe", 1.70, 0.40, F0, 1.98, 0.50, F0 + 0.09, M["leather"], cl)
+box("Old shoe", 1.72, 0.55, F0, 2.00, 0.65, F0 + 0.09, M["leather"], cl)
+cyl("Fish-basket", 1.20, 1.00, F0, F0 + 0.28, 0.22, M["wicker"], cl, r1=0.26)
+cyl("Fish-basket", 1.70, 1.30, F0, F0 + 0.26, 0.20, M["wicker"], cl, r1=0.24)
+wsx, wsy = 0.75, 2.20
+for k in range(3):
+    a = 2 * math.pi * k / 3
+    box(f"Washing-stand leg {k}", -0.015, 0.15, F0, 0.015, 0.18, F0 + 0.80, M["mahog"], cl, rot_z(wsx, wsy, a))
+cyl("Washing-stand ring", wsx, wsy, F0 + 0.78, F0 + 0.82, 0.20, M["mahog"], cl, seg=20)
+cyl("Washing-stand undershelf", wsx, wsy, F0 + 0.30, F0 + 0.32, 0.14, M["mahog"], cl, seg=20)
+poker = lambda p: (2.20 + p[0], 0.33 + p[1] + p[2] * 0.25, F0 + p[2])
+cyl("Poker", 0.0, 0.0, 0.0, 0.78, 0.008, M["iron"], cl, seg=6, xf=poker)
+
+# ------------------------------------------------------------------ labels for the plans
+
+
+def label(text, x, y, z, size, rot=0.0):
+    cu = bpy.data.curves.new(text, type="FONT")
+    cu.body = text
+    cu.size = size
+    cu.align_x = "CENTER"
+    cu.align_y = "CENTER"
+    ob = bpy.data.objects.new("Label: " + text.replace("\n", " "), cu)
+    ob.location = (x, y, z + 0.01)
+    ob.rotation_euler = (0, 0, rot)
+    ob.data.materials.append(M["label"])
+    C_LABELS.objects.link(ob)
+
+
+label("HALL\n(stone flags)", 1.6, 3.2, G0, 0.22)
+label("FRONT DOOR", 1.25, 0.55, G0, 0.13)
+label("STAIRS UP", 1.1, 7.2, G0, 0.16, math.pi / 2)
+label("cellar door", 3.70, 5.8, G0, 0.10, math.pi / 2)
+label("office (closed)", 3.55, 2.3, G0, 0.10, math.pi / 2)
+label("office (closed)", 3.70, 8.05, G0, 0.10, math.pi / 2)
+label("LANDING", 2.0, 5.4, F0, 0.16)
+label("LOBBY", 1.2, 3.75, F0, 0.18)
+label("LUMBER-ROOM", 1.25, 1.8, F0, 0.16)
+label("SITTING-ROOM", 4.6, 3.3, F0, 0.26)
+label("BEDROOM", 5.2, 6.4, F0, 0.22)
+
+# ------------------------------------------------------------------ lights and cameras
+world = bpy.data.worlds.new("World")
+world.use_nodes = True
+bg = world.node_tree.nodes.get("Background")
+scene.world = world
+
+LIGHTS = []
+
+
+def point(name, loc, rgb, watts, radius=0.03):
+    ld = bpy.data.lights.new(name, "POINT")
+    ld.color = rgb
+    ld.energy = watts
+    ld.shadow_soft_size = radius
+    ob = bpy.data.objects.new(name, ld)
+    ob.location = loc
+    scene.collection.objects.link(ob)
+    LIGHTS.append(ob)
+    return ob
+
+
+fire = point("Fire glow (low fire)", (BX + 0.25, (OY0 + OY1) / 2, F0 + 0.30), (1.0, 0.45, 0.15), 25.0, 0.1)
+candle = point("Candle (carried)", (0, 0, 0), (1.0, 0.62, 0.30), 18.0, 0.015)
+moon = []
+for i, b in enumerate(BAYS[1:]):
+    ad = bpy.data.lights.new(f"Moonlight {i}", "AREA")
+    ad.color = (0.55, 0.65, 1.0)
+    ad.energy = 6.0
+    ad.size = 1.0
+    ob = bpy.data.objects.new(f"Moonlight {i}", ad)
+    ob.location = (b, -0.30, F0 + 1.9)
+    ob.rotation_euler = (math.radians(-70), 0, 0)
+    scene.collection.objects.link(ob)
+    moon.append(ob)
+
+ROUTE = [  # name, eye position, look-at target
+    ("01 inside the front door", (1.25, 0.75, 1.60), (1.55, 6.5, 1.35)),
+    ("02 back of the front door", (1.70, 3.60, 1.60), (1.22, 0.25, 1.45)),
+    ("03 foot of the stairs", (1.15, 5.15, 1.60), (1.05, 9.0, 2.6)),
+    ("04 half-landing", (1.10, 9.30, HALF1 + 1.60), (3.0, 6.0, F0 + 1.0)),
+    ("05 landing, Scrooge's door", (3.20, 5.60, F0 + 1.60), (1.10, 4.90, F0 + 1.15)),
+    ("06 lobby", (1.10, 4.55, F0 + 1.60), (2.40, 3.50, F0 + 1.10)),
+    ("07 sitting-room from the door", (2.80, 4.10, F0 + 1.60), (7.60, 2.50, F0 + 0.80)),
+    ("08 by the fire", (5.40, 1.00, F0 + 1.50), (7.20, 3.40, F0 + 0.80)),
+    ("09 into the bedroom", (5.95, 5.25, F0 + 1.60), (6.70, 8.60, F0 + 0.90)),
+    ("10 lumber-room", (1.10, 2.75, F0 + 1.60), (1.35, 0.50, F0 + 0.50)),
+]
+
+
+def look_at(ob, target):
+    from mathutils import Vector
+    d = Vector(target) - ob.location
+    ob.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
+
+
+cams = []
+for name, eye, tgt in ROUTE:
+    cd = bpy.data.cameras.new(name)
+    cd.lens = 18
+    cd.clip_start = 0.05
+    ob = bpy.data.objects.new("Camera " + name, cd)
+    ob.location = eye
+    look_at(ob, tgt)
+    scene.collection.objects.link(ob)
+    cams.append((name, ob, eye, tgt))
+
+engines = [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items]
+scene.render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in engines else "BLENDER_EEVEE"
+try:
+    scene.eevee.taa_render_samples = 48
+    scene.eevee.use_shadows = True
+    scene.eevee.use_raytracing = True
+except Exception:
+    pass
+scene.view_settings.view_transform = "AgX" if "AgX" in [t.identifier for t in
+                                                         bpy.types.ColorManagedViewSettings.bl_rna.properties["view_transform"].enum_items] else "Filmic"
+scene.render.image_settings.file_format = "JPEG"
+scene.render.image_settings.quality = 88
+
+# save + export before rendering
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scrooges_house_map.blend"), compress=True)
+fonts = [o for o in bpy.data.objects if o.type == "FONT"]
+for ob in fonts:
+    bpy.ops.object.select_all(action="DESELECT")
+    bpy.context.view_layer.objects.active = ob
+    ob.select_set(True)
+    bpy.ops.object.convert(target="MESH")
+bpy.ops.export_scene.fbx(filepath=os.path.join(OUT, "scrooges_house_map.fbx"), use_selection=False,
+                         object_types={"MESH", "LIGHT", "CAMERA"}, apply_unit_scale=True,
+                         path_mode="RELATIVE", axis_forward="-Z", axis_up="Y")
+
+
+def set_mode(mood):
+    if mood:
+        bg.inputs["Color"].default_value = (0.003, 0.004, 0.008, 1)
+        bg.inputs["Strength"].default_value = 1.0
+        for l in LIGHTS:
+            l.hide_render = False
+        for m_ in moon:
+            m_.hide_render = False
+    else:
+        bg.inputs["Color"].default_value = (0.85, 0.85, 0.85, 1)
+        bg.inputs["Strength"].default_value = 1.6
+        for l in LIGHTS:
+            l.hide_render = l is not fire
+        for m_ in moon:
+            m_.hide_render = True
+
+
+C_LABELS.hide_render = True
+scene.render.resolution_x, scene.render.resolution_y = 1280, 720
+for name, ob, eye, tgt in cams:
+    scene.camera = ob
+    from mathutils import Vector
+    fwd = (Vector(tgt) - Vector(eye)).normalized()
+    right = fwd.cross(Vector((0, 0, 1))).normalized()
+    candle.location = Vector(eye) + fwd * 0.45 + right * 0.17 + Vector((0, 0, -0.10))
+    for mood in (True, False):
+        set_mode(mood)
+        scene.render.filepath = os.path.join(PREV, f"{name.replace(' ', '_').replace(',', '')}_{'candle' if mood else 'neutral'}.jpg")
+        bpy.ops.render.render(write_still=True)
+
+# plans: orthographic from above with ceilings and upper parts hidden
+set_mode(False)
+for l in LIGHTS:
+    l.hide_render = True
+C_LABELS.hide_render = False
+plan_cam = bpy.data.cameras.new("plan")
+plan_cam.type = "ORTHO"
+plan_cam.ortho_scale = 11.0
+po = bpy.data.objects.new("Camera plan", plan_cam)
+po.location = (4.0, 5.0, 30.0)
+scene.collection.objects.link(po)
+scene.camera = po
+scene.render.resolution_x, scene.render.resolution_y = 1000, 1200
+hide_for = {
+    "ground": [C_CEIL_G, C_CEIL_F, C_CEIL_S, C_LOBBY, C_SIT, C_BED, C_LUMBER],
+    "first": [C_CEIL_F, C_CEIL_S],
+}
+# objects above each cut height are hidden per object
+for lvl, cut_z in (("ground", G1 - 0.05), ("first", F1 - 0.05)):
+    hidden = []
+    for ob in bpy.data.objects:
+        if ob.type in ("MESH", "FONT", "CURVE"):
+            zs = [(ob.matrix_world @ v.co).z for v in ob.data.vertices] if ob.type == "MESH" else [ob.location.z]
+            if min(zs) > cut_z or (ob.type == "MESH" and "ceiling" in ob.name.lower() and max(zs) > cut_z - 0.3):
+                ob.hide_render = True
+                hidden.append(ob)
+            elif ob.type == "MESH" and max(zs) > cut_z:
+                # tall things (walls) stay; they read as the cut
+                pass
+    scene.render.filepath = os.path.join(PREV, f"plan_{lvl}_floor.jpg")
+    bpy.ops.render.render(write_still=True)
+    for ob in hidden:
+        ob.hide_render = False
+C_LABELS.hide_render = True
+bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "scrooges_house_map.blend"), compress=True)
+try:
+    os.remove(os.path.join(OUT, "scrooges_house_map.blend1"))
+except OSError:
+    pass
+print("DONE", len(bpy.data.objects), "objects")
