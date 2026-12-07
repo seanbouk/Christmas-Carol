@@ -18,4 +18,7 @@ make -C "$WORK/$PROGRAM" -j"$(nproc)"
 
 mkdir -p "$REPO/build/saturn"
 cp "$WORK/$PROGRAM/$PROGRAM.iso" "$WORK/$PROGRAM/$PROGRAM.cue" "$REPO/build/saturn/"
-echo "built: build/saturn/$PROGRAM.cue"
+# Double-click launcher for Windows (Mednafen location can be overridden with MEDNAFEN_EXE)
+MEDNAFEN_EXE="${MEDNAFEN_EXE:-C:\\Users\\Sean\\tools\\mednafen\\mednafen.exe}"
+printf '@echo off\r\nstart "" "%s" "%%~dp0%s.cue"\r\n' "$MEDNAFEN_EXE" "$PROGRAM" > "$REPO/build/saturn/$PROGRAM.bat"
+echo "built: build/saturn/$PROGRAM.cue (double-click build/saturn/$PROGRAM.bat to run)"

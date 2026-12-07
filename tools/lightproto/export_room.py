@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from run import World, TEX_K  # noqa: E402
 from raycast import occluded  # noqa: E402
-from scene import ROOM  # noqa: E402
+from scene import ROOM, flat_albedo  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "saturn", "room", "gen")
@@ -93,7 +93,14 @@ def main():
 
     corners = d["patch_corners"]               # v00, v10, v01, v11
     quad_verts = corners[:, [0, 1, 3, 2]]      # VDP1 order A, B, C, D
-    quad_colour = np.clip(np.round(d["patch_albedo_f"] * TEX_K), 0, 31).astype(np.uint8)
+    # flat colour per material zone, sampled at each patch centre
+    centres = world.vpos[corners].mean(axis=1)
+    flat = np.zeros((np_, 3))
+    pf = d["patch_face"]
+    for k in range(nf):
+        m = pf == k
+        flat[m] = flat_albedo(faces[k]["mat"], centres[m])
+    quad_colour = np.clip(np.round(flat * TEX_K), 0, 31).astype(np.uint8)
 
     adj = np.full((nv, 4), 0xFFFF, np.uint16)
     fill = np.zeros(nv, int)

@@ -71,6 +71,25 @@ def _hash(i):
     return x - np.floor(x)
 
 
+def flat_albedo(mat, p):
+    """One flat colour per material zone (no texture detail), for untextured quads.
+    Averaging the detailed texture per patch made every quad a slightly different colour,
+    which read as a grid of big texels."""
+    y, x, z = p[:, 1], p[:, 0], p[:, 2]
+    out = np.empty((len(p), 3))
+    if mat == "wall":
+        out[:] = (0.27, 0.395, 0.295)                       # wallpaper
+        out[y < 0.9] = (0.33, 0.21, 0.12)                   # panelling
+        out[np.abs(y - 0.9) < 0.06] = (0.42, 0.28, 0.15)    # rail
+        firebox = (z < 0.01) & (x > 2.05) & (x < 2.95) & (y < 1.10)
+        out[firebox] = (0.10, 0.09, 0.08)
+    else:
+        flat = {"floor": (0.42, 0.27, 0.15), "ceiling": (0.72, 0.69, 0.62), "stone": (0.55, 0.53, 0.50),
+                "wood": (0.34, 0.21, 0.11), "fabric": (0.48, 0.13, 0.11)}
+        out[:] = flat.get(mat, (0.5, 0.5, 0.5))
+    return out
+
+
 def albedo(mat, p):
     """Procedural albedo for points p (N,3). Returns (N,3) in 0..1."""
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
