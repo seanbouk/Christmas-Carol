@@ -24,7 +24,14 @@ python tools/map/make_textures.py
    - An elbow table with the **basin and spoon**.
    - The **sofa** (*"nobody under the sofa"*), the **disused bell** high on the wall wired towards the top floor, and a spare candlestick on the mantel.
 5. **Bedroom** (off the sitting-room, blue-grey sprig paper): four-poster with curtains on rings, closet, and the **dressing-gown** *"hanging up in a suspicious attitude against the wall"*.
-6. **Lumber-room** (off the lobby, limewashed plaster, bare boards): exactly *"old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."*
+6. **Lumber-room** (off the lobby, limewashed plaster, bare boards): exactly *"old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."* Its story: the chambers *"had once belonged to his deceased partner"*, so this was **Marley's bedchamber**. Scrooge lets it go cold and fills it with things he won't throw away:
+   - a small fireplace on the party wall, dead, with a plain stone surround and an empty grate;
+   - the old fire-guard still standing before it, and the poker leaning on its jamb, because they belong to it;
+   - the washing-stand left from when someone slept here, its basin long gone, with worn shoes pushed under it;
+   - the fish-baskets stacked askew in a corner, "in case";
+   - the shutters closed.
+
+   It's the one unheated room on the route.
 
 Not modelled: office interiors, the cellar, the yard or street. Doors inside his chambers stand open so the rooms read together; everything else is closed.
 
@@ -37,6 +44,11 @@ Not modelled: office interiors, the cellar, the yard or street. Doors inside his
 - Three wallpapers (sitting-room, hall/stair, bedroom), three 2×2 material sheets and one Delft tile panel were generated with fal nano-banana-2: 7 images, $0.56 in total. Originals and their URLs are in `textures/source/`.
 - `tools/map/make_textures.py` splits the sheets, makes each texture seamless, lowers contrast and saturation and adds light grime. This was all done locally.
 - UVs are world-space, so every surface has a consistent real-world texel scale. Wallpaper repeats every 0.53 m, about the width of a period roll.
+
+## Architectural notes
+- **Front door:** door and fanlight share one doorcase (a single architrave), with a transom bar between them.
+- **Windows:** keep a Georgian head line, from a low sill (~0.6 m) to just under the cornice frieze (~0.4 m below the ceiling). Doors sit lower, at a common 2.25 m head.
+- **Half-landing windows:** rise past the floor levels in the open stairwell; nothing crosses them.
 
 ## Known limitations
 - The seamless cross-fade leaves some doubled planks and joints in strongly structured textures (floorboards, flags). Fine for reference; production textures should be authored to tile.

@@ -228,6 +228,43 @@ def prism(name, pts2d, axis, a0, a1, material, collection):
     return finish_mesh(name, v, f, material, collection)
 
 
+def hexa(name, pts, material, collection, xf=None):
+    """Any 8-cornered solid: 4 bottom corners then 4 top corners (same order as box())."""
+    v = [xf(q) for q in pts] if xf else list(pts)
+    f = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    return finish_mesh(name, v, f, material, collection)
+
+
+def loft_square(name, cx, cy, levels, material, collection, xf=None):
+    """Square-section loft: levels = [(z, dy, half_width), ...] bottom to top (cabriole legs)."""
+    v, f = [], []
+    for (z, dy, h) in levels:
+        for (sx, sy) in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            v.append((cx + sx * h, cy + dy + sy * h, z))
+    n = len(levels)
+    for i in range(n - 1):
+        for k in range(4):
+            a, b = i * 4 + k, i * 4 + (k + 1) % 4
+            f.append((a, b, b + 4, a + 4))
+    f.append((3, 2, 1, 0))
+    f.append(tuple((n - 1) * 4 + k for k in range(4)))
+    if xf:
+        v = [xf(q) for q in v]
+    return finish_mesh(name, v, f, material, collection)
+
+
+def sheet(name, rows, material, collection):
+    """A grid surface from rows of points (each row a list of xyz), e.g. pleated curtains."""
+    v = [q for row in rows for q in row]
+    m = len(rows[0])
+    f = []
+    for i in range(len(rows) - 1):
+        for j in range(m - 1):
+            a = i * m + j
+            f.append((a, a + 1, a + m + 1, a + m))
+    return finish_mesh(name, v, f, material, collection)
+
+
 def subtract(rect, hole):
     u0, v0, u1, v1 = rect
     h0, k0, h1, k1 = max(u0, hole[0]), max(v0, hole[1]), min(u1, hole[2]), min(v1, hole[3])
@@ -278,9 +315,10 @@ def wall(name, axis, at, u0, u1, z0, z1, thick, openings=(), collection=None):
 
 
 # openings (u0, u1, z0, z1)
-FRONT_DOOR = (0.70, 1.75, G0, 2.60)
-FANLIGHT = (0.70, 1.75, 2.66, 3.00)
-WIN_F = lambda b: (b - 0.50, b + 0.50, F0 + 0.75, F0 + 2.90)
+FRONT_DOOR = (0.70, 1.75, G0, 2.42)
+FANLIGHT = (0.70, 1.75, 2.48, 2.80)          # in the same doorcase as the door, over a transom
+# Georgian head line: windows run from a low sill to just under the cornice frieze
+WIN_F = lambda b: (b - 0.50, b + 0.50, F0 + 0.60, F0 + 2.80)
 STAIR_WIN = lambda z: (1.50, 2.60, z + 0.95, z + 2.75)
 BED_WIN = (5.40, 6.40, F0 + 0.80, F0 + 2.70)
 ARCH = (0.40, 2.80, G0, 2.70)
@@ -313,9 +351,11 @@ wall("Second floor landing / office", "x", 4.9, 0.225, 4.0, S0, S1, 0.15, [OFFIC
 # floors (with the stair well cut out above ground)
 box("Ground slab", -0.225, -0.225, -0.3, 8.225, 10.225, G0, M["structure"], C_STRUCT)
 well = (0.225, LAND_Y, 3.925, 9.775)
-for i, (a, b, c, d) in enumerate(cut([(0.0, 0.0, 8.0, 10.0)], [(well[0], well[2], well[1], well[3])])):
+# slabs stop at the inner wall faces: running them into the walls put a band across any window
+# that rises past a floor level (the half-landing windows)
+for i, (a, b, c, d) in enumerate(cut([(0.225, 0.225, 7.775, 9.775)], [(well[0], well[2], well[1], well[3])])):
     box(f"First floor slab {i}", a, b, G1, c, d, F0, M["structure"], C_STRUCT)
-for i, (a, b, c, d) in enumerate(cut([(0.0, 4.9, 4.0, 10.0)], [(well[0], well[2], well[1], well[3])])):
+for i, (a, b, c, d) in enumerate(cut([(0.225, 4.9, 4.0, 9.775)], [(well[0], well[2], well[1], well[3])])):
     box(f"Second floor slab (stair hall) {i}", a, b, F1 + 0.0, c, d, S0, M["structure"], C_STRUCT)
 box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, 10.0, S1 + 0.3, M["structure"], C_STRUCT)
 
@@ -363,12 +403,19 @@ room_finish("Hall", 0.225, 0.225, 2.925, 4.825, G0, G1, M["wp_hall"], C_HALL, M[
 # stair hall: one tall space, wallpaper above a dado at ground level only (stair walls plain papered)
 room_finish("Stair hall", 0.225, 4.975, 3.925, 9.775, G0, S1, M["wp_hall"], C_STAIR, M["flags"], C_CEIL_S,
             panel_mat=None, dado=0, cornice=0.14,
+            # floor slabs only meet the walls along the landings (y < LAND_Y); the back wall and the
+            # well run uninterrupted, so nothing crosses the half-landing windows
             openings={"S": [ARCH, (0.225, 4.0, G1, F0), HEAVY_DOOR, (0.225, 4.0, F1, S0), OFFICE2_DOOR],
-                      "E": [CELLAR_DOOR, BACK_OFFICE_DOOR, (4.9, 9.775, G1, F0), (4.9, 9.775, F1, S0)],
-                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2), (0.225, 3.925, G1, F0), (0.225, 3.925, F1, S0)],
-                      "W": [(4.975, 9.775, G1, F0), (4.975, 9.775, F1, S0)]})
-for lvl, zz in (("first", F0), ("second", S0)):    # landing floors
+                      "E": [CELLAR_DOOR, BACK_OFFICE_DOOR, (4.9, LAND_Y, G1, F0), (4.9, LAND_Y, F1, S0)],
+                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)],
+                      "W": [(4.975, LAND_Y, G1, F0), (4.975, LAND_Y, F1, S0)]})
+for lvl, zz in (("first", F0), ("second", S0)):    # landing floors, with skirtings
     plane(f"{lvl} floor landing", "z", zz + 0.002, 0.225, 3.925, 4.975, LAND_Y, +1, M["boards"], C_STAIR)
+    box(f"{lvl} landing skirting W", 0.225, 4.975, zz, 0.247, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
+    box(f"{lvl} landing skirting E", 3.903, 4.975, zz, 3.925, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
+    door_u = HEAVY_DOOR if lvl == "first" else OFFICE2_DOOR
+    for (a, b) in ((0.225, door_u[0] - 0.08), (door_u[1] + 0.08, 3.925)):
+        box(f"{lvl} landing skirting S", a, 4.975, zz, b, 4.997, zz + 0.18, M["panel"], C_STAIR)
 room_finish("Lobby", 0.225, 2.975, 2.325, 4.825, F0, F1, M["wp_sitting"], C_LOBBY, M["boards"], C_CEIL_F,
             panel_mat=M["panel"], openings={"N": [HEAVY_DOOR], "E": [SIT_DOOR], "S": [LUMBER_DOOR]})
 room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMBER, M["boards"], C_CEIL_F,
@@ -396,7 +443,7 @@ def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
 
 
 def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, heavy=False, collection=None,
-               knocker=False, bolts=0):
+               knocker=False, bolts=0, head_z=None):
     """Door in a wall opening. axis 'x' = wall runs along x (plane y=at); open_angle in radians,
     swinging towards +normal of the plane."""
     c = collection or C_DOORS
@@ -417,9 +464,10 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
         return (at + dn, hu + du, z0 + lv)
     door_leaf(name, w, h, t, xf, M["door"], c, heavy)
     # linings and architraves on both faces
+    hz = z1 if head_z is None else head_z      # top of the doorcase (above a fanlight, if any)
     for sd in (-1, 1):
         off = sd * (wall_t / 2 + 0.012)
-        for (a0, a1, b0, b1) in ((u0 - 0.08, u0, z0, z1 + 0.08), (u1, u1 + 0.08, z0, z1 + 0.08), (u0 - 0.08, u1 + 0.08, z1, z1 + 0.08)):
+        for (a0, a1, b0, b1) in ((u0 - 0.08, u0, z0, hz + 0.08), (u1, u1 + 0.08, z0, hz + 0.08), (u0 - 0.08, u1 + 0.08, hz, hz + 0.08)):
             if axis == "x":
                 box(f"{name} architrave", a0, at + off - 0.012, b0, a1, at + off + 0.012, b1, M["panel"], c)
             else:
@@ -447,7 +495,7 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
                     M["iron"], c, seg=6, axis="y")
 
 
-def place_window(name, opening, wall_y, inner_sign, collection):
+def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=False):
     """Sash window (six over six) in the front/back wall, with folded shutters and a window board.
     inner_sign: +1 if the room is on the +y side of the wall."""
     u0, u1, z0, z1 = opening
@@ -469,12 +517,24 @@ def place_window(name, opening, wall_y, inner_sign, collection):
         box(f"{name} bar", u0, yf - 0.015, zz - tb / 2, u1, yf + 0.015, zz + tb / 2, M["panel"], c)
     # window board and folded shutters in the reveals
     box(f"{name} window board", u0 - 0.05, yf, z0 - 0.04, u1 + 0.05, yi + inner_sign * 0.03, z0, M["panel"], c)
-    for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
-        box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
+    if not shutters_closed:
+        for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
+            box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
+    else:
+        # two leaves closed across the opening, a crack of night between them
+        ys = yi - inner_sign * 0.06
+        mid = (u0 + u1) / 2
+        for (sa, sb) in ((u0, mid - 0.012), (mid + 0.012, u1)):
+            box(f"{name} shutter (closed)", sa, ys, z0, sb, ys + inner_sign * 0.03, z1, M["panel"], c)
+            for (pz0, pz1) in ((z0 + 0.10, zm - 0.05), (zm + 0.05, z1 - 0.10)):
+                box(f"{name} shutter panel", sa + 0.06, ys + inner_sign * 0.03, pz0, sb - 0.06,
+                    ys + inner_sign * 0.04, pz1, M["panel"], c)
 
 
 # hall: front door (closed, bolted, with the knocker's nuts showing), fanlight, office doors
-place_door("Front door", "x", 0.0, FRONT_DOOR, 0.45, heavy=True, collection=C_HALL, knocker=True, bolts=2)
+place_door("Front door", "x", 0.0, FRONT_DOOR, 0.45, heavy=True, collection=C_HALL, knocker=True, bolts=2,
+           head_z=FANLIGHT[3])
+box("Front door transom", FRONT_DOOR[0], 0.10, FRONT_DOOR[3], FRONT_DOOR[1], 0.24, FANLIGHT[2], M["panel"], C_HALL)
 plane("Fanlight glass", "y", -0.05, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["glass"], C_HALL)
 plane("Fanlight night", "y", -0.20, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["night"], C_HALL)
 for k in range(1, 6):
@@ -493,7 +553,7 @@ place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radi
 # windows
 for b in BAYS[1:]:
     place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)
-place_window("Lumber-room window", WIN_F(BAYS[0]), 0.0, +1, C_LUMBER)
+place_window("Lumber-room window", WIN_F(BAYS[0]), 0.0, +1, C_LUMBER, shutters_closed=True)
 place_window("Bedroom window", BED_WIN, 10.0, -1, C_BED)
 place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), 10.0, -1, C_STAIR)
 place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), 10.0, -1, C_STAIR)
@@ -608,17 +668,105 @@ cyl("Bell wire", FX - 0.03, 4.15, F1 - 0.50, F1, 0.004, M["iron"], C_PROPS, seg=
 
 
 def chair_wing(name, cx, cy, ang, c):
-    xf = rot_z(cx, cy, ang)
-    w, d = 0.70, 0.70
-    box(f"{name} seat", -w / 2, -d / 2, F0 + 0.18, w / 2, d / 2, F0 + 0.44, M["oxblood"], c, xf)
-    box(f"{name} back", -w / 2, d / 2 - 0.14, F0 + 0.44, w / 2, d / 2, F0 + 1.20, M["oxblood"], c, xf)
+    """English wing armchair, c.1740: splayed seat with a loose cushion, tall back with a shaped
+    crest, wings flaring out and sweeping down into outscrolled rolled arms, cabriole front legs
+    on pad feet, plain raked back legs. Local coords: front at -y, back at +y."""
+    R = rot_z(cx, cy, ang)
+    z = F0
+    wf, wb, d = 0.82, 0.66, 0.68             # seat front width, back width, depth
+    yf, yb = -d / 2, d / 2
+    st = z + 0.40                            # top of the seat frame
+    U = M["oxblood"]
+    # seat frame (splayed: wider at the front) and loose cushion with a soft bevel
+    hexa(f"{name} seat", [(-wf / 2, yf, z + 0.20), (wf / 2, yf, z + 0.20), (wb / 2, yb, z + 0.20), (-wb / 2, yb, z + 0.20),
+                          (-wf / 2, yf, st), (wf / 2, yf, st), (wb / 2, yb, st), (-wb / 2, yb, st)], U, c, R)
+    ci, co = 0.07, 0.10
+    hexa(f"{name} cushion", [(-wf / 2 + ci, yf + 0.01, st), (wf / 2 - ci, yf + 0.01, st), (wb / 2 - ci, yb - 0.12, st),
+                             (-wb / 2 + ci, yb - 0.12, st),
+                             (-wf / 2 + co, yf + 0.04, st + 0.09), (wf / 2 - co, yf + 0.04, st + 0.09),
+                             (wb / 2 - co, yb - 0.15, st + 0.09), (-wb / 2 + co, yb - 0.15, st + 0.09)], U, c, R)
+    # back: shaped (arched) crest, raked backwards, upholstered thick
+    n = 9
+    prof = [(-wb / 2, st)]
+    for k in range(n + 1):
+        x = -wb / 2 + wb * k / n
+        prof.append((x, z + 1.06 + 0.10 * (1 - (2 * x / wb) ** 2) + 0.025 * math.cos(2 * math.pi * x / wb)))
+    prof.append((wb / 2, st))
+    v = []
+    rake = 0.14
+    for (yy, th) in ((yb - 0.16, 0), (yb, 1)):
+        for (x, zz) in prof:
+            t = (zz - st) / (z + 1.2 - st)
+            v.append((x, yy + rake * t, zz))
+    m = len(prof)
+    f = [tuple(range(m))[::-1], tuple(range(m, 2 * m))]
+    for i in range(m):
+        j = (i + 1) % m
+        f.append((i, j, j + m, i + m))
+    finish_mesh(f"{name} back", [R(q) for q in v], f, U, c)
+    # wings: side profile sweeping from the back's top edge forward and down into the arm,
+    # flaring outwards towards the front; then the outscrolled rolled arm beneath
+    wing = [(yb - 0.02, z + 1.00), (yb - 0.12, z + 1.02), (yb - 0.24, z + 0.99), (yb - 0.34, z + 0.92),
+            (yb - 0.41, z + 0.83), (yb - 0.44, z + 0.74), (yb - 0.45, z + 0.66), (yb - 0.02, z + 0.66)]
+    for sd in (-1, 1):
+        verts = []
+        for (xoff) in (0.0, 0.075):
+            for (yy, zz) in wing:
+                flare = 0.11 * (yb - yy) / d             # flares outwards towards the front
+                rake_t = 0.10 * max(0.0, (zz - st)) / (z + 1.1 - st) * (1 if yy > yb - 0.1 else 0.4)
+                x = sd * (wb / 2 - 0.02 + flare + xoff * 1)
+                verts.append((x, yy + rake_t, zz))
+        k = len(wing)
+        f = [tuple(range(k))[::-1], tuple(range(k, 2 * k))]
+        for i in range(k):
+            j = (i + 1) % k
+            f.append((i, j, j + k, i + k))
+        finish_mesh(f"{name} wing {sd}", [R(q) for q in verts], f, U, c)
+        # arm panel down to the seat, then the rolled arm and its outscrolled front
+        xa = sd * (wb / 2 + 0.11 * (yb - (yf + 0.03)) / d + 0.02)
+        xb = sd * (wb / 2 + 0.02)
+        hexa(f"{name} arm panel {sd}", [(xb, yb - 0.02, st), (xa, yf + 0.03, st), (xa + sd * 0.07, yf + 0.03, st),
+                                        (xb + sd * 0.07, yb - 0.02, st),
+                                        (xb, yb - 0.02, z + 0.66), (xa, yf + 0.03, z + 0.66),
+                                        (xa + sd * 0.07, yf + 0.03, z + 0.66), (xb + sd * 0.07, yb - 0.02, z + 0.66)], U, c, R)
+        roll_x = (xa + xb) / 2 + sd * 0.045
+        # the rolled arm runs front to back along y
+        rl = []
+        segs = 10
+        for (yy) in (yb - 0.08, yf + 0.02):
+            ring = []
+            for kk in range(segs):
+                a = 2 * math.pi * kk / segs
+                ring.append((roll_x + 0.055 * math.cos(a) + sd * 0.012 * (yb - yy) / d, yy, z + 0.68 + 0.055 * math.sin(a)))
+            rl.append(ring)
+        fr = []
+        for kk in range(segs):
+            a, b = kk, (kk + 1) % segs
+            fr.append((a, b, b + segs, a + segs))
+        fr.append(tuple(range(segs))[::-1])
+        fr.append(tuple(segs + kk for kk in range(segs)))
+        finish_mesh(f"{name} rolled arm {sd}", [R(q) for q in rl[0] + rl[1]], fr, U, c)
+        # outscrolled front: a fatter disc turned outwards
+        sc = []
+        for (yy) in (yf - 0.005, yf + 0.04):
+            for kk in range(segs):
+                a = 2 * math.pi * kk / segs
+                sc.append((roll_x + sd * 0.03 + 0.075 * math.cos(a), yy, z + 0.66 + 0.075 * math.sin(a)))
+        finish_mesh(f"{name} arm scroll {sd}", [R(q) for q in sc], fr, U, c)
+    # legs: cabriole at the front (knee forward, slim ankle, pad foot), raked square legs behind
     for sx in (-1, 1):
-        box(f"{name} wing", sx * w / 2 - 0.08 * (sx > 0), 0.05, F0 + 0.62, sx * w / 2 + 0.08 * (sx < 0), d / 2 - 0.14,
-            F0 + 1.15, M["oxblood"], c, xf)
-        box(f"{name} arm", sx * w / 2 - 0.09 * (sx > 0), -d / 2, F0 + 0.44, sx * w / 2 + 0.09 * (sx < 0), d / 2 - 0.14,
-            F0 + 0.64, M["oxblood"], c, xf)
-    for (lx, ly) in ((-0.3, -0.3), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)):
-        box(f"{name} leg", lx - 0.025, ly - 0.025, F0, lx + 0.025, ly + 0.025, F0 + 0.18, M["mahog"], c, xf)
+        lx = sx * (wf / 2 - 0.07)
+        loft_square(f"{name} cabriole leg", lx, yf + 0.07,
+                    [(z + 0.0, -0.025, 0.030), (z + 0.03, -0.020, 0.018), (z + 0.07, 0.012, 0.016),
+                     (z + 0.13, 0.010, 0.022), (z + 0.18, -0.028, 0.034), (z + 0.20, -0.012, 0.036)],
+                    M["mahog"], c, R)
+        cyl(f"{name} pad foot", lx, yf + 0.045, z, z + 0.018, 0.034, M["mahog"], c, seg=10, xf=R)
+        bx_ = sx * (wb / 2 - 0.05)
+        loft_square(f"{name} back leg", bx_, yb - 0.05, [(z, 0.06, 0.020), (z + 0.20, 0.0, 0.026)], M["mahog"], c, R)
+    for (a, b) in (((-wf / 2 + 0.07, yf + 0.07), (-wb / 2 + 0.05, yb - 0.05)), ((wf / 2 - 0.07, yf + 0.07), (wb / 2 - 0.05, yb - 0.05))):
+        hexa(f"{name} stretcher", [(a[0] - 0.012, a[1], z + 0.08), (a[0] + 0.012, a[1], z + 0.08), (b[0] + 0.012, b[1], z + 0.08),
+                                   (b[0] - 0.012, b[1], z + 0.08), (a[0] - 0.012, a[1], z + 0.105), (a[0] + 0.012, a[1], z + 0.105),
+                                   (b[0] + 0.012, b[1], z + 0.105), (b[0] - 0.012, b[1], z + 0.105)], M["mahog"], c, R)
 
 
 def chair_side(name, cx, cy, ang, c):
@@ -688,9 +836,55 @@ box("Bolster", bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0
 for (px, py) in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
     box("Bed post", px - 0.045, py - 0.045, F0, px + 0.045, py + 0.045, F0 + 2.35, M["mahog"], C_BED)
 box("Tester (canopy)", bx0 - 0.06, by0 - 0.06, F0 + 2.30, bx1 + 0.06, by1 + 0.06, F0 + 2.45, M["greenwool"], C_BED)
-for (yy, a, b) in ((by0 - 0.05, bx0 + 0.05, bx0 + 0.55), (by1 + 0.05, bx0 + 0.05, bx0 + 0.55),
-                   (by0 - 0.05, bx1 - 0.45, bx1 - 0.05), (by1 + 0.05, bx1 - 0.45, bx1 - 0.05)):
-    box("Bed curtain (gathered, on rings)", a, yy - 0.04, F0 + 0.30, b, yy + 0.04, F0 + 2.30, M["greenwool"], C_BED)
+def tied_curtain(name, px, py, ux, uy, nx, ny, tie, w_top, w_tie, w_bot, folds, depth, coll_):
+    """Gathered curtain hanging from the tester rail at a post: (u) runs along the rail away from
+    the post, (n) is the pleat depth direction. It's pinched in tight at the tie-back and falls
+    in folds to the floor, an hourglass of pleats."""
+    zt, zb = F0 + 2.28, F0 + 0.02
+    prof = [(zt, w_top, depth), (tie + 0.55, (w_top + w_tie) / 2, depth * 0.85), (tie + 0.12, w_tie * 1.15, depth * 0.45),
+            (tie, w_tie, depth * 0.3), (tie - 0.10, w_tie * 1.35, depth * 0.5), (zb + 0.45, w_bot * 0.85, depth * 0.85),
+            (zb, w_bot, depth)]
+    cols = folds * 2 + 1
+    rows = []
+    for (zz, w, dp) in prof:
+        row = []
+        for j in range(cols):
+            sacross = j / (cols - 1) * w
+            off = dp * (0.5 if j % 2 else -0.5) * (1.0 - 0.3 * (j / (cols - 1)))
+            row.append((px + ux * sacross + nx * off, py + uy * sacross + ny * off, zz))
+        rows.append(row)
+    sheet(name, rows, M["greenwool"], coll_)
+    # tie-back cord
+    box(f"{name} tie-back", px + min(0, ux * w_tie) - 0.02, py + min(0, uy * w_tie) - 0.02, tie - 0.015,
+        px + max(0, ux * w_tie) + 0.02, py + max(0, uy * w_tie) + 0.02, tie + 0.015, M["brass"], coll_)
+
+
+# foot posts: curtains drawn tight back to the posts, along the sides and across the foot
+tied_curtain("Bed curtain, foot left side", bx0 + 0.03, by0 - 0.05, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, foot right side", bx0 + 0.03, by1 + 0.05, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, foot (left half)", bx0 - 0.05, by0 + 0.03, 0, 1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
+tied_curtain("Bed curtain, foot (right half)", bx0 - 0.05, by1 - 0.03, 0, -1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
+# head posts: hanging more loosely beside the bolster
+tied_curtain("Bed curtain, head left", bx1 - 0.03, by0 - 0.05, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, head right", bx1 - 0.03, by1 + 0.05, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
+# headcloth against the wall, softly pleated
+hc = []
+for zz in (F0 + 2.28, F0 + 0.55):
+    hc.append([(FX - 0.01 - (0.025 if j % 2 else 0.0), by0 + (by1 - by0) * j / 16, zz) for j in range(17)])
+sheet("Bed headcloth", hc, M["greenwool"], C_BED)
+# pleated valance round the tester
+for (ax, a0, a1, fixed, out) in (("y", bx0, bx1, by0 - 0.07, -1), ("y", bx0, bx1, by1 + 0.07, +1),
+                                 ("x", by0, by1, bx0 - 0.07, -1)):
+    nseg = int((a1 - a0) / 0.06)
+    rows = []
+    for zz in (F0 + 2.44, F0 + 2.16):
+        row = []
+        for j in range(nseg + 1):
+            t = a0 + (a1 - a0) * j / nseg
+            o = out * (0.018 if j % 2 else 0.0)
+            row.append((t, fixed + o, zz) if ax == "y" else (fixed + o, t, zz))
+        rows.append(row)
+    sheet("Bed valance", rows, M["greenwool"], C_BED)
 box("Closet", 4.10, 8.95, F0, 4.85, 9.75, F0 + 2.40, M["door"], C_BED)
 box("Closet door panel", 4.85, 9.05, F0 + 0.15, 4.865, 9.65, F0 + 2.25, M["door"], C_BED)
 gown = [(0.0, 0.0), (0.16, 0.05), (0.26, 0.32), (0.30, 1.30), (-0.30, 1.30), (-0.26, 0.32), (-0.16, 0.05)]
@@ -700,23 +894,55 @@ for sgn in (-1, 1):
 box("Hook", 4.077, 5.73, F0 + 1.93, 4.12, 5.77, F0 + 1.97, M["iron"], C_BED)
 
 # lumber-room: "Old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."
+# Its story: these chambers "had once belonged to his deceased partner", so this was Marley's
+# bedchamber. Scrooge lets it go cold and fills it with things he won't throw away. Its little
+# fireplace on the party wall is dead; the fire-guard still stands before it and the poker leans
+# on its jamb, because they belong to it. The washing-stand is left over from when someone slept
+# here, the worn shoes are pushed under it, the fish-baskets are stacked in a corner "in case".
+# Shutters closed. The one unheated room on the route.
 cl = C_LUMBER
-box("Old fire-guard (frame)", 0.40, 0.30, F0, 1.10, 0.33, F0 + 0.55, M["iron"], cl)
-for k in range(8):
-    uu = 0.42 + k * 0.085
-    box("Fire-guard wire", uu, 0.31, F0 + 0.02, uu + 0.006, 0.32, F0 + 0.53, M["iron"], cl)
-box("Old shoe", 1.70, 0.40, F0, 1.98, 0.50, F0 + 0.09, M["leather"], cl)
-box("Old shoe", 1.72, 0.55, F0, 2.00, 0.65, F0 + 0.09, M["leather"], cl)
-cyl("Fish-basket", 1.20, 1.00, F0, F0 + 0.28, 0.22, M["wicker"], cl, r1=0.26)
-cyl("Fish-basket", 1.70, 1.30, F0, F0 + 0.26, 0.20, M["wicker"], cl, r1=0.24)
-wsx, wsy = 0.75, 2.20
+LX = 0.225                                   # left party wall face
+lby0, lby1, loy0, loy1, loz = 0.95, 2.25, 1.30, 1.90, F0 + 0.75
+box("Lumber-room chimney breast (left of grate)", LX, lby0, F0, LX + 0.32, loy0, F1, M["structure"], cl)
+box("Lumber-room chimney breast (right of grate)", LX, loy1, F0, LX + 0.32, lby1, F1, M["structure"], cl)
+box("Lumber-room chimney breast (over the grate)", LX, loy0, loz, LX + 0.32, loy1, F1, M["structure"], cl)
+box("Lumber-room firebox back", LX, loy0, F0, LX + 0.06, loy1, loz, M["coal"], cl)
+plane("Lumber-room breast limewash", "x", LX + 0.322, lby0, lby1, loz + 0.15, F1 - 0.12, +1, M["lime"], cl)
+for yy, sg in ((lby0 - 0.002, -1), (lby1 + 0.002, +1)):
+    plane("Lumber-room breast limewash (side)", "y", yy, LX, LX + 0.32, F0 + 0.18, F1 - 0.12, sg, M["lime"], cl)
+box("Plain stone surround jamb", LX + 0.32, loy0 - 0.14, F0, LX + 0.36, loy0, loz, M["portland"], cl)
+box("Plain stone surround jamb", LX + 0.32, loy1, F0, LX + 0.36, loy1 + 0.14, loz, M["portland"], cl)
+box("Plain stone surround head", LX + 0.32, loy0 - 0.14, loz, LX + 0.36, loy1 + 0.14, loz + 0.15, M["portland"], cl)
+box("Cold hearth", LX + 0.32, loy0 - 0.2, F0, LX + 0.62, loy1 + 0.2, F0 + 0.02, M["portland"], cl)
+box("Cold grate (empty)", LX + 0.10, loy0 + 0.08, F0 + 0.10, LX + 0.26, loy1 - 0.08, F0 + 0.13, M["iron"], cl)
+for k in range(4):
+    zz = F0 + 0.15 + k * 0.05
+    box(f"Cold grate bar {k}", LX + 0.25, loy0 + 0.08, zz, LX + 0.26, loy1 - 0.08, zz + 0.01, M["iron"], cl)
+box("Dead ash", LX + 0.11, loy0 + 0.10, F0 + 0.13, LX + 0.25, loy1 - 0.10, F0 + 0.15, M["structure"], cl)
+# the old fire-guard still stands before the dead grate
+fgx = LX + 0.66
+box("Old fire-guard (frame)", fgx, loy0 - 0.12, F0, fgx + 0.025, loy1 + 0.12, F0 + 0.55, M["iron"], cl)
+for k in range(9):
+    yy = loy0 - 0.10 + k * 0.10
+    box("Fire-guard bar", fgx + 0.004, yy, F0 + 0.02, fgx + 0.02, yy + 0.012, F0 + 0.53, M["iron"], cl)
+box("Fire-guard rail", fgx, loy0 - 0.12, F0 + 0.30, fgx + 0.025, loy1 + 0.12, F0 + 0.32, M["iron"], cl)
+# the poker leans on the surround's jamb
+poker = lambda q: (LX + 0.40 + q[2] * 0.20, loy1 + 0.20 + q[1], F0 + q[2] * 0.96 + q[0])
+cyl("Poker (leaning on the jamb)", 0.0, 0.0, 0.0, 0.80, 0.008, M["iron"], cl, seg=6, xf=poker)
+# the washing-stand on three legs in the corner by the window, worn shoes pushed beneath it
+wsx, wsy = 1.95, 0.55
 for k in range(3):
-    a = 2 * math.pi * k / 3
+    a = 2 * math.pi * k / 3 + 0.4
     box(f"Washing-stand leg {k}", -0.015, 0.15, F0, 0.015, 0.18, F0 + 0.80, M["mahog"], cl, rot_z(wsx, wsy, a))
-cyl("Washing-stand ring", wsx, wsy, F0 + 0.78, F0 + 0.82, 0.20, M["mahog"], cl, seg=20)
+cyl("Washing-stand ring (basin long gone)", wsx, wsy, F0 + 0.78, F0 + 0.82, 0.20, M["mahog"], cl, seg=20)
 cyl("Washing-stand undershelf", wsx, wsy, F0 + 0.30, F0 + 0.32, 0.14, M["mahog"], cl, seg=20)
-poker = lambda p: (2.20 + p[0], 0.33 + p[1] + p[2] * 0.25, F0 + p[2])
-cyl("Poker", 0.0, 0.0, 0.0, 0.78, 0.008, M["iron"], cl, seg=6, xf=poker)
+box("Old shoe", wsx - 0.16, wsy - 0.05, F0, wsx + 0.10, wsy + 0.05, F0 + 0.09, M["leather"], cl, rot_z(0, 0, 0))
+box("Old shoe (on its side)", wsx - 0.10, wsy + 0.10, F0, wsx + 0.16, wsy + 0.16, F0 + 0.10, M["leather"], cl)
+# two fish-baskets, stacked askew in the far corner, "in case"
+cyl("Fish-basket", 2.00, 2.50, F0, F0 + 0.28, 0.22, M["wicker"], cl, r1=0.26)
+tilt = lambda q: (q[0] + (q[2] - F0 - 0.28) * 0.15, q[1], q[2])
+cyl("Fish-basket (stacked)", 1.97, 2.48, F0 + 0.28, F0 + 0.53, 0.20, M["wicker"], cl, r1=0.24, xf=tilt)
+
 
 # ------------------------------------------------------------------ labels for the plans
 
