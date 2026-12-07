@@ -102,6 +102,13 @@ static volatile uint32_t _vb_total;   /* never reset: movement is scaled by vbla
  * available to dark materials; whether the halving keeps the extra precision depends on
  * VDP2 blending at more than 5 bits per channel. */
 static bool _double;
+
+/* Debug views (X cycles). The flat ones colour each quad by an id so you can see the geometry. */
+enum { VIEW_NORMAL, VIEW_QUADS, VIEW_CLUSTERS, VIEW_FACES, VIEW_DIRECT, VIEW_BOUNCE, VIEW_COUNT };
+static const char *const _view_names[VIEW_COUNT] = {
+    "normal", "quads (=patches)", "clusters (senders)", "faces", "direct only", "bounce only"
+};
+static uint32_t _view = VIEW_NORMAL;
 static uint8_t _qcol2[ROOM_NUM_QUADS * 3];
 static uint32_t _t_light, _t_xform, _t_build, _t_emit, _t_wait;   /* FRT ticks at clock/128 */
 
@@ -176,6 +183,9 @@ main(void)
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.47 us, wraps at 293 ms */
     cpu_dual_comm_mode_set(CPU_DUAL_ENTRY_ICI);
     cpu_dual_slave_set(_slave_entry);
+#ifdef VIEW_AT_START
+    _view = VIEW_AT_START;
+#endif
 #ifdef DOUBLE_AT_START
     _set_double(true);   /* for headless comparison shots */
 #endif
@@ -190,6 +200,7 @@ main(void)
             if (manual) manual = false; else hud = !hud;
         }
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_A) != 0) _set_double(!_double);
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_X) != 0) _view = (_view + 1) % VIEW_COUNT;
 
         static uint32_t last_vb = 0;
         const uint32_t vb_now = _vb_total;
@@ -226,11 +237,13 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             if (hud) {
-                dbgio_printf("fps %lu  bounce/s %lu  quads %lu%s%s\n"
-                             "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n",
-                    fps, sweep_rate, quads, manual ? "" : "  demo", _double ? "  A:x2/VDP2" : "  A:normal",
+                dbgio_printf("fps %lu bounce/s %lu quads %lu%s\n"
+                             "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n"
+                             "X view: %s   A: %s\n",
+                    fps, sweep_rate, quads, manual ? "" : " demo",
                     _t_light * 447 / 100000, _t_xform * 447 / 100000, _t_build * 447 / 100000,
-                    _t_emit * 447 / 100000, _t_wait * 447 / 100000);
+                    _t_emit * 447 / 100000, _t_wait * 447 / 100000,
+                    _view_names[_view], _double ? "x2/VDP2" : "normal");
             }
             dbgio_flush();
         }
@@ -438,7 +451,9 @@ _lit(uint32_t v)
         const uint32_t e = _candle_at(v);
         _store_direct(v, e);
         for (uint32_t k = 0; k < 3; k++) {
-            uint32_t l = _vdirect[v][k] + _ambient[k] + _vind[v * 3 + k];
+            uint32_t l = _view == VIEW_DIRECT ? _vdirect[v][k]
+                       : _view == VIEW_BOUNCE ? _vind[v * 3 + k]
+                       : _vdirect[v][k] + _ambient[k] + _vind[v * 3 + k];
             if (l > 32767) l = 32767;
             t->scale[k] = _scale_lut[l >> 4];
         }
@@ -584,6 +599,13 @@ _build_quads(void)
             }
 
             o->colour = (uint16_t)(0x8000 | (m[2] << 10) | (m[1] << 5) | m[0]);
+            if (_view == VIEW_QUADS || _view == VIEW_CLUSTERS || _view == VIEW_FACES) {
+                const uint32_t id = _view == VIEW_QUADS ? q : (_view == VIEW_CLUSTERS ? room_patch_cluster[q] : f);
+                const uint32_t h = (id + 1) * 2654435761u;
+                o->colour = (uint16_t)(0x8000 | ((8 + ((h >> 27) & 15)) << 10) |
+                                       ((8 + ((h >> 22) & 15)) << 5) | (8 + ((h >> 17) & 15)));
+                for (uint32_t i = 0; i < 4; i++) o->g[i] = 0x8000 | (16 << 10) | (16 << 5) | 16;   /* flat */
+            }
             uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
             if (bk >= NBUCKETS) bk = NBUCKETS - 1;
             o->next = _bucket_head[bk];
