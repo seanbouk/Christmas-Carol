@@ -95,6 +95,14 @@ static vdp1_cmdt_list_t *_cmdt_list;
 static vdp1_vram_partitions_t _vram;
 static smpc_peripheral_digital_t _digital;
 static volatile uint32_t _vblanks;
+static volatile uint32_t _vb_total;   /* never reset: movement is scaled by vblanks per frame */
+
+/* Experiment (A button): draw at double brightness, then halve with VDP2 colour calculation
+ * (sprite layer blended 50/50 with the black back screen). Doubles the gouraud steps
+ * available to dark materials; whether the halving keeps the extra precision depends on
+ * VDP2 blending at more than 5 bits per channel. */
+static bool _double;
+static uint8_t _qcol2[ROOM_NUM_QUADS * 3];
 static uint32_t _t_light, _t_xform, _t_build, _t_emit, _t_wait;   /* FRT ticks at clock/128 */
 
 /* camera, Q10 metres, yaw 0..1023 (0 = facing the fireplace, -z) */
@@ -112,7 +120,8 @@ static void _slave_entry(void);
 static void _vblank_in_handler(void *work);
 static void _vblank_out_handler(void *work);
 static void _init_vdp1(void);
-static void _update_camera(bool *manual, uint32_t frame);
+static void _update_camera(bool *manual, uint32_t dt, uint32_t vb_total);
+static void _set_double(bool on);
 static void _prepare_candle(void);
 static void _light_slice(uint32_t slice);
 static void _transform(void);
@@ -140,6 +149,11 @@ main(void)
         }
     }
 
+    for (uint32_t i = 0; i < ROOM_NUM_QUADS * 3; i++) {
+        const uint32_t c2 = room_quad_colour[i] * 2u;
+        _qcol2[i] = (uint8_t)(c2 > 31 ? 31 : c2);
+    }
+
     _sys = (lt_system) {
         .num_patches = NP, .num_clusters = ROOM_NUM_CLUSTERS,
         .link_start = room_link_start, .link_cluster = room_link_cluster,
@@ -162,6 +176,9 @@ main(void)
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.47 us, wraps at 293 ms */
     cpu_dual_comm_mode_set(CPU_DUAL_ENTRY_ICI);
     cpu_dual_slave_set(_slave_entry);
+#ifdef DOUBLE_AT_START
+    _set_double(true);   /* for headless comparison shots */
+#endif
 
     while (true) {
         smpc_peripheral_process();
@@ -172,11 +189,19 @@ main(void)
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_START) != 0) {
             if (manual) manual = false; else hud = !hud;
         }
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_A) != 0) _set_double(!_double);
+
+        static uint32_t last_vb = 0;
+        const uint32_t vb_now = _vb_total;
+        uint32_t dt = vb_now - last_vb;
+        last_vb = vb_now;
+        if (dt < 1) dt = 1;
+        if (dt > 4) dt = 4;
 
         _frame_tag++;
         if (_frame_tag == 0) _frame_tag = 1;
 
-        _update_camera(&manual, frame);
+        _update_camera(&manual, dt, vb_now);
         const uint16_t t0 = cpu_frt_count_get();
         _prepare_candle();
         _light_slice(frame % SLICES);
@@ -201,9 +226,9 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             if (hud) {
-                dbgio_printf("fps %lu  bounce/s %lu  quads %lu%s\n"
+                dbgio_printf("fps %lu  bounce/s %lu  quads %lu%s%s\n"
                              "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n",
-                    fps, sweep_rate, quads, manual ? "" : "  demo",
+                    fps, sweep_rate, quads, manual ? "" : "  demo", _double ? "  A:x2/VDP2" : "  A:normal",
                     _t_light * 447 / 100000, _t_xform * 447 / 100000, _t_build * 447 / 100000,
                     _t_emit * 447 / 100000, _t_wait * 447 / 100000);
             }
@@ -272,7 +297,7 @@ _blocked(int32_t x, int32_t z)
 }
 
 static void
-_update_camera(bool *manual, uint32_t frame)
+_update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
 {
     const uint16_t held = _digital.pressed.raw;   /* libyaul: "pressed" = down now, "held" = went down this frame */
     const uint16_t moves = PERIPHERAL_DIGITAL_UP | PERIPHERAL_DIGITAL_DOWN | PERIPHERAL_DIGITAL_LEFT |
@@ -281,12 +306,12 @@ _update_camera(bool *manual, uint32_t frame)
 
     if (*manual) {
         int32_t fwd = 0, side = 0;
-        if (held & PERIPHERAL_DIGITAL_LEFT) _yaw -= 8;
-        if (held & PERIPHERAL_DIGITAL_RIGHT) _yaw += 8;
-        if (held & PERIPHERAL_DIGITAL_UP) fwd += 40;
-        if (held & PERIPHERAL_DIGITAL_DOWN) fwd -= 40;
-        if (held & PERIPHERAL_DIGITAL_L) side -= 30;
-        if (held & PERIPHERAL_DIGITAL_R) side += 30;
+        if (held & PERIPHERAL_DIGITAL_LEFT) _yaw -= 4 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_RIGHT) _yaw += 4 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_UP) fwd += 20 * (int32_t)dt;     /* 1.2 m/s */
+        if (held & PERIPHERAL_DIGITAL_DOWN) fwd -= 20 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_L) side -= 15 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_R) side += 15 * (int32_t)dt;
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
         /* forward = (s, -c), right = (c, s); once per frame, so plain division is fine */
         const int32_t nx = _cam_x + (fwd * s + side * c) / 16384;
@@ -295,7 +320,7 @@ _update_camera(bool *manual, uint32_t frame)
         if (!_blocked(_cam_x, nz)) _cam_z = nz;
     } else {
         /* demo walk: an ellipse around the room, looking in towards the middle */
-        const int32_t t = (int32_t)(frame * 3);
+        const int32_t t = (int32_t)((vb_total * 3) >> 1);
         _cam_x = 2560 + (1450 * _cos(t)) / 16384;
         _cam_z = 2560 + (1150 * _sin(t)) / 16384;
         _yaw = t - 256;
@@ -439,6 +464,36 @@ _transform(void)
         _face_front[f] = room_face_sign[f] > 0 ? side > 0 : side < 0;
         if (!_face_front[f]) continue;
 
+        /* Whole-face view cull: the face is an axis-aligned rectangle whose bounds are its first
+         * and last vertex. Skip it if all 8 bound corners are behind the camera, or all are past
+         * one edge of the screen. Corners behind the near plane can't prove a side test. */
+        {
+            const int16_t *p0 = &room_vert_pos[room_face_vert_start[f] * 3];
+            const int16_t *p1 = &room_vert_pos[(room_face_vert_start[f + 1] - 1) * 3];
+            bool behind = true, out_l = true, out_r = true, out_t = true, out_b = true;
+            for (uint32_t k = 0; k < 8; k++) {
+                const int32_t dx = ((k & 1) ? p1[0] : p0[0]) - cx;
+                const int32_t dy = ((k & 2) ? p1[1] : p0[1]) - cy;
+                const int32_t dz = ((k & 4) ? p1[2] : p0[2]) - cz;
+                const int32_t z = (m20 * dx + m21 * dy + m22 * dz) >> 16;
+                if (z < NEAR_Z) {
+                    out_l = out_r = out_t = out_b = false;
+                    continue;
+                }
+                behind = false;
+                const int32_t x = ((m00 * dx + m02 * dz) >> 16) * FOCAL;
+                const int32_t y = ((m10 * dx + m11 * dy + m12 * dz) >> 16) * FOCAL;
+                if (x >= -z * (SCREEN_W / 2)) out_l = false;
+                if (x <= z * (SCREEN_W / 2)) out_r = false;
+                if (y <= z * (SCREEN_H / 2)) out_t = false;
+                if (y >= -z * (SCREEN_H / 2)) out_b = false;
+            }
+            if (behind || out_l || out_r || out_t || out_b) {
+                _face_front[f] = 0;
+                continue;
+            }
+        }
+
         const int16_t *p = &room_vert_pos[room_face_vert_start[f] * 3];
         vtx_t *t = &_v[room_face_vert_start[f]];
         for (uint32_t v = room_face_vert_start[f]; v < room_face_vert_start[f + 1]; v++, p += 3, t++) {
@@ -497,7 +552,7 @@ _build_quads(void)
             }
 
             quad_out_t *o = &_quads[n];
-            const uint8_t *m = &room_quad_colour[q * 3];
+            const uint8_t *m = _double ? &_qcol2[q * 3] : &room_quad_colour[q * 3];
             uint32_t zsum = 0;
             for (uint32_t i = 0; i < 4; i++) {
                 const uint32_t vi = qv[i];
@@ -606,9 +661,26 @@ _init_vdp1(void)
 }
 
 static void
+_set_double(bool on)
+{
+    vdp2_ioregs_t * const r = vdp2_regs_get();   /* shadow registers, committed by vdp2_sync() */
+    _double = on;
+    if (on) {
+        /* sprite colour calc: condition "priority <= 7" (always), ratio 16/32 against the
+         * back screen, which is black */
+        r->spctl = (r->spctl & ~0x3700) | (0 << 12) | (7 << 8);
+        r->ccrsa = (r->ccrsa & ~0x001F) | 16;
+        r->ccctl |= 0x0040;   /* SPCCEN */
+    } else {
+        r->ccctl &= ~0x0040;
+    }
+}
+
+static void
 _vblank_in_handler(void *work __unused)
 {
     _vblanks++;
+    _vb_total++;
 }
 
 static void

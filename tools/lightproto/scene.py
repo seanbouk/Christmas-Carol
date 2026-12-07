@@ -33,35 +33,85 @@ def box(lo, hi, mat, inward=False, skip=()):
 
 
 ROOM = (5.0, 2.8, 4.5)
+EPS = 1e-4
+
+
+def _subtract(rect, hole):
+    """Rectangle minus rectangle -> list of up to 4 rectangles. Rects are (u0, v0, u1, v1)."""
+    u0, v0, u1, v1 = rect
+    h0, k0, h1, k1 = max(u0, hole[0]), max(v0, hole[1]), min(u1, hole[2]), min(v1, hole[3])
+    if h1 - h0 <= EPS or k1 - k0 <= EPS:
+        return [rect]
+    out = []
+    if k0 - v0 > EPS: out.append((u0, v0, u1, k0))      # below the hole
+    if v1 - k1 > EPS: out.append((u0, k1, u1, v1))      # above
+    if h0 - u0 > EPS: out.append((u0, k0, h0, k1))      # left
+    if u1 - h1 > EPS: out.append((h1, k0, u1, k1))      # right
+    return out
+
+
+def _cut_hidden(faces, solids):
+    """Remove every part of a face that another solid box sits on or passes through.
+    Hidden overlaps break painter's sorting (hidden bits get drawn over visible ones), waste
+    VDP1 time, and leave patch grids misaligned with the real edges."""
+    out = []
+    for f in faces:
+        a, c, sgn = f["axis"], f["coord"], f["sign"]
+        rects = [(f["lo"][0], f["lo"][1], f["hi"][0], f["hi"][1])]
+        for owner, (lo, hi) in enumerate(solids):
+            if owner == f.get("owner"):
+                continue
+            touching = abs(lo[a] - c) < EPS if sgn > 0 else abs(hi[a] - c) < EPS
+            through = lo[a] + EPS < c < hi[a] - EPS
+            if not (touching or through):
+                continue
+            hole = (lo[f["ua"]], lo[f["va"]], hi[f["ua"]], hi[f["va"]])
+            rects = [r for rect in rects for r in _subtract(rect, hole)]
+        for r in rects:
+            g = dict(f)
+            g["lo"], g["hi"] = (r[0], r[1]), (r[2], r[3])
+            out.append(g)
+    return out
 
 
 def build_scene():
     W, H, D = ROOM
     f = []
+    solids = []
+
+    def solid(lo, hi, mat, skip=()):
+        faces = box(lo, hi, mat, skip=skip)
+        for face in faces:
+            face["owner"] = len(solids)
+        solids.append((lo, hi))
+        f.extend(faces)
+
     room = box((0, 0, 0), (W, H, D), "room", inward=True)
     for face in room:  # pick materials per room face
         face["mat"] = {"-y": "floor", "+y": "ceiling"}.get(face["name"], "wall")
     f += room
 
     # Fireplace on the z=0 wall, centred on x=2.5. The firebox sits between the pillars.
-    f += box((1.70, 0.00, 0.00), (2.05, 1.10, 0.40), "stone", skip=("-z", "-y", "+y"))  # left pillar
-    f += box((2.95, 0.00, 0.00), (3.30, 1.10, 0.40), "stone", skip=("-z", "-y", "+y"))  # right pillar
-    f += box((1.60, 1.10, 0.00), (3.40, 1.30, 0.48), "stone", skip=("-z",))             # mantel / lintel
-    f += box((1.80, 1.30, 0.00), (3.20, H, 0.34), "wall", skip=("-z", "+y", "-y"))      # chimney breast
-    f += box((1.55, 0.00, 0.40), (3.45, 0.05, 0.85), "stone", skip=("-y", "-z"))  # hearth slab
+    solid((1.70, 0.00, 0.00), (2.05, 1.10, 0.40), "stone", skip=("-z", "-y"))   # left pillar
+    solid((2.95, 0.00, 0.00), (3.30, 1.10, 0.40), "stone", skip=("-z", "-y"))   # right pillar
+    solid((1.60, 1.10, 0.00), (3.40, 1.30, 0.48), "stone", skip=("-z",))        # mantel / lintel
+    solid((1.80, 1.30, 0.00), (3.20, H, 0.34), "wall", skip=("-z", "+y"))       # chimney breast
+    solid((1.55, 0.00, 0.40), (3.45, 0.05, 0.85), "stone", skip=("-y",))        # hearth slab
 
     # Table to the right, with legs, so there's an "under the car" shadow.
-    f += box((3.30, 0.72, 2.00), (4.40, 0.77, 2.80), "wood")
+    solid((3.30, 0.72, 2.00), (4.40, 0.77, 2.80), "wood")
     for lx, lz in ((3.34, 2.04), (4.31, 2.04), (3.34, 2.71), (4.31, 2.71)):
-        f += box((lx, 0.0, lz), (lx + 0.05, 0.72, lz + 0.05), "wood", skip=("-y", "+y"))
+        solid((lx, 0.0, lz), (lx + 0.05, 0.72, lz + 0.05), "wood", skip=("-y",))
 
     # Scrooge's armchair on the left, facing +x (towards the fire, roughly).
-    f += box((0.90, 0.00, 1.00), (1.50, 0.45, 1.60), "fabric", skip=("-y",))
-    f += box((0.75, 0.00, 1.00), (0.90, 1.10, 1.60), "fabric", skip=("-y",))
+    solid((0.90, 0.00, 1.00), (1.50, 0.45, 1.60), "fabric", skip=("-y",))
+    solid((0.75, 0.00, 1.00), (0.90, 1.10, 1.60), "fabric", skip=("-y",))
 
     # Cupboard against the left wall.
-    f += box((0.00, 0.00, 2.60), (0.50, 1.90, 3.80), "wood", skip=("-x", "-y"))
-    return f
+    solid((0.00, 0.00, 2.60), (0.50, 1.90, 3.80), "wood", skip=("-x", "-y"))
+
+    # Floor, walls and ceiling also lose the parts covered by furniture.
+    return _cut_hidden(f, solids)
 
 
 # ---------------------------------------------------------------- materials (albedo 0..1)
