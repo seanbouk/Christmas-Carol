@@ -186,9 +186,7 @@ main(void)
 #ifdef VIEW_AT_START
     _view = VIEW_AT_START;
 #endif
-#ifdef DOUBLE_AT_START
-    _set_double(true);   /* for headless comparison shots */
-#endif
+    _set_double(true);   /* double brightness on VDP1, halved by VDP2: more gouraud steps */
 
     while (true) {
         smpc_peripheral_process();
@@ -199,8 +197,9 @@ main(void)
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_START) != 0) {
             if (manual) manual = false; else hud = !hud;
         }
-        if ((_digital.held.raw & PERIPHERAL_DIGITAL_A) != 0) _set_double(!_double);
-        if ((_digital.held.raw & PERIPHERAL_DIGITAL_X) != 0) _view = (_view + 1) % VIEW_COUNT;
+        bool hud_dirty = false;
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_X) != 0) { _view = (_view + 1) % VIEW_COUNT; hud_dirty = true; }
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_Y) != 0) { _view = (_view + VIEW_COUNT - 1) % VIEW_COUNT; hud_dirty = true; }
 
         static uint32_t last_vb = 0;
         const uint32_t vb_now = _vb_total;
@@ -235,15 +234,18 @@ main(void)
             last_sweeps = s;
             fps_frames = 0;
             _vblanks = 0;
+            hud_dirty = true;
+        }
+        if (hud_dirty) {
             dbgio_printf("\x1b[H\x1b[2J");
             if (hud) {
                 dbgio_printf("fps %lu bounce/s %lu quads %lu%s\n"
                              "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n"
-                             "X view: %s   A: %s\n",
+                             "view: %s  (X next, Y back)\n",
                     fps, sweep_rate, quads, manual ? "" : " demo",
                     _t_light * 447 / 100000, _t_xform * 447 / 100000, _t_build * 447 / 100000,
                     _t_emit * 447 / 100000, _t_wait * 447 / 100000,
-                    _view_names[_view], _double ? "x2/VDP2" : "normal");
+                    _view_names[_view]);
             }
             dbgio_flush();
         }
@@ -669,6 +671,11 @@ _init_vdp1(void)
 
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
     vdp1_vram_partitions_set(CMDT_COUNT + 8, 0x40000, 2048, 256);
+
+    /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
+     * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list
+     * (always the nearest quads) whenever a frame took more than 1/60 s: the flickering holes. */
+    vdp1_sync_interval_set(-2);
     vdp1_vram_partitions_get(&_vram);
 
     _cmdt_list = vdp1_cmdt_list_alloc(CMDT_COUNT);
