@@ -42,7 +42,10 @@ OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom do
 # trim: thin things fixed to a wall (drawn 1 cm proud and after the wall behind them, so they
 # never z-fight with it)
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
-              " architrave", " transom", "Fanlight bar")
+              " architrave", " transom", "Fanlight bar", " wall string")
+THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
+GAME_COLL = "Game versions (simple, for the Saturn)"
+HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
 FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
                 "Dutch tiles", "Firebox throat", "limewash")
@@ -180,8 +183,10 @@ def classify(ob):
         return "door"
     if " tread " in n or " riser " in n or n.endswith(" soffit") or " string" in n:
         return "stair"
-    if n.endswith(" cap"):
-        return "skip"                       # baked into the newel texture
+    if any(n.startswith(g) for g in HAS_GAME_VERSION) and c != GAME_COLL:
+        return "skip"                       # the detailed version: the game draws the simple one
+    if n.startswith("Lumber-room chimney breast"):
+        return "skip"                       # masonry under its limewash cladding
     if n.startswith("Chimney breast (") or "firebox back" in n.lower():
         return "skip"                       # covered by paper / panelling / tiles planes
     if any(w in n for w in FINISH_WORDS) or n.endswith(" glass"):
@@ -230,9 +235,16 @@ def kept_polys():
             keep = [(p, nn) for (p, nn, _) in big]
         else:                                # prop hull: skip thin and tiny things (texture detail)
             d = sorted([hi.x - lo.x, hi.y - lo.y, hi.z - lo.z])
-            if d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015:
+            if not any(w in " " + n for w in THIN_TRIM) and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
                 continue
-            if len(polys) <= 6:
+            thin = any(w in " " + n for w in THIN_TRIM)
+            if len(polys) <= 6 and thin:
+                # thin trim (dado rails, cornices...) keeps its faces but the tiny ends, the one
+                # facing down (skirting, rails) or up (cornices, hidden against the ceiling)
+                up_hidden = " cornice" in n
+                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.004
+                        and (nn.z < 0.9 if up_hidden else nn.z > -0.9)]
+            elif len(polys) <= 6:
                 amax = max(area for (_, _, area) in polys)
                 keep = [(p, nn) for (p, nn, area) in polys if area >= 0.02 and nn.z > -0.9
                         and (d[0] >= 0.035 or area >= 0.25 * amax)]
@@ -243,6 +255,8 @@ def kept_polys():
                 keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9]
         grid = GRID_CEIL if "ceiling" in n.lower() else GRID
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
+        if kind == "slab":
+            mat = "Painted panelling / joinery (drab)"   # a slab's edge shows as a painted fascia
         whole = kind in ("hull", "door") or " tread " in n or " riser " in n
         for (pts, nn) in keep:
             yield pts, nn, n, kind, mat, coll_of(ob), whole, grid

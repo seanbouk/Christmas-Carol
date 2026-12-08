@@ -209,8 +209,8 @@ _update_camera(uint32_t dt)
         if (held & PERIPHERAL_DIGITAL_RIGHT) _yaw += 4 * (int32_t)dt;
         if (held & PERIPHERAL_DIGITAL_UP) fwd += 20 * (int32_t)dt;
         if (held & PERIPHERAL_DIGITAL_DOWN) fwd -= 20 * (int32_t)dt;
-        if (held & PERIPHERAL_DIGITAL_L) side -= 15 * (int32_t)dt;
-        if (held & PERIPHERAL_DIGITAL_R) side += 15 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_L) side -= 20 * (int32_t)dt;   /* strafe as fast as walking */
+        if (held & PERIPHERAL_DIGITAL_R) side += 20 * (int32_t)dt;
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
         const int32_t nx = _cam_x + (fwd * s + side * c) / 16384;
         const int32_t nz = _cam_z + (-fwd * c + side * s) / 16384;
@@ -252,6 +252,10 @@ _update_camera(uint32_t dt)
         _cam_x = sx / (int32_t)n; _cam_z = sz / (int32_t)n; _wp = HOLD_WP;
         _floor_y = _wp_floor(_wp, _cam_x, _cam_z); _cam_y = _floor_y + EYE_H;
         _yaw = HOLD_YAW; _pitch = PITCH_MANUAL; _manual = true;
+#ifdef HOLD_FWD
+        _cam_x += (HOLD_FWD * _sin(_yaw)) / 16384;
+        _cam_z -= (HOLD_FWD * _cos(_yaw)) / 16384;
+#endif
     }
 #endif
     _yaw &= 1023;
@@ -650,6 +654,7 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
     const uint16_t *qv = &level_quad_verts[q * 4];
     const uint32_t tw = level_quad_tex[q], cwd = level_quad_col[q];
     const bool textured = tw != 0xFFFFFFFFu;
+    uint32_t cwd_use = cwd;                           /* the column copies, only when splitting columns */
     const uint32_t W = textured ? ((tw >> 8) & 0x3F) * 8 : 0, H = textured ? (tw & 0xFF) : 0;
     /* pieces of about PIECE_PX; a quad across the near plane (bw = 0) gets the finest split */
     const bool near = bw == 0;
@@ -659,6 +664,7 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
     uint32_t nc, nb;
     if (textured) {
         nc = (cwd && want_c > 1) ? W / 8 : 1;          /* columns come in 8-texel steps */
+        if (nc == 1) cwd_use = 0;
         nb = H < want_b ? H : want_b;
     } else {
         nc = want_c > SPLIT_FLAT ? SPLIT_FLAT : want_c;
@@ -747,7 +753,7 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
                 const uint32_t r0 = rows[j], r1 = rows[j + 1];
                 cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
                 cw[1] = (_w_tex_pmod << 16) | 0x8000u;
-                if (cwd) {
+                if (cwd_use) {
                     /* column i of the column copies: (i x strip rows + start row + r0) rows of 8 texels */
                     const uint32_t srca = (cwd >> 16) + 2 * (i * ((cwd >> 8) & 0xFF) + (cwd & 0xFF) + r0);
                     cw[2] = ((srca + _tex_srca0) << 16) | (1u << 8) | (r1 - r0);

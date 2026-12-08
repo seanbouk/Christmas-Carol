@@ -330,7 +330,6 @@ HEAVY_DOOR = (0.60, 1.60, F0, F0 + 2.30)
 OFFICE2_DOOR = (0.60, 1.60, S0, S0 + 2.25)
 HALL_OFFICE_DOOR = (1.80, 2.80, G0, G0 + 2.25)
 CELLAR_DOOR = (5.40 + DEEPER, 6.20 + DEEPER, G0, G0 + 2.05)
-BACK_OFFICE_DOOR = (7.60 + DEEPER, 8.50 + DEEPER, G0, G0 + 2.25)
 LUMBER_DOOR = (0.70, 1.50, F0, F0 + 2.10)
 SIT_DOOR = (3.40, 4.30, F0, F0 + 2.25)
 BED_DOOR = (5.40, 6.30, F0, F0 + 2.25)
@@ -345,7 +344,7 @@ wall("Back wall", "x", BACK, 0.0, 8.0, -0.3, S1 + 0.3, 0.45,
 # partitions (0.15 thick)
 wall("Hall / front office", "y", 3.0, 0.225, 4.9, G0, F0, 0.15, [HALL_OFFICE_DOOR])
 wall("Hall / stair hall", "x", 4.9, 0.225, 4.0, G0, F0, 0.15, [ARCH])
-wall("Stair hall / back office", "y", 4.0, 4.9, BACK_IN, G0, F0, 0.15, [CELLAR_DOOR, BACK_OFFICE_DOOR])
+wall("Stair hall / back office", "y", 4.0, 4.9, BACK_IN, G0, F0, 0.15, [CELLAR_DOOR])
 wall("Landing / lobby", "x", 4.9, 0.225, 4.0, F0, S0, 0.15, [HEAVY_DOOR])
 wall("Sitting-room / bedroom", "x", 4.9, 4.0, 7.775, F0, F1, 0.15, [BED_DOOR])
 wall("Stair hall / bedroom", "y", 4.0, 4.9, BACK_IN, F0, S1, 0.15)
@@ -410,7 +409,7 @@ room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_
             # floor slabs only meet the walls along the landings (y < LAND_Y); the back wall and the
             # well run uninterrupted, so nothing crosses the half-landing windows
             openings={"S": [ARCH, (0.225, 4.0, G1, F0), HEAVY_DOOR, (0.225, 4.0, F1, S0), OFFICE2_DOOR],
-                      "E": [CELLAR_DOOR, BACK_OFFICE_DOOR, (4.9, LAND_Y, G1, F0), (4.9, LAND_Y, F1, S0)],
+                      "E": [CELLAR_DOOR, (4.9, LAND_Y, G1, F0), (4.9, LAND_Y, F1, S0)],
                       "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)],
                       "W": [(4.975, LAND_Y, G1, F0), (4.975, LAND_Y, F1, S0)]})
 for lvl, zz in (("first", F0), ("second", S0)):    # landing floors, with skirtings
@@ -519,8 +518,16 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
             box(f"{name} bar", uu - tb / 2, yf - 0.015, half[0], uu + tb / 2, yf + 0.015, half[1], M["panel"], c)
         zz = (half[0] + half[1]) / 2
         box(f"{name} bar", u0, yf - 0.015, zz - tb / 2, u1, yf + 0.015, zz + tb / 2, M["panel"], c)
-    # window board and folded shutters in the reveals
-    box(f"{name} window board", u0 - 0.05, yf, z0 - 0.04, u1 + 0.05, yi + inner_sign * 0.03, z0, M["panel"], c)
+    # reveals: the hole's sides and head, plastered, from the frame to the room
+    plane(f"{name} reveal L", "x", u0 + 0.001, min(yf, yi), max(yf, yi), z0, z1, +1, M["panel"], c)
+    plane(f"{name} reveal R", "x", u1 - 0.001, min(yf, yi), max(yf, yi), z0, z1, -1, M["panel"], c)
+    plane(f"{name} reveal head", "z", z1 - 0.001, u0, u1, min(yf, yi), max(yf, yi), -1, M["panel"], c)
+    # window board: its top fills the hole only; a lip in front of the wall runs a little wider
+    box(f"{name} window board", u0, yf, z0 - 0.04, u1, yi, z0, M["panel"], c)
+    box(f"{name} window board lip", u0 - 0.06, yi, z0 - 0.07, u1 + 0.06, yi + inner_sign * 0.03, z0, M["panel"], c)
+    # the trim on the room side: a four-piece picture frame round the hole
+    for (a, b, cc, dd) in ((u0 - 0.07, u0, z0, z1 + 0.07), (u1, u1 + 0.07, z0, z1 + 0.07), (u0 - 0.07, u1 + 0.07, z1, z1 + 0.07)):
+        box(f"{name} architrave", a, yi, cc, b, yi + inner_sign * 0.02, dd, M["panel"], c)
     if not shutters_closed:
         for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
             box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
@@ -546,7 +553,6 @@ for k in range(1, 6):
     box("Fanlight bar", uu - 0.012, -0.06, FANLIGHT[2], uu + 0.012, -0.04, FANLIGHT[3], M["panel"], C_HALL)
 place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL)
 place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
-place_door("Back office door", "y", 4.0, BACK_OFFICE_DOOR, 0.15, collection=C_STAIR)
 place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
 # Scrooge's heavy door: standing open into the lobby (every door you can walk through is open)
 place_door("Scrooge's heavy door (open)", "x", 4.9, HEAVY_DOOR, 0.15, open_angle=-math.radians(100), heavy=True,
@@ -582,7 +588,10 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
         box(f"{name} riser {s}", x0, ya - d * 0.012, zr0, x1, ya + d * 0.012, zr1 - 0.03, M["panel"], collection)
         box(f"{name} tread {s}", x0, ya - d * 0.03, zr1 - 0.03, x1, yb, zr1, M["oak"], collection)
     # strings (wall side and well side) and plastered soffit
-    for xs, nm in ((x0 - 0.035, "wall string"), (x1, "well string")):
+    # the wall string sits against the wall face (it used to be buried in the wall and z-fought it)
+    wall_xs = x0 if x0 < 1.0 else x1 - 0.035
+    well_xs = x1 if x0 < 1.0 else x0 - 0.035
+    for xs, nm in ((wall_xs, "wall string"), (well_xs, "well string")):
         pts = [(y_bottom, z_bottom - 0.05), (y_top, z_top - 0.05), (y_top, z_top + 0.16), (y_bottom, z_bottom + 0.16)]
         prism(f"{name} {nm}", pts, "x", xs, xs + 0.035, M["panel"], collection)
     # plastered soffit, in pieces either side of any hole
@@ -608,13 +617,19 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
         z = z_bottom + rise * (s + 1)
         lathe(f"{name} baluster {s}", well_x, y, z, prof, M["mahog"], collection)
     za, zb = z_bottom + rise + 0.90, z_top + 0.90
-    hp = [(y_bottom, za), (y_top, zb), (y_top, zb + 0.065), (y_bottom, za + 0.065)]
+    # run 5 cm into the newel post at each end
+    ext = 0.05 * d
+    slope = (zb - za) / (y_top - y_bottom)
+    ya_, yb_ = y_bottom - ext, y_top + ext
+    za_, zb_ = za - slope * ext, zb + slope * ext
+    hp = [(ya_, za_), (yb_, zb_), (yb_, zb_ + 0.065), (ya_, za_ + 0.065)]
     prism(f"{name} handrail", hp, "x", well_x - 0.035, well_x + 0.035, M["mahog"], collection)
 
 
 def newel(name, x, y, z, collection):
-    box(name, x - 0.05, y - 0.05, z, x + 0.05, y + 0.05, z + 1.05, M["mahog"], collection)
-    box(name + " cap", x - 0.065, y - 0.065, z + 1.05, x + 0.065, y + 0.065, z + 1.10, M["mahog"], collection)
+    # tall enough that the handrail (0.97-1.13 m above the step it starts from) runs into it
+    box(name, x - 0.05, y - 0.05, z, x + 0.05, y + 0.05, z + 1.15, M["mahog"], collection)
+    box(name + " cap", x - 0.065, y - 0.065, z + 1.15, x + 0.065, y + 0.065, z + 1.20, M["mahog"], collection)
 
 
 for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
@@ -801,6 +816,27 @@ def chair_wing(name, cx, cy, ang, c):
              M["mahog"], c, R)
 
 
+C_GAME = coll("Game versions (simple, for the Saturn)")
+
+
+def chair_wing_game(name, cx, cy, ang):
+    """The wing chair as the game draws it: seat, back, two sides (arm and wing), as rotated boxes
+    whose faces export exactly. tools/level uses this instead of the detailed chair."""
+    R = rot_z(cx, cy, ang)
+    z = F0
+    U = M["oxblood"]
+    box(f"{name} seat", -0.40, -0.35, z + 0.18, 0.40, 0.35, z + 0.46, U, C_GAME, R)
+    box(f"{name} back", -0.31, 0.20, z + 0.46, 0.31, 0.36, z + 1.15, U, C_GAME, R)
+    for sd in (-1, 1):
+        x0, x1 = sorted((sd * 0.31, sd * 0.40))
+        box(f"{name} arm {sd}", x0, -0.35, z + 0.46, x1, 0.36, z + 0.66, U, C_GAME, R)
+        box(f"{name} wing {sd}", x0, 0.02, z + 0.66, x1, 0.36, z + 1.05, U, C_GAME, R)
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            box(f"{name} leg", sx * 0.33 - 0.025, sy * 0.28 - 0.025, z, sx * 0.33 + 0.025, sy * 0.28 + 0.025, z + 0.18,
+                M["mahog"], C_GAME, R)
+
+
 def chair_side(name, cx, cy, ang, c):
     xf = rot_z(cx, cy, ang)
     box(f"{name} seat", -0.24, -0.22, F0 + 0.42, 0.24, 0.22, F0 + 0.47, M["oxblood"], c, xf)
@@ -815,7 +851,10 @@ def chair_side(name, cx, cy, ang, c):
 cp = C_PROPS
 # Scrooge's chair before the fire, and the one opposite where Marley sits
 chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)        # faces the fire
-chair_side("Chair opposite (Marley sits here)", BX - 1.40, OY1 + 0.45, math.radians(58), cs)
+chair_wing_game("Scrooge's chair (game)", BX - 1.45, OY0 - 0.40, math.radians(122))
+# against the wall, just left of the chimney breast, facing into the room (it used to stand in
+# the way between the fire and the bedroom door)
+chair_side("Chair opposite (Marley sits here)", FX - 0.27, FY1 + 0.36, math.radians(-90), cs)
 # small table at his elbow (on the side away from the fire): basin and spoon, bread and cheese
 tx, ty = BX - 2.05, OY0 - 0.95
 cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
@@ -939,7 +978,13 @@ box("Lumber-room chimney breast (left of grate)", LX, lby0, F0, LX + 0.32, loy0,
 box("Lumber-room chimney breast (right of grate)", LX, loy1, F0, LX + 0.32, lby1, F1, M["structure"], cl)
 box("Lumber-room chimney breast (over the grate)", LX, loy0, loz, LX + 0.32, loy1, F1, M["structure"], cl)
 box("Lumber-room firebox back", LX, loy0, F0, LX + 0.06, loy1, loz, M["coal"], cl)
+# the breast is clad in limewash all over (the game draws the cladding, not the masonry behind it)
 plane("Lumber-room breast limewash", "x", LX + 0.322, lby0, lby1, loz + 0.15, F1 - 0.12, +1, M["lime"], cl)
+plane("Lumber-room breast limewash (low left)", "x", LX + 0.322, lby0, loy0 - 0.14, F0 + 0.18, loz + 0.15, +1, M["lime"], cl)
+plane("Lumber-room breast limewash (low right)", "x", LX + 0.322, loy1 + 0.14, lby1, F0 + 0.18, loz + 0.15, +1, M["lime"], cl)
+for yy, sg in ((loy0 + 0.001, +1), (loy1 - 0.001, -1)):
+    plane("Lumber-room fire opening cheek", "y", yy, LX + 0.06, LX + 0.32, F0, loz, sg, M["coal"], cl)
+plane("Lumber-room fire opening throat", "z", loz - 0.001, LX + 0.06, LX + 0.32, loy0, loy1, -1, M["coal"], cl)
 for yy, sg in ((lby0 - 0.002, -1), (lby1 + 0.002, +1)):
     plane("Lumber-room breast limewash (side)", "y", yy, LX, LX + 0.32, F0 + 0.18, F1 - 0.12, sg, M["lime"], cl)
 box("Plain stone surround jamb", LX + 0.32, loy0 - 0.14, F0, LX + 0.36, loy0, loz, M["portland"], cl)
@@ -1116,6 +1161,7 @@ def set_mode(mood):
             m_.hide_render = True
 
 
+C_GAME.hide_render = True        # the game versions never appear in the reference renders
 C_LABELS.hide_render = True
 scene.render.resolution_x, scene.render.resolution_y = 1280, 720
 for name, ob, eye, tgt in cams:
