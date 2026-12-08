@@ -63,15 +63,15 @@ FLAT = {   # level -> list of free rectangles (x0, y0, x1, y1): rooms + door thr
               (2.30, 3.40, 2.50, 4.30),                 # sitting-room door
               (4.075, 4.975, 7.775, 9.775),             # bedroom
               (5.40, 4.80, 6.30, 5.00)],                # bedroom door
-    "half2": [(0.225, 8.50, 3.925, 9.775)],
-    "second": [(0.225, 4.975, 3.925, LAND_Y)],
 }
 FLIGHTS = [  # name, x0, x1, y at bottom, y at top, level at bottom, level at top
     ("ground A", 0.225, WELL_X0, LAND_Y, 8.50, "ground", "half1"),
     ("ground B", WELL_X1, 3.925, 8.50, LAND_Y, "half1", "first"),
     ("first A", 0.225, WELL_X0, LAND_Y, 8.50, "first", "half2"),
-    ("first B", WELL_X1, 3.925, 8.50, LAND_Y, "half2", "second"),
 ]
+# The stair above Scrooge's floor is walkable only part way: you stop on the 5th tread and look up
+# into the rest of the stair hall (half-landing, second floor), beyond the candle's reach.
+FLIGHT_STOP = {"first A": 5}
 RISERS = 10
 DOOR_LINKS = [  # closed doors you pass with a fade: (name, side A point, side B point, level)
     ("Scrooge's heavy door", (1.10, 5.25), (1.10, 4.55), "first"),
@@ -138,10 +138,12 @@ def build_pieces():
         d = 1 if yt > yb else -1
         slope = (zt - zb) / (yt - yb)
         xa, xb = x0 + R, x1 - R
-        pieces.append(Piece(f"flight {name}", box(xa, min(yb, yt), xb, max(yb, yt)),
+        ye = yb + (yt - yb) * FLIGHT_STOP[name] / RISERS - d * R if name in FLIGHT_STOP else yt
+        pieces.append(Piece(f"flight {name}", box(xa, min(yb, ye), xb, max(yb, ye)),
                             (0.0, slope, zb - slope * yb), f"flight {name}"))
         # the r-wide strips that join the ramp to the shrunk landings, held at landing height
-        for (yy, lvl, zz) in ((yb, lb, zb), (yt, lt, zt)):
+        ends = ((yb, lb, zb),) if name in FLIGHT_STOP else ((yb, lb, zb), (yt, lt, zt))
+        for (yy, lvl, zz) in ends:
             dd = -d if yy == yb else d
             strip = box(xa, min(yy, yy + dd * R), xb, max(yy, yy + dd * R)).difference(blocked[lvl])
             for i, p in enumerate(clean(strip)):
@@ -446,6 +448,7 @@ def main():
         ((1.10, 5.45), "ground", "foot of the stairs"),
         ((1.10, 9.20), "half1", "half-landing"),
         ((3.10, 5.50), "first", "landing"),
+        ((1.00, 6.80), "flight first A", "up the next stair until it's blocked"),
         (DOOR_LINKS[0][1], "first", "at Scrooge's door"),
         ("door", None, "through the heavy door (fade)"),
         ((1.10, 3.50), "first", "lobby"),
@@ -457,7 +460,7 @@ def main():
     ]
     p = np.array(KEY[0][0])
     i = wm.locate(p, KEY[0][1])
-    eye_smooth, eye_bob = Eye(wm.z(i, *p)), Eye(wm.z(i, *p), bob=0.012)
+    eye_smooth, eye_bob = Eye(wm.z(i, *p)), Eye(wm.z(i, *p), bob=0.0)
     trace = []
     yaw = 0.0
     t = 0.0
@@ -534,11 +537,11 @@ def main():
     for f in FLIGHTS:
         # a flight's ends meet its landings, so its circle may overlap them
         house[f"flight {f[0]}"] = unary_union([box(f[1], min(f[3], f[4]), f[2], max(f[3], f[4])),
-                                               house[f[5]], house[f[6]]])
+                                               house.get(f[5], Polygon()), house.get(f[6], Polygon())])
         furn[f"flight {f[0]}"] = Polygon()
     rng = random.Random(1)
     starts = [((1.25, 0.75), "ground"), ((1.1, 9.2), "half1"), ((3.1, 5.5), "first"), ((1.1, 3.5), "first"),
-              ((4.5, 2.5), "first"), ((5.9, 6.2), "first"), ((1.1, 9.2), "half2"), ((1.3, 1.8), "first")]
+              ((4.5, 2.5), "first"), ((5.9, 6.2), "first"), ((1.0, 6.6), "flight first A"), ((1.3, 1.8), "first")]
     bad = 0
     maxdz = 0.0
     cell_time = {}
@@ -712,7 +715,6 @@ def plot_stairs(trace, events):
     a1.plot(ts, np.array(stepped) + EYE, color="#bbb", lw=1, label="eye on the real treads (stepped)")
     a1.plot(ts, fl + EYE, color="#888", lw=1, ls="--", label="eye on the ramp (raw)")
     a1.plot(ts, [s["eye"] for s in tr], color="#1a3fa0", lw=1.8, label="smoothed eye (proposal)")
-    a1.plot(ts, [s["eye_bob"] for s in tr], color="#c05a00", lw=1, label="smoothed + 1.2 cm step bob")
     a1.plot(ts, [s["candle"] for s in tr], color="#e0a000", lw=1.4, label="candle flame (raised with C on the stairs)")
     a1.set_ylabel("height (m)")
     a1.legend(fontsize=8, loc="upper left")

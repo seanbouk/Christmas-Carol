@@ -3,10 +3,10 @@
 This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The steps are in order; each one ends with something running on the Saturn.
 
 ## 1. Raise the candle with C (in the current room)
-- **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it to **1.65 m**, just above the eye, and a little further forward (0.42 → 0.50 m). It eases up and down over ~0.25 s (smoothstep).
+- **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it (decided 2026-12-08) to **1.65 m**, just above the eye, and a little further forward (0.42 → 0.50 m). It eases up and down over ~0.25 s (smoothstep).
 - **Arm:** the forearm pivots at the elbow, and the hand, candle and flame lerp between two poses. Arm faces are culled each frame rather than once at init (16 faces, so it's cheap).
 - **Light:** the candle position follows the raise. The visibility grid gets two layers (low, raised), blended by the raise amount, so shadows move as you lift it. A raised candle throws light up the walls and casts longer shadows from furniture across the floor.
-- **Test at the same time:** grid spacing 0.5 m vs 0.25 m, side by side (a build flag). The whole route can only afford 0.5 m (209 KiB for both heights), so we need to see whether the shadows still read.
+- **Test at the same time:** grid spacing 0.5 m vs 0.25 m, side by side (a build flag). The whole route can only afford 0.5 m (185 KiB for both heights), so we need to see whether the shadows still read.
 
 ## 2. Performance pass (before the level grows)
 - **Target:** ~450 quads in a 33 ms frame. The worst views in the route are 300–435 quads; today 350 takes ~33 ms.
@@ -23,7 +23,7 @@ The prototype's export becomes the real one.
   - Ceilings, glass and slab edges are untextured (gouraud only; you never look up).
   - Treads, risers and doors each share one texture.
   - Unique bakes only where they matter.
-  - **24 texels/m by default** (more period-looking, too), 32 for hero surfaces. Estimated at ~300–500 KiB for the whole route. If it doesn't fit, upload each cell's set to VRAM by DMA when you cross a portal.
+  - **Texture density is a build setting**, like the quad split in `split.json`: one default (**24 texels/m for now**, decided 2026-12-08) plus per-material and per-surface overrides (e.g. 32 for hero surfaces). Changing it is a rebuild, not a code change. Estimated at ~300–500 KiB for the whole route at 24. If it doesn't fit, upload each cell's set to VRAM by DMA when you cross a portal.
 - **Production map:** you get involved here, with lower-contrast, dirtier textures.
 
 ## 4. Runtime: moving through the house
@@ -32,9 +32,9 @@ The prototype's export becomes the real one.
   - crossing portal edges;
   - sliding along walls.
   This replaces the box obstacles.
-- **Eye height:** smoothed follow of the floor height. Optional step bob (off by default).
-- **Auto pitch on stairs** (on by default, tunable).
+- **Stairs feel like a ramp** (decided 2026-12-08): smoothed eye height, no step bob. The view tilts smoothly with the stairs (tunable, can be turned off).
 - **The heavy door:** press A facing it → fade out → bolt sound → fade in on the other side.
+- **The stair above Scrooge's floor** (decided 2026-12-08): walkable part way, then blocked. You stop on the 5th tread of the next flight (a build setting) and look up into a stretch of stair you can't light well with the candle: the half-landing is ~2 m from the flame, the top landing ~3–4 m.
 - **Start:** just inside the front door, as the title screen (the VDP2 door) clears.
 - Cells are drawn far to near through the portal graph, then bucket-sorted within each cell.
 
@@ -47,12 +47,15 @@ The prototype's export becomes the real one.
 ## Memory sketch (estimates)
 | where | what | size |
 |---|---|---|
-| High work RAM (1 MiB) | code, ~2,000 quads / ~3,000 vertices, walk mesh, PVS bitsets, coarse bounce links | ~400 KiB |
-| Low work RAM (1 MiB) | candle visibility (all cells, 2 heights) + texture staging | ~210 + ~500 KiB |
+| High work RAM (1 MiB) | code, ~1,800 quads / ~3,000 vertices, walk mesh, PVS bitsets, coarse bounce links | ~400 KiB |
+| Low work RAM (1 MiB) | candle visibility (all cells, 2 heights) + texture staging | ~185 + ~500 KiB |
 | VDP1 VRAM (512 KiB) | command tables, gouraud tables, ~360 KiB of textures | full |
 
-## Open questions
-- C: hold to raise (proposed), or a toggle?
-- Stairs: is auto pitch welcome? It looks ~19° up the flight going up, and down going down. Step bob: on or off?
-- Texture density: 24 texels/m as the default?
-- The flight above Scrooge's floor: walkable into the dark as a dead end, or blocked?
+## Decided (2026-12-08)
+- C is hold-to-raise.
+- Stairs are smooth, like a ramp: no step bob.
+- 24 texels/m for now, exposed as a build setting in step 3.
+- The stair above Scrooge's floor is walkable part way, then blocked, leaving a dark stretch beyond the candle.
+
+## Open
+- What blocks the stair (an invisible stop, or something in the fiction such as lumber stacked on the treads)? Does the dark stretch need to become a proper corridor on the second floor in the map?
