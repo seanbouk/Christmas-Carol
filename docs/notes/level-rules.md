@@ -14,12 +14,16 @@ Rules the map (`tools/map/build_map.py`) and the level build (`tools/level/blend
 7. **Windows:** plastered reveals, a sill inside the hole, a lip in front of the wall, and a four-piece frame round the hole on the room side.
 
 ## Doors
-8. **Every door you can walk through stands open**, back against the wall where there's room. Scrooge's door stays at 100° because there isn't a door's width of wall beside it. Doors you can't use stay shut. Leave out doors you'd only see from odd angles, such as the back office.
-9. **A door leaf is one quad per side** with a painted six-panel texture. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
+8. **Every door you can walk through stands open**, about 110-135°: well clear of the wall (a leaf close to a wall z-fights it) and clear of furniture. Scrooge's door stays at 100°. Doors you can't use stay shut. Leave out doors you'd only see from odd angles, such as the back office.
+9. **Every opening through a wall has linings** (both jambs and the head, the wall's full thickness), since the game doesn't draw the wall's own masonry. Windows have reveals.
+10. **A door leaf is one quad per side** with a painted six-panel texture. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
 
 ## Movement
-10. **Collision is the walk mesh:** convex polygons, portals between them, and sliding along any other edge (`_walk_move`, ported from `walkmesh.py`). Furniture and open door leaves are cut out, grown by the player's radius (0.22 m).
-11. **Keep routes wide:** leave at least about 0.7 m between furniture where you walk (the player's diameter plus some slack). The sitting-room chair was moved to keep the way clear to the fire and the bedroom.
+11. **Collision is the walk mesh:** convex polygons, portals between them, and sliding along any other edge (`_walk_move`, ported from `walkmesh.py`). Furniture and open door leaves are cut out, grown by the player's radius (0.22 m).
+12. **Keep routes wide:** leave at least about 0.7 m between furniture where you walk (the player's diameter plus some slack). The sitting-room chair was moved to keep the way clear to the fire and the bedroom.
 
 ## Memory
-12. **Bulk data lives on the disc:** textures and candle visibility are in `cd/LEVEL.DAT` and loaded into low work RAM at boot. The program keeps geometry, the walk mesh and the visibility sets (about 235 KiB). High work RAM is now about 70% used, so there's room to add things.
+13. **Bulk data lives on the disc:** textures and candle visibility are in `cd/LEVEL.DAT` and loaded into low work RAM at boot. The program keeps geometry, the walk mesh and the visibility sets (about 235 KiB). High work RAM is now about 70% used, so there's room to add things.
+
+## Checking
+14. **The browser viewer** (`build/level_viewer/index.html`, written by every level build) shows exactly the Saturn's geometry and textures. Use WASD/QE and the mouse, toggle outlines, back faces, trim tint, the walk mesh and ceilings, and right-click a quad to see which map object it came from. Mention the object name when reporting a problem.

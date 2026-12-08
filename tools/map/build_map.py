@@ -445,6 +445,22 @@ def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
                 box(f"{name} panel {side}{i}{j}", u0, z, v0, u1, z + side * 0.010, v1, material, collection, xf)
 
 
+def linings(name, axis, at, opening, wall_t, c, head_z=None):
+    """The painted boards lining an opening through a wall: both jambs and the head, the full
+    thickness of the wall (the game doesn't draw the wall's own masonry)."""
+    u0, u1, z0, z1 = opening
+    hz = z1 if head_z is None else head_z
+    a0, a1 = at - wall_t / 2, at + wall_t / 2
+    if axis == "x":                                   # wall along x (plane y = at)
+        plane(f"{name} jamb", "x", u0 + 0.001, a0, a1, z0, hz, +1, M["panel"], c)
+        plane(f"{name} jamb", "x", u1 - 0.001, a0, a1, z0, hz, -1, M["panel"], c)
+        plane(f"{name} head", "z", hz - 0.001, u0, u1, a0, a1, -1, M["panel"], c)
+    else:                                             # wall along y (plane x = at)
+        plane(f"{name} jamb", "y", u0 + 0.001, a0, a1, z0, hz, +1, M["panel"], c)
+        plane(f"{name} jamb", "y", u1 - 0.001, a0, a1, z0, hz, -1, M["panel"], c)
+        plane(f"{name} head", "z", hz - 0.001, a0, a1, u0, u1, -1, M["panel"], c)
+
+
 def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, heavy=False, collection=None,
                knocker=False, bolts=0, head_z=None):
     """Door in a wall opening. axis 'x' = wall runs along x (plane y=at); open_angle in radians,
@@ -466,7 +482,8 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
             return (hu + du, at + dn, z0 + lv)
         return (at + dn, hu + du, z0 + lv)
     door_leaf(name, w, h, t, xf, M["door"], c, heavy)
-    # linings and architraves on both faces
+    linings(f"{name} lining", axis, at, opening, wall_t, c, head_z)
+    # architraves on both faces
     hz = z1 if head_z is None else head_z      # top of the doorcase (above a fanlight, if any)
     for sd in (-1, 1):
         off = sd * (wall_t / 2 + 0.012)
@@ -552,6 +569,7 @@ for k in range(1, 6):
     uu = FANLIGHT[0] + (FANLIGHT[1] - FANLIGHT[0]) * k / 6
     box("Fanlight bar", uu - 0.012, -0.06, FANLIGHT[2], uu + 0.012, -0.04, FANLIGHT[3], M["panel"], C_HALL)
 place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL)
+linings("Hall arch lining", "x", 4.9, ARCH, 0.15, C_HALL)
 place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
 place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
 # Scrooge's heavy door: standing open into the lobby (every door you can walk through is open)
@@ -559,9 +577,10 @@ place_door("Scrooge's heavy door (open)", "x", 4.9, HEAVY_DOOR, 0.15, open_angle
            collection=C_LOBBY)
 # inside his chambers the doors stand open so the rooms read together
 # open doors stand back against the wall where there's room (less in the way, nothing to snag on)
-place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(165), hinge_end=1, collection=C_LOBBY)
-place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(165), collection=C_SIT)
-place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radians(165), collection=C_BED)
+# (not right back against the wall: a leaf close to a wall z-fights it on the Saturn)
+place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(135), hinge_end=1, collection=C_LOBBY)
+place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(110), collection=C_SIT)
+place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radians(135), collection=C_BED)
 # windows
 for b in BAYS[1:]:
     place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)

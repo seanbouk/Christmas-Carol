@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Level viewer: what the Saturn draws</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  #panel { position: absolute; top: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 10px 12px; border-radius: 6px; max-width: 340px; }
+  #panel h1 { font-size: 14px; margin: 0 0 6px; }
+  #panel label { display: block; margin: 2px 0; cursor: pointer; }
+  #info { position: absolute; bottom: 8px; left: 8px; background: rgba(0,0,0,.72); padding: 8px 12px; border-radius: 6px; white-space: pre; font-family: ui-monospace, monospace; font-size: 12px; }
+  #help { color: #aaa; font-size: 12px; margin-top: 6px; }
+  #cross { position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border: 1px solid #fff8; border-radius: 50%; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <h1>Level viewer</h1>
+  <label><input type="checkbox" id="tex" checked> textures (off: each quad's mean colour)</label>
+  <label><input type="checkbox" id="wire"> quad outlines</label>
+  <label><input type="checkbox" id="cull" checked> hide back faces (as the Saturn)</label>
+  <label><input type="checkbox" id="trim"> tint trim (blue) and its wall (green)</label>
+  <label><input type="checkbox" id="walk"> walk mesh</label>
+  <label><input type="checkbox" id="ceil" checked> ceilings</label>
+  <label>opacity <input type="range" id="alpha" min="0.1" max="1" step="0.05" value="1"></label>
+  <label>brightness <input type="range" id="bright" min="1" max="6" step="0.25" value="2.5"></label>
+  <div id="help">Click the view to look with the mouse (Esc to release).<br>
+  WASD move, Q / E down / up, Shift faster.<br>
+  Right-click a quad (or press F with the cursor in the middle) to inspect it.</div>
+</div>
+<div id="cross"></div>
+<div id="info"></div>
+<script type="importmap">{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }</script>
+<script type="module">
+import * as THREE from "three";
+const D = /*LEVEL_DATA*/;
+
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;   // the game's colours, passed straight through
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0b10);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.05, 100);   // vertical FOV ~ the game's
+camera.rotation.order = "YXZ";
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+
+// ---------------------------------------------------------------- geometry (one mesh, 2 triangles per quad)
+const atlas = new THREE.TextureLoader().load(D.atlas);
+atlas.magFilter = THREE.NearestFilter; atlas.minFilter = THREE.NearestFilter; atlas.flipY = false;
+atlas.colorSpace = THREE.NoColorSpace;
+const NQ = D.quads.length;
+const pos = new Float32Array(NQ * 6 * 3), uv = new Float32Array(NQ * 6 * 2), col = new Float32Array(NQ * 6 * 3);
+const order = [0, 1, 2, 0, 2, 3];
+const corner = [[0, 0], [1, 0], [1, 1], [0, 1]];
+function fillColours() {
+  const tex = document.getElementById("tex").checked, tint = document.getElementById("trim").checked;
+  const k = parseFloat(document.getElementById("bright").value);
+  const parents = new Set(D.quads.map(q => q[3]).filter(p => p >= 0));
+  for (let qi = 0; qi < NQ; qi++) {
+    const q = D.quads[qi];
+    // the atlas holds texels at twice their shown brightness (room to brighten); 0.5 = as the game
+    let c = (tex && q[2]) ? [0.5, 0.5, 0.5] : q[1].map(v => v / 31);
+    c = c.map(v => Math.min(1, v * k / 2.5));
+    if (tint && D.faces[q[4]][3]) c = [c[0] * 0.4, c[1] * 0.6, Math.min(1, c[2] * 1.6 + 0.3)];
+    else if (tint && parents.has(qi)) c = [c[0] * 0.5, Math.min(1, c[1] * 1.5 + 0.2), c[2] * 0.5];
+    for (let t = 0; t < 6; t++) col.set(c, (qi * 6 + t) * 3);
+  }
+  geo.attributes.color.needsUpdate = true;
+  material.map = tex ? atlas : null; material.needsUpdate = true;
+}
+const AW = D.atlas_w, AH = D.atlas_h;
+for (let qi = 0; qi < NQ; qi++) {
+  const q = D.quads[qi];      // [verts[4], colour[3], uvrect|null, parent, face]
+  for (let t = 0; t < 6; t++) {
+    const k = order[t], v = q[0][k];
+    pos.set(D.verts.slice(v * 3, v * 3 + 3), (qi * 6 + t) * 3);
+    const r = q[2] || D.white;   // [x, y, w, h] in atlas texels
+    uv.set([(r[0] + corner[k][0] * r[2]) / AW, (r[1] + corner[k][1] * r[3]) / AH], (qi * 6 + t) * 2);
+  }
+}
+const geo = new THREE.BufferGeometry();
+geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+const material = new THREE.MeshBasicMaterial({ map: atlas, vertexColors: true, side: THREE.FrontSide });
+const mesh = new THREE.Mesh(geo, material);
+scene.add(mesh);
+fillColours();
+
+// quad outlines
+const lp = [];
+for (const q of D.quads) for (let k = 0; k < 4; k++) {
+  const a = q[0][k], b = q[0][(k + 1) % 4];
+  lp.push(...D.verts.slice(a * 3, a * 3 + 3), ...D.verts.slice(b * 3, b * 3 + 3));
+}
+const lgeo = new THREE.BufferGeometry(); lgeo.setAttribute("position", new THREE.Float32BufferAttribute(lp, 3));
+const wire = new THREE.LineSegments(lgeo, new THREE.LineBasicMaterial({ color: 0x44ff88, transparent: true, opacity: 0.5 }));
+wire.visible = false; scene.add(wire);
+
+// walk mesh: each polygon at its floor height, a little above it
+const wp = [];
+D.walk.forEach(p => { for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; wp.push(a[0], a[1] + 0.02, a[2], b[0], b[1] + 0.02, b[2]); } });
+const wgeo = new THREE.BufferGeometry(); wgeo.setAttribute("position", new THREE.Float32BufferAttribute(wp, 3));
+const walk = new THREE.LineSegments(wgeo, new THREE.LineBasicMaterial({ color: 0xffcc33 }));
+walk.visible = false; scene.add(walk);
+
+// ceilings (flat ceiling material): hide to look into rooms from above
+const ceilQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][2].startsWith("Ceiling") ? i : -1).filter(i => i >= 0));
+function setCeilings(on) {
+  for (const qi of ceilQuads) for (let t = 0; t < 6; t++) {
+    const k = order[t], v = D.quads[qi][0][k];
+    const p = on ? D.verts.slice(v * 3, v * 3 + 3) : [0, -1000, 0];
+    pos.set(p, (qi * 6 + t) * 3);
+  }
+  geo.attributes.position.needsUpdate = true; geo.computeBoundingSphere();
+}
+
+// ---------------------------------------------------------------- controls
+const st = D.start;   // [x, eye y, z, yaw (1/1024 turn, 0 = facing -z)]
+camera.position.set(st[0], st[1], st[2]);
+let yaw = -st[3] / 1024 * Math.PI * 2, pitch = -0.14;
+const keys = {};
+addEventListener("keydown", e => { keys[e.code] = true; if (e.code === "KeyF") inspect(0, 0); });
+addEventListener("keyup", e => { keys[e.code] = false; });
+renderer.domElement.addEventListener("click", () => renderer.domElement.requestPointerLock());
+addEventListener("mousemove", e => {
+  if (document.pointerLockElement !== renderer.domElement) return;
+  yaw -= e.movementX * 0.0025; pitch = Math.max(-1.5, Math.min(1.5, pitch - e.movementY * 0.0025));
+});
+renderer.domElement.addEventListener("contextmenu", e => {
+  e.preventDefault();
+  inspect(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+});
+const info = document.getElementById("info");
+let picked = "";
+const ray = new THREE.Raycaster();
+function inspect(x, y) {
+  ray.setFromCamera(new THREE.Vector2(x, y), camera);
+  const hit = ray.intersectObject(mesh)[0];
+  if (!hit) { picked = "(nothing)"; return; }
+  const qi = Math.floor(hit.faceIndex / 2), q = D.quads[qi], f = D.faces[q[4]];
+  picked = `quad ${qi}  face ${q[4]}\nobject: ${f[0]}\nkind: ${f[1]}  material: ${f[2]}${f[3] ? "\ntrim, sorts with quad " + q[3] : ""}` +
+           `\ntexture: ${q[2] ? q[2][2] + " x " + q[2][3] + " texels" : "none (flat colour)"}  mean colour ${q[1].join(",")}`;
+}
+for (const id of ["tex", "trim", "bright"]) document.getElementById(id).addEventListener("input", fillColours);
+document.getElementById("wire").addEventListener("input", e => wire.visible = e.target.checked);
+document.getElementById("walk").addEventListener("input", e => walk.visible = e.target.checked);
+document.getElementById("ceil").addEventListener("input", e => setCeilings(e.target.checked));
+document.getElementById("cull").addEventListener("input", e => { material.side = e.target.checked ? THREE.FrontSide : THREE.DoubleSide; material.needsUpdate = true; });
+document.getElementById("alpha").addEventListener("input", e => {
+  const a = parseFloat(e.target.value);
+  material.transparent = a < 1; material.opacity = a; material.depthWrite = a >= 1; material.needsUpdate = true;
+});
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  const sp = (keys.ShiftLeft || keys.ShiftRight ? 4 : 1.4) * dt;
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+  if (keys.KeyW) { camera.position.x += fx * sp; camera.position.z += fz * sp; }
+  if (keys.KeyS) { camera.position.x -= fx * sp; camera.position.z -= fz * sp; }
+  if (keys.KeyD) { camera.position.x += rx * sp; camera.position.z += rz * sp; }
+  if (keys.KeyA) { camera.position.x -= rx * sp; camera.position.z -= rz * sp; }
+  if (keys.KeyE) camera.position.y += sp;
+  if (keys.KeyQ) camera.position.y -= sp;
+  camera.rotation.set(pitch, yaw, 0);
+  renderer.render(scene, camera);
+  const p = camera.position;
+  info.textContent = `game x ${p.x.toFixed(2)} y ${p.y.toFixed(2)} z ${p.z.toFixed(2)}   (map x ${p.x.toFixed(2)} y ${(-p.z).toFixed(2)} z ${p.y.toFixed(2)})\n` +
+                     `${D.stats}\n${picked}`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

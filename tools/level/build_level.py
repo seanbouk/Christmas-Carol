@@ -535,5 +535,56 @@ with open(os.path.join(OUT, "level_data.c"), "w") as f:
         f.write(carray(ctype, name, arr))
 size = sum(np.asarray(a).size * {"int16_t": 2, "uint16_t": 2, "int32_t": 4, "uint32_t": 4, "uint8_t": 1}[t]
            for (t, _, a) in arrays)
+# ------------------------------------------------------------------ browser viewer (same geometry as the Saturn)
+def write_viewer():
+    import base64
+    import io
+    keys = list(strips.keys())
+    keys.sort(key=lambda k: -strips[k]["data"].shape[0])
+    AW, x, y, shelf = 1024, 8, 0, 8          # 8x8 white block at (0, 0) for untextured quads
+    place = {}
+    for k in keys:
+        h, w = strips[k]["data"].shape[:2]
+        if x + w > AW:
+            x, y, shelf = 0, y + shelf, 0
+        place[k] = (x, y)
+        x += w
+        shelf = max(shelf, h)
+    AH = y + shelf
+    img = np.zeros((AH, AW, 3), np.uint8)
+    img[0:8, 0:8] = 255
+    for k, (px_, py_) in place.items():
+        d = strips[k]["data"]
+        img[py_:py_ + d.shape[0], px_:px_ + d.shape[1]] = np.clip(d.astype(np.int32) * 8, 0, 255)
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, "PNG", optimize=True)
+    qd = []
+    for qi, (nf, i, j, vq) in enumerate(quads):
+        t = quad_tex[qi]
+        rect = None
+        if t is not None:
+            key, start, H = t
+            px_, py_ = place[key]
+            rect = [px_, py_ + start, strips[key]["data"].shape[1], H]
+        qd.append([vq, [int(c) for c in quad_col[qi]], rect,
+                   -1 if quad_parent[qi] == 0xFFFF else int(quad_parent[qi]), nf])
+    fd = [[faces[k]["obj"], faces[k]["kind"], faces[k]["mat"], bool(faces[k].get("trim"))] for k in order]
+    walk_polys = []
+    for k in range(NWP):
+        a, b, c = wm["plane"][k]
+        walk_polys.append([[round(x0, 3), round(a * x0 + b * y0 + c, 3), round(-y0, 3)] for (x0, y0) in wm["polys"][k]])
+    r0 = route["trace"][0]
+    data = dict(verts=[round(float(v), 3) for v in vpos.ravel()], quads=qd, faces=fd, walk=walk_polys,
+                atlas="data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), atlas_w=AW, atlas_h=AH,
+                white=[0, 0, 8, 8], start=[r0["x"], r0["eye"], -r0["y"], int(route_rows[3])],
+                stats=f"{NF} faces, {NQ} quads, {NV} vertices; textures {tex.size * 2 // 1024} KiB at {DENSITY:g} texels/m")
+    html = open(os.path.join(HERE, "viewer.html"), encoding="utf-8").read().replace("/*LEVEL_DATA*/", json.dumps(data, separators=(",", ":")))
+    vdir = os.path.join(ROOT, "build", "level_viewer")
+    os.makedirs(vdir, exist_ok=True)
+    open(os.path.join(vdir, "index.html"), "w", encoding="utf-8").write(html)
+    print(f"viewer: build/level_viewer/index.html ({len(html) // 1024} KiB)")
+
+
+write_viewer()
 print(f"wrote {OUT}: ~{size // 1024} KiB of data in the program; cd/LEVEL.DAT {defs['LEVEL_DAT_SIZE'] // 1024} KiB "
       f"(textures {len(tex_bytes) // 1024}, candle visibility {len(clvis_bytes) // 1024}) for low work RAM")

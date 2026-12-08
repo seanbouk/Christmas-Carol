@@ -79,8 +79,9 @@ _load_level_dat(void)
 #define ARM_FLAME_F_HI 512
 #define RAISE_RATE 17
 #define CANDLE_PUSH 205            /* B: 0.20 m forward */
+#define CANDLE_PUSH_LEFT 61        /* ... and 6 cm left */
 #define CANDLE_OUT 225             /* Z: 0.22 m further right, just past the edge of the view */
-#define WAVE_SEG 30                /* X: half a second per stroke */
+#define WAVE_SEG 43                /* Y: ~0.7 s per stroke */
 #define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
 #define ARM_PITCH_COS 64898
 #define CANDLE_I8 435
@@ -278,7 +279,7 @@ _update_camera(uint32_t dt)
 {
 #ifdef TEST_CANDLE
     /* test builds: hold B, then Z, then X, two seconds each */
-    static const uint16_t pick[4] = { 0, PERIPHERAL_DIGITAL_B, PERIPHERAL_DIGITAL_Z, PERIPHERAL_DIGITAL_X };
+    static const uint16_t pick[4] = { 0, PERIPHERAL_DIGITAL_B, PERIPHERAL_DIGITAL_Z, PERIPHERAL_DIGITAL_Y };
     const uint16_t held = pick[(_vb_total / 120) % 4];
 #elif defined(TEST_WALK)
     /* test builds: walk forward, turning a little now and then */
@@ -358,14 +359,14 @@ _update_camera(uint32_t dt)
     _rs = (_raise * _raise * (768 - 2 * _raise)) >> 16;
 
     /* The candle's other powers, eased in and out (body frame, Q10: right, up, forward):
-     * B pushes it forward, Z holds it out to the right (just past the edge of the view), X waves
+     * B pushes it forward (and a little left), Z holds it out to the right (just past the edge of the view), Y waves
      * it: up-left, then back and forth between top-right and lower-left while held. */
     {
         int32_t tr = 0, tu = 0, tf = 0;
-        if (held & PERIPHERAL_DIGITAL_B) tf += CANDLE_PUSH;
+        if (held & PERIPHERAL_DIGITAL_B) { tf += CANDLE_PUSH; tr -= CANDLE_PUSH_LEFT; }
         if (held & PERIPHERAL_DIGITAL_Z) tr += CANDLE_OUT;
-        if (held & PERIPHERAL_DIGITAL_X) {
-            static const int16_t way[3][2] = { { -102, 143 }, { 123, 164 }, { -123, -41 } };   /* UL, TR, LL */
+        if (held & PERIPHERAL_DIGITAL_Y) {
+            static const int16_t way[3][2] = { { -154, 194 }, { 72, 215 }, { -174, 10 } };   /* UL, TR, LL */
             _wave_t += dt;
             const uint32_t seg = _wave_t / WAVE_SEG;            /* 0: to UL, then TR, LL, TR, LL... */
             const int32_t f = (int32_t)(((_wave_t % WAVE_SEG) * 256) / WAVE_SEG);
@@ -1003,7 +1004,7 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu  candle %s\nC lift  B push  Z out  X wave\nsplit %lu (near %lu) pieces %lu\n",
+                         "walk poly %lu level %lu  candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) pieces %lu\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp],

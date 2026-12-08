@@ -50,7 +50,7 @@ MAX_WHOLE = 1.6                               # a one-quad face longer than this
 HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
 FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
-                "Dutch tiles", "Firebox throat", "limewash")
+                "Dutch tiles", "Firebox throat", "limewash", " lining", " reveal")
 FURNITURE = ["Scrooge's chair", "Chair opposite", "Elbow table", "Writing table", "Sofa", "Bed ",
              "Mattress", "Bolster", "Tester", "Closet", "Washing-stand", "Old shoe", "Fish-basket",
              "Old fire-guard", "Fire-guard", "Lumber-room chimney breast", "Chimney breast (",
@@ -289,7 +289,7 @@ def export():
         n = base(ob.name)
         # furniture footprints, grouped (before the skip: the chimney breast blocks but isn't drawn)
         g = next((f for f in FURNITURE if n.startswith(f)), None)
-        if g and " architrave" not in n:
+        if g and " architrave" not in n and " lining" not in n:
             vs = [ob.matrix_world @ v.co for v in ob.data.vertices]
             lo, hi = dims(vs)
             lvl = max(L for L in LEVELS if L <= lo.z + 0.05)
