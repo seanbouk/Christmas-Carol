@@ -668,92 +668,86 @@ cyl("Bell wire", FX - 0.03, 4.15, F1 - 0.50, F1, 0.004, M["iron"], C_PROPS, seg=
 
 
 def chair_wing(name, cx, cy, ang, c):
-    """English wing armchair, c.1740: splayed seat with a loose cushion, tall back with a shaped
-    crest, wings flaring out and sweeping down into outscrolled rolled arms, cabriole front legs
-    on pad feet, plain raked back legs. Local coords: front at -y, back at +y."""
+    """English wing armchair, c.1740. Built the way it's made: a back and two sides (each side is
+    the arm and wing in one upholstered panel) standing on the seat frame, sides flush with the
+    seat rail and running down to its bottom edge; loose cushion; rolled, outscrolled arms;
+    cabriole front legs on pad feet, plain raked back legs. Local coords: front at -y."""
     R = rot_z(cx, cy, ang)
     z = F0
-    wf, wb, d = 0.82, 0.66, 0.68             # seat front width, back width, depth
+    wf, wb, d = 0.80, 0.72, 0.70             # outer width at front / back, depth (slight splay)
     yf, yb = -d / 2, d / 2
+    rail = z + 0.20                          # bottom of the seat rail (legs below)
     st = z + 0.40                            # top of the seat frame
+    side_t = 0.085                           # thickness of each side panel
     U = M["oxblood"]
-    # seat frame (splayed: wider at the front) and loose cushion with a soft bevel
-    hexa(f"{name} seat", [(-wf / 2, yf, z + 0.20), (wf / 2, yf, z + 0.20), (wb / 2, yb, z + 0.20), (-wb / 2, yb, z + 0.20),
-                          (-wf / 2, yf, st), (wf / 2, yf, st), (wb / 2, yb, st), (-wb / 2, yb, st)], U, c, R)
-    ci, co = 0.07, 0.10
-    hexa(f"{name} cushion", [(-wf / 2 + ci, yf + 0.01, st), (wf / 2 - ci, yf + 0.01, st), (wb / 2 - ci, yb - 0.12, st),
-                             (-wb / 2 + ci, yb - 0.12, st),
-                             (-wf / 2 + co, yf + 0.04, st + 0.09), (wf / 2 - co, yf + 0.04, st + 0.09),
-                             (wb / 2 - co, yb - 0.15, st + 0.09), (-wb / 2 + co, yb - 0.15, st + 0.09)], U, c, R)
-    # back: shaped (arched) crest, raked backwards, upholstered thick
+
+    def half_w(y):                           # outer half-width at depth y (splayed seat)
+        return (wf + (wb - wf) * (y - yf) / d) / 2
+
+    # seat frame
+    hexa(f"{name} seat frame", [(-wf / 2, yf, rail), (wf / 2, yf, rail), (wb / 2, yb, rail), (-wb / 2, yb, rail),
+                                (-wf / 2, yf, st), (wf / 2, yf, st), (wb / 2, yb, st), (-wb / 2, yb, st)], U, c, R)
+    # back: shaped crest, raked, between the sides
+    bi = wb / 2 - side_t
     n = 9
-    prof = [(-wb / 2, st)]
+    prof = [(-bi, st)]
     for k in range(n + 1):
-        x = -wb / 2 + wb * k / n
-        prof.append((x, z + 1.06 + 0.10 * (1 - (2 * x / wb) ** 2) + 0.025 * math.cos(2 * math.pi * x / wb)))
-    prof.append((wb / 2, st))
+        x = -bi + 2 * bi * k / n
+        prof.append((x, z + 1.08 + 0.09 * (1 - (x / bi) ** 2) + 0.02 * math.cos(math.pi * x / bi)))
+    prof.append((bi, st))
     v = []
-    rake = 0.14
-    for (yy, th) in ((yb - 0.16, 0), (yb, 1)):
+    for yy in (yb - 0.15, yb):
         for (x, zz) in prof:
             t = (zz - st) / (z + 1.2 - st)
-            v.append((x, yy + rake * t, zz))
+            v.append((x, yy + 0.12 * t, zz))
     m = len(prof)
     f = [tuple(range(m))[::-1], tuple(range(m, 2 * m))]
     for i in range(m):
         j = (i + 1) % m
         f.append((i, j, j + m, i + m))
     finish_mesh(f"{name} back", [R(q) for q in v], f, U, c)
-    # wings: side profile sweeping from the back's top edge forward and down into the arm,
-    # flaring outwards towards the front; then the outscrolled rolled arm beneath
-    wing = [(yb - 0.02, z + 1.00), (yb - 0.12, z + 1.02), (yb - 0.24, z + 0.99), (yb - 0.34, z + 0.92),
-            (yb - 0.41, z + 0.83), (yb - 0.44, z + 0.74), (yb - 0.45, z + 0.66), (yb - 0.02, z + 0.66)]
+    # cushion, inside the sides
+    ci = side_t + 0.01
+    hexa(f"{name} cushion", [(-wf / 2 + ci, yf + 0.01, st), (wf / 2 - ci, yf + 0.01, st), (wb / 2 - ci, yb - 0.14, st),
+                             (-wb / 2 + ci, yb - 0.14, st),
+                             (-wf / 2 + ci + 0.025, yf + 0.035, st + 0.09), (wf / 2 - ci - 0.025, yf + 0.035, st + 0.09),
+                             (wb / 2 - ci - 0.025, yb - 0.165, st + 0.09), (-wb / 2 + ci + 0.025, yb - 0.165, st + 0.09)], U, c, R)
+    # sides: one panel each (arm + wing), from the seat rail's bottom edge up; outline in side view
+    side = [(yf + 0.01, rail), (yf + 0.01, z + 0.63), (yf + 0.30, z + 0.66), (yf + 0.36, z + 0.80),
+            (yf + 0.43, z + 0.92), (yf + 0.52, z + 1.00), (yb - 0.06, z + 1.03), (yb + 0.02, z + 1.00),
+            (yb + 0.02, rail)]
     for sd in (-1, 1):
         verts = []
-        for (xoff) in (0.0, 0.075):
-            for (yy, zz) in wing:
-                flare = 0.11 * (yb - yy) / d             # flares outwards towards the front
-                rake_t = 0.10 * max(0.0, (zz - st)) / (z + 1.1 - st) * (1 if yy > yb - 0.1 else 0.4)
-                x = sd * (wb / 2 - 0.02 + flare + xoff * 1)
-                verts.append((x, yy + rake_t, zz))
-        k = len(wing)
+        for inner in (False, True):
+            for (yy, zz) in side:
+                lift = max(0.0, zz - st) / (z + 1.05 - st)
+                flare = 0.035 * lift + 0.02 * lift * (yb - yy) / d       # leans out slightly, more at the front top
+                x = sd * (half_w(yy) + flare - (side_t if inner else 0.0))
+                verts.append((x, yy + 0.08 * lift * (1 if yy > yf + 0.40 else 0.0), zz))
+        k = len(side)
         f = [tuple(range(k))[::-1], tuple(range(k, 2 * k))]
         for i in range(k):
             j = (i + 1) % k
             f.append((i, j, j + k, i + k))
-        finish_mesh(f"{name} wing {sd}", [R(q) for q in verts], f, U, c)
-        # arm panel down to the seat, then the rolled arm and its outscrolled front
-        xa = sd * (wb / 2 + 0.11 * (yb - (yf + 0.03)) / d + 0.02)
-        xb = sd * (wb / 2 + 0.02)
-        hexa(f"{name} arm panel {sd}", [(xb, yb - 0.02, st), (xa, yf + 0.03, st), (xa + sd * 0.07, yf + 0.03, st),
-                                        (xb + sd * 0.07, yb - 0.02, st),
-                                        (xb, yb - 0.02, z + 0.66), (xa, yf + 0.03, z + 0.66),
-                                        (xa + sd * 0.07, yf + 0.03, z + 0.66), (xb + sd * 0.07, yb - 0.02, z + 0.66)], U, c, R)
-        roll_x = (xa + xb) / 2 + sd * 0.045
-        # the rolled arm runs front to back along y
-        rl = []
+        finish_mesh(f"{name} side {sd} (arm and wing)", [R(q) for q in verts], f, U, c)
+        # rolled arm along the top of the arm, ending in an outscrolled front
         segs = 10
-        for (yy) in (yb - 0.08, yf + 0.02):
-            ring = []
+        rx = sd * (half_w(yf + 0.15) - side_t / 2 + 0.02)
+        rings = []
+        for yy in (yf + 0.30, yf - 0.005):
             for kk in range(segs):
                 a = 2 * math.pi * kk / segs
-                ring.append((roll_x + 0.055 * math.cos(a) + sd * 0.012 * (yb - yy) / d, yy, z + 0.68 + 0.055 * math.sin(a)))
-            rl.append(ring)
-        fr = []
-        for kk in range(segs):
-            a, b = kk, (kk + 1) % segs
-            fr.append((a, b, b + segs, a + segs))
-        fr.append(tuple(range(segs))[::-1])
-        fr.append(tuple(segs + kk for kk in range(segs)))
-        finish_mesh(f"{name} rolled arm {sd}", [R(q) for q in rl[0] + rl[1]], fr, U, c)
-        # outscrolled front: a fatter disc turned outwards
+                rings.append((rx + 0.052 * math.cos(a), yy, z + 0.66 + 0.052 * math.sin(a)))
+        fr = [((kk), (kk + 1) % segs, (kk + 1) % segs + segs, kk + segs) for kk in range(segs)]
+        fr += [tuple(range(segs))[::-1], tuple(segs + kk for kk in range(segs))]
+        finish_mesh(f"{name} rolled arm {sd}", [R(q) for q in rings], fr, U, c)
         sc = []
-        for (yy) in (yf - 0.005, yf + 0.04):
+        for yy in (yf - 0.015, yf + 0.025):
             for kk in range(segs):
                 a = 2 * math.pi * kk / segs
-                sc.append((roll_x + sd * 0.03 + 0.075 * math.cos(a), yy, z + 0.66 + 0.075 * math.sin(a)))
+                sc.append((rx + sd * 0.025 + 0.068 * math.cos(a), yy, z + 0.645 + 0.068 * math.sin(a)))
         finish_mesh(f"{name} arm scroll {sd}", [R(q) for q in sc], fr, U, c)
-    # legs: cabriole at the front (knee forward, slim ankle, pad foot), raked square legs behind
+    # legs: cabriole at the front, raked square legs behind, side stretchers
     for sx in (-1, 1):
         lx = sx * (wf / 2 - 0.07)
         loft_square(f"{name} cabriole leg", lx, yf + 0.07,
@@ -763,10 +757,12 @@ def chair_wing(name, cx, cy, ang, c):
         cyl(f"{name} pad foot", lx, yf + 0.045, z, z + 0.018, 0.034, M["mahog"], c, seg=10, xf=R)
         bx_ = sx * (wb / 2 - 0.05)
         loft_square(f"{name} back leg", bx_, yb - 0.05, [(z, 0.06, 0.020), (z + 0.20, 0.0, 0.026)], M["mahog"], c, R)
-    for (a, b) in (((-wf / 2 + 0.07, yf + 0.07), (-wb / 2 + 0.05, yb - 0.05)), ((wf / 2 - 0.07, yf + 0.07), (wb / 2 - 0.05, yb - 0.05))):
-        hexa(f"{name} stretcher", [(a[0] - 0.012, a[1], z + 0.08), (a[0] + 0.012, a[1], z + 0.08), (b[0] + 0.012, b[1], z + 0.08),
-                                   (b[0] - 0.012, b[1], z + 0.08), (a[0] - 0.012, a[1], z + 0.105), (a[0] + 0.012, a[1], z + 0.105),
-                                   (b[0] + 0.012, b[1], z + 0.105), (b[0] - 0.012, b[1], z + 0.105)], M["mahog"], c, R)
+        ax_, bxx = sx * (wf / 2 - 0.07), sx * (wb / 2 - 0.05)
+        hexa(f"{name} stretcher", [(ax_ - 0.012, yf + 0.07, z + 0.08), (ax_ + 0.012, yf + 0.07, z + 0.08),
+                                   (bxx + 0.012, yb - 0.05, z + 0.08), (bxx - 0.012, yb - 0.05, z + 0.08),
+                                   (ax_ - 0.012, yf + 0.07, z + 0.105), (ax_ + 0.012, yf + 0.07, z + 0.105),
+                                   (bxx + 0.012, yb - 0.05, z + 0.105), (bxx - 0.012, yb - 0.05, z + 0.105)],
+             M["mahog"], c, R)
 
 
 def chair_side(name, cx, cy, ang, c):
@@ -782,10 +778,10 @@ def chair_side(name, cx, cy, ang, c):
 
 cp = C_PROPS
 # Scrooge's chair before the fire, and the one opposite where Marley sits
-chair_wing("Scrooge's chair", BX - 1.15, OY0 - 0.35, math.radians(-115), cs)
-chair_side("Chair opposite (Marley sits here)", BX - 1.10, OY1 + 0.55, math.radians(-55), cs)
-# small table at his elbow: basin and spoon, a heel of bread and a crumb of cheese
-tx, ty = BX - 1.70, OY0 - 0.95
+chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)        # faces the fire
+chair_side("Chair opposite (Marley sits here)", BX - 1.40, OY1 + 0.45, math.radians(58), cs)
+# small table at his elbow (on the side away from the fire): basin and spoon, bread and cheese
+tx, ty = BX - 2.05, OY0 - 0.95
 cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
 cyl("Elbow table pillar", tx, ty, F0 + 0.10, F0 + 0.68, 0.035, M["mahog"], cs)
 for k in range(3):
@@ -1018,6 +1014,8 @@ ROUTE = [  # name, eye position, look-at target
     ("08 by the fire", (5.40, 1.00, F0 + 1.50), (7.20, 3.40, F0 + 0.80)),
     ("09 into the bedroom", (5.95, 5.25, F0 + 1.60), (6.70, 8.60, F0 + 0.90)),
     ("10 lumber-room", (1.10, 2.75, F0 + 1.60), (1.35, 0.50, F0 + 0.50)),
+    ("11 the fireside chairs", (4.70, 2.55, F0 + 1.35), (7.00, 2.40, F0 + 0.55)),
+    ("12 Scrooge's chair, side", (5.85, 0.45, F0 + 1.10), (5.90, 1.80, F0 + 0.55)),
 ]
 
 
