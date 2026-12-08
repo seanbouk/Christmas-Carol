@@ -16,7 +16,7 @@ from raycast import occluded  # noqa: E402
 from scene import ROOM, albedo  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-OUT = os.path.join(ROOT, "saturn", "room", "gen")
+OUT = os.environ.get("LP_OUT") or os.path.join(ROOT, "saturn", "room", "gen")   # LP_OUT: test variants
 
 Q = 1024
 # Flame height: held low by default; C (held) raises it. Visibility is baked at both heights and
@@ -197,6 +197,8 @@ def main():
         ("int16_t", "room_face_coord", face_coord),
         ("uint16_t", "room_face_vert_start", face_vert_start),
         ("uint16_t", "room_face_quad_start", face_quad_start),
+        ("uint8_t", "room_face_nu", fi[:, 0]),   # quads across; a face's vertices are (nu+1) x (nv+1), row by row
+        ("uint8_t", "room_face_nv", fi[:, 1]),
         ("uint16_t", "room_quad_verts", quad_verts),
         ("uint8_t", "room_quad_colour", quad_colour),
         ("uint16_t", "room_tex", tex),
@@ -226,7 +228,7 @@ def main():
                     ROOM_CANDLE_Y_LO=round(CANDLE_Y_LO * Q), ROOM_CANDLE_Y_HI=round(CANDLE_Y_HI * Q),
                     ROOM_GRID_X0=round(GRID_X0 * Q),
                     ROOM_GRID_Z0=round(GRID_Z0 * Q), ROOM_GRID_STEP=round(GRID_STEP * Q),
-                    ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE,
+                    ROOM_MAX_GRID=int(fi[:, :2].max()) + 1, ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE,
                     ROOM_TEX_BYTES=int(tex.size * 2))
         for k, v in defs.items():
             f.write(f"#define {k} {v}\n")

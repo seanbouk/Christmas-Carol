@@ -23,7 +23,7 @@ from raycast import Quads, first_hit  # noqa: E402
 
 import json
 
-SPLIT_FILE = os.path.join(os.path.dirname(__file__), "split.json")
+SPLIT_FILE = os.environ.get("LP_SPLIT") or os.path.join(os.path.dirname(__file__), "split.json")   # LP_SPLIT: test variants
 with open(SPLIT_FILE) as _f:
     SPLIT = json.load(_f)
 PATCH = float(SPLIT.get("patch", 0.4))
@@ -38,7 +38,7 @@ MAX_LINKS = 48
 SEED = 1
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-OUT = os.path.join(ROOT, "data", "room_light.npz")
+OUT = os.environ.get("LP_NPZ") or os.path.join(ROOT, "data", "room_light.npz")
 
 
 def grid(lo, hi, size):

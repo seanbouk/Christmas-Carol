@@ -1,0 +1,13 @@
+{
+  "_comment": "Performance test only (saturn/bench.sh): the room cut into 0.4 m quads, so views draw ~250-400 quads like the busiest views of the whole house. Not a production setting.",
+  "patch": 0.4,
+  "cluster": 1.6,
+  "materials": {
+    "ceiling": 0.8
+  },
+  "edges": {
+    "wall": {
+      "y": [0.84, 0.96]
+    }
+  }
+}

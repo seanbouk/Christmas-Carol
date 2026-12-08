@@ -8,7 +8,8 @@ This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The 
 - **Light:** the candle position follows the raise. The visibility grid gets two layers (low, raised), blended by the raise amount, so shadows move as you lift it. A raised candle throws light up the walls and casts longer shadows from furniture across the floor.
 - **Grid spacing A/B (0.5 m vs 0.25 m):** no visible difference in the room (only ~5% of vertices change by more than a quarter, all at soft shadow edges), so **0.5 m it is** (decided 2026-12-08). The room's grid drops from 176 KiB to 48 KiB, and the whole route fits at ~185 KiB.
 
-## 2. Performance pass (before the level grows)
+## 2. Performance pass (before the level grows): first pass done 2026-12-08
+- **Result:** the room went from 28 to 12.5 ms per frame; a 0.4 m stress room (~280 quads, worst 347) runs in 22.5 ms (worst 27.3). Details and measuring in `todo.md`.
 - **Target:** ~450 quads in a 33 ms frame. The worst views in the route are 300–435 quads; today 350 takes ~33 ms.
 - SCU DSP for the vertex transform, cheaper per-vertex lighting, a tighter quad loop (already in `todo.md`).
 - **Portal-rectangle culling:** a quad in another cell is drawn only if it falls inside the doorway's screen rectangle.

@@ -2,12 +2,26 @@
 
 The plan for the whole route (candle raise on C, performance pass, level pipeline, walk mesh, lighting at scale) is in [level-plan.md](level-plan.md), from the walk-mesh experiment in `docs/experiments/walkmesh`.
 
-## Performance pass (before adding much more)
-- Busy views (~350 quads) take 33–34 ms on the master, just over the 30 fps budget, so they drop to 20 fps.
-- Biggest stage is quad building (~20 ms). Ideas: cheaper per-vertex lighting (refresh the candle's direct light less often far from the candle), a tighter loop, fewer cache misses.
-- **SCU DSP:** could run the vertex transform (~5–8 ms) in parallel with the master. Small program/data RAM, fed by DMA, about half the CPU clock. Worth trying once the quad loop is tidy.
-- **Fewer quads:** patches are a fixed 0.4 m everywhere. Larger patches where the light is smooth (ceilings, the far sides of walls), or adaptive subdivision in the bake, would cut quads and vertices.
-- **Light colour:** the bounce sim runs R, G and B separately. One "white" channel plus an overall tint would cut the slave's work by about 2/3 if we need it back (at the cost of colour bleed between surfaces).
+## Performance pass (step 2 of the level plan, 2026-12-08)
+Measure with `saturn/bench.sh` (see the script header): a `-DBENCH` build holds 8 fixed views and prints average stage times. `GEN=build/gen_stress` runs the same room cut into 0.4 m quads (`tools/lightproto/split_stress.json`), which draws ~280 quads per view like the busiest views of the house. Times are on Mednafen at 26.85 MHz (the 320-wide clock; the HUD used to assume 28.6 MHz and read ~7% low).
+
+| | quads/view | before | after |
+|---|---|---|---|
+| room | ~118 (worst 149) | 28.2 ms | 12.5 ms (worst 15.3) |
+| stress room | ~279 (worst 347) | - | 22.5 ms (worst 27.3) |
+
+What changed:
+- **Arm:** the probe gathers a quarter of the clusters per frame (64-bit maths cut to one product per cluster); the arm's view-space pose and flame light are baked per pose at init and blended, re-projected only while the candle moves. 6.7 -> 1.3 ms.
+- **Face cull:** frustum planes in world space against each face's box (was 8 projected corners per face, and it kept faces with a corner behind the camera, whose quads were then drawn). Faces wholly in view skip per-quad tests.
+- **Transform:** each face's vertices are a grid: full transform for the first row and column only, the rest by additions. One 16-byte vertex record (depth, screen xy, light), two stores per vertex.
+- **Quads go straight into VDP1 commands** with 32-bit stores; depth order comes from the commands' jump links (no copying). Note: `vdp1_sync_cmdt_list_put(list, 0)` uploads to VRAM + 0, not to `_vram.cmdt_base` (VRAM + 0x20): links count from VRAM + 0.
+- **Lighting:** per-face candle facing, per-vertex cache of the 8 shadow samples (tagged by grid cell) with per-frame weighted-sum tables, the candle maths inlined, bounce read through the cache after a per-line purge.
+
+Still to do / options:
+- ~450 quads would be ~33 ms at the current ~0.07 ms per quad. Next levers: hand-scheduled SH-2 asm for the transform and quad fill, or the SCU DSP for the transform.
+- The light slice (direct light for the bounce) scales with bounce patches; it shrinks once the bounce runs on a coarse grid (plan step 5).
+- **Portal-rectangle culling** needs real cells and doorways: do it with the walk mesh / level runtime (steps 3-4).
+- The VDP1 itself takes ~19 ms per frame in the room (CPU waits ~6 ms for it): fill rate, not quad count. Watch it as views get busier.
 
 ## Rendering issues to fix
 - Occasional 1-pixel seam cracks between quads (VDP1 edges aren't watertight). Grow each quad by ~1 px or overlap edges.

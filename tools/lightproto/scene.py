@@ -122,7 +122,7 @@ def _apply_edges(faces):
     """Cut faces along the edge loops in split.json (sharp texture/material changes must be
     quad edges, because the add-only gouraud works from each quad's average colour)."""
     import json
-    with open(os.path.join(os.path.dirname(__file__), "split.json")) as fh:
+    with open(os.environ.get("LP_SPLIT") or os.path.join(os.path.dirname(__file__), "split.json")) as fh:
         edges = json.load(fh).get("edges", {})
     axes = {"x": 0, "y": 1, "z": 2}
     out = []

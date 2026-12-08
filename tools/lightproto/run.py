@@ -111,7 +111,7 @@ class World:
     def __init__(self, npz=None, scene_kwargs=None):
         self.faces = build_scene(**(scene_kwargs or {}))
         self.quads = Quads(self.faces)
-        self.data = np.load(npz or os.path.join(ROOT, "data", "room_light.npz"))
+        self.data = np.load(npz or os.environ.get("LP_NPZ") or os.path.join(ROOT, "data", "room_light.npz"))
         d = self.data
         self.vpos, self.vnrm, self.vprobe = d["vert_pos"], d["vert_nrm"], d["vert_probe"]
         self.corners = d["patch_corners"]
