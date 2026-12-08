@@ -3,7 +3,7 @@
 This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The steps are in order; each one ends with something running on the Saturn.
 
 ## 1. Raise the candle with C (in the current room): done 2026-12-08
-- **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it (decided 2026-12-08) to **1.65 m**, just above the eye, and a little further forward (0.42 → 0.50 m). It eases up and down over ~0.25 s (smoothstep).
+- **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it (decided 2026-12-08) to **1.65 m**, just above the eye, a little further forward (0.42 → 0.50 m) and out to the right (0.17 → 0.24 m). It eases up and down over ~0.25 s (smoothstep).
 - **Arm:** the forearm pivots at the elbow, and the hand, candle and flame lerp between two poses. Arm faces are culled each frame rather than once at init (16 faces, so it's cheap).
 - **Light:** the candle position follows the raise. The visibility grid gets two layers (low, raised), blended by the raise amount, so shadows move as you lift it. A raised candle throws light up the walls and casts longer shadows from furniture across the floor.
 - **Test at the same time:** grid spacing 0.5 m vs 0.25 m, side by side (a build flag). The whole route can only afford 0.5 m (185 KiB for both heights), so we need to see whether the shadows still read.

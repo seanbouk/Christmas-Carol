@@ -51,7 +51,8 @@
 #define BUCKET_SHIFT 5             /* Q10 z >> 5 -> 1/32 m buckets, 8 m deep */
 #define SLICES 4                   /* candle light for the slave: 1/SLICES of vertices per frame */
 
-#define ARM_FLAME_R 174          /* body frame, Q10: 0.17 m right */
+#define ARM_FLAME_R_LO 174       /* body frame, Q10: 0.17 m right, held low */
+#define ARM_FLAME_R_HI 246       /* 0.24 m right when raised: up and out */
 #define ARM_FLAME_F_LO 430       /* 0.42 m forward, held low (height ROOM_CANDLE_Y_LO) */
 #define ARM_FLAME_F_HI 512       /* 0.50 m forward, raised with C (height ROOM_CANDLE_Y_HI) */
 #define RAISE_RATE 17            /* per vblank, of 256: ~0.25 s to raise or lower */
@@ -390,9 +391,10 @@ _update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
     /* the candle is held in front, a little to the right; low by default, raised with C */
     const int32_t s = _sin(_yaw), c = _cos(_yaw);
     const int32_t ff = ARM_FLAME_F_LO + ((ARM_FLAME_F_HI - ARM_FLAME_F_LO) * _rs) / 256;
-    _candle[0] = _cam_x + (ff * s + ARM_FLAME_R * c) / 16384;   /* the flame */
+    const int32_t fr = ARM_FLAME_R_LO + ((ARM_FLAME_R_HI - ARM_FLAME_R_LO) * _rs) / 256;
+    _candle[0] = _cam_x + (ff * s + fr * c) / 16384;   /* the flame */
     _candle[1] = ROOM_CANDLE_Y_LO + ((ROOM_CANDLE_Y_HI - ROOM_CANDLE_Y_LO) * _rs) / 256;
-    _candle[2] = _cam_z + (-ff * c + ARM_FLAME_R * s) / 16384;
+    _candle[2] = _cam_z + (-ff * c + fr * s) / 16384;
 
     static uint32_t seed = 12345;   /* flicker */
     seed = seed * 1103515245u + 12345u;
@@ -603,9 +605,10 @@ _sqrt_init(double x)
     return r;
 }
 
-/* Build one pose: fy = flame height relative to the eye, ff = flame distance forward (metres). */
+/* Build one pose: fx = flame distance right, fy = height relative to the eye, ff = distance
+ * forward (metres). */
 static void
-_arm_build(double fy, double ff)
+_arm_build(double fx, double fy, double ff)
 {
     /* Base colours stay <= 8 here (<= 16 once doubled for x2/VDP2): above that the add-only
      * gouraud can't darken them fully, and in dim light all three channels clamp to the same
@@ -617,7 +620,7 @@ _arm_build(double fy, double ff)
 
     /* forearm: diamond cross-section, only the top two faces (all that's ever seen). The wrist
      * follows the candle; the elbow rises less, so raising pivots the forearm up. */
-    const double E[3] = { 0.36, -0.36 + 0.4 * (fy + 0.10), ff - 0.23 }, Wr[3] = { 0.18, fy - 0.11, ff - 0.05 };
+    const double E[3] = { fx + 0.19, -0.36 + 0.4 * (fy + 0.10), ff - 0.23 }, Wr[3] = { fx + 0.01, fy - 0.11, ff - 0.05 };
     double a[3] = { Wr[0] - E[0], Wr[1] - E[1], Wr[2] - E[2] };
     double al = _sqrt_init(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
     a[0] /= al; a[1] /= al; a[2] /= al;
@@ -640,8 +643,8 @@ _arm_build(double fy, double ff)
     _arm_quad(et, er, wr, wt, sleeve);
 
     /* hand: a flesh cube; candle: a tallow stick rising from it to the flame */
-    _arm_box(0.17, fy - 0.095, ff - 0.005, 0.035, 0.035, 0.035, flesh);
-    _arm_box(0.17, fy - 0.035, ff, 0.010, 0.025, 0.010, tallow);
+    _arm_box(fx, fy - 0.095, ff - 0.005, 0.035, 0.035, 0.035, flesh);
+    _arm_box(fx, fy - 0.035, ff, 0.010, 0.025, 0.010, tallow);
 
     _arm_probe_b[0] = (int32_t)((E[0] + Wr[0]) * 512.0);        /* mid-forearm */
     _arm_probe_b[1] = (int32_t)((E[1] + Wr[1]) * 512.0);
@@ -653,7 +656,8 @@ _arm_init(void)
 {
     for (int p = 0; p < 2; p++) {
         const int32_t y = p ? ROOM_CANDLE_Y_HI : ROOM_CANDLE_Y_LO, f = p ? ARM_FLAME_F_HI : ARM_FLAME_F_LO;
-        _arm_build((y - EYE_Y) / 1024.0, f / 1024.0);
+        const int32_t r = p ? ARM_FLAME_R_HI : ARM_FLAME_R_LO;
+        _arm_build(r / 1024.0, (y - EYE_Y) / 1024.0, f / 1024.0);
         memcpy(_armb_p[p], _armb, sizeof(_armb));
         memcpy(_armn_p[p], _armn, sizeof(_armn));
         memcpy(_arm_probe_p[p], _arm_probe_b, sizeof(_arm_probe_b));
