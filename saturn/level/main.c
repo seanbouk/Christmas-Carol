@@ -1,0 +1,1144 @@
+/*
+ * The whole route, first person: front door, hall, stairs, Scrooge's rooms (plan step 3).
+ *
+ * Per frame (master only; the bounce light comes back in step 5):
+ *   1. camera: the scripted route, or the D-pad (kept on the walk mesh)
+ *   2. the walk polygon you stand in gives the faces you can possibly see (PVS)
+ *   3. transform the vertices of PVS faces that face you and touch the view (grid-incremental)
+ *   4. cull quads, light their vertices (candle, shadowed from the floor's 0.5 m grid, + ambient)
+ *   5. VDP1 commands straight into their slots, depth order by jump links
+ *
+ * Controls: D-pad walk / turn, L/R strafe, hold C to raise the candle. START: back to the route.
+ */
+#include <yaul.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include "level_data.h"
+
+#define SCREEN_W 320
+#define SCREEN_H 224
+#define FOCAL 197                  /* pixels: ~78 degree horizontal FOV */
+#define NEAR_Z 154                 /* 0.15 m, Q10 */
+#define COORD_LIMIT 1000           /* VDP1 vertex coordinates are 11-bit signed */
+#define EYE_H 1638                 /* eye above the floor, 1.6 m */
+#define CANDLE_H_LO 1382           /* flame above the floor: 1.35 m held low, 1.65 m raised */
+#define CANDLE_H_HI 1690
+#define PITCH_MANUAL (-23)         /* -8 degrees in 1/1024 turns */
+
+#define NV LEVEL_NUM_VERTS
+#define NQ LEVEL_NUM_QUADS
+#define NF LEVEL_NUM_FACES
+
+#define MAXQ_DRAW 720              /* quads drawn per frame at most (command list, gouraud tables) */
+#define ORDER_SYSTEM_CLIP 0
+#define ORDER_LOCAL 1
+#define ORDER_FIRST_QUAD 2
+#define CMDT_COUNT (MAXQ_DRAW + 3 + 16 + 3)
+#define LEVEL_TEX_AREA (((LEVEL_TEX_BYTES + 0x7FFF) & ~0x7FFF) + 0x8000)
+
+#define NBUCKETS 256
+#define BUCKET_SHIFT 6             /* Q10 z >> 6 -> 1/16 m buckets, 16 m deep */
+
+#define ARM_FLAME_R_LO 174
+#define ARM_FLAME_R_HI 246
+#define ARM_FLAME_F_LO 430
+#define ARM_FLAME_F_HI 512
+#define RAISE_RATE 17
+#define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
+#define ARM_PITCH_COS 64898
+#define CANDLE_I8 435
+static const uint32_t _candle_col[3] = { 256, 159, 77 };  /* warm, Q8 */
+static const uint32_t _ambient[3] = { 102, 123, 184 };    /* faint night blue, Q12 */
+
+/* ---------------------------------------------------------------- state */
+typedef struct {                   /* one 16-byte cache line per vertex */
+    int32_t z;                     /* view depth, Q10; < NEAR_Z: behind the near plane */
+    union {
+        struct { int16_t sx, sy; };
+        uint32_t sxy;
+    };
+    uint8_t scale[3];              /* light scale 0..31, valid when lit == frame tag */
+    uint8_t vpk;                   /* candle samples: 4 corners low (bits 0-3), raised (4-7) */
+    uint16_t lit;                  /* frame tag: scale[] is fresh */
+    uint16_t vtag;                 /* candle grid cell tag: vpk is valid */
+} vtx_t;
+_Static_assert(sizeof(vtx_t) == 16, "vtx_t should be one cache line");
+
+static vtx_t _v[NV] __aligned(16);
+static uint8_t _face_front[NF];
+static int16_t _face_c[NF][3];     /* face bounds: centre, half extents (Q10) */
+static int16_t _face_h[NF][3];
+static int32_t _face_nd[NF];       /* this frame: distance of the flame in front of the face, Q10 */
+static uint8_t _scale_lut[2048];
+static uint8_t _g_lut[32][32];     /* [mean texel][light scale] -> gouraud value */
+static uint8_t _qcol2[NQ * 3];
+static uint16_t _frame_tag = 1;
+
+static uint16_t _qnext[MAXQ_DRAW];
+static uint32_t _n_drawn;
+static uint16_t _bucket_head[NBUCKETS];
+static vdp1_gouraud_table_t _gouraud[MAXQ_DRAW + 32] __aligned(16);
+static uint32_t _gouraud_half;
+static uint32_t _grda0;
+static uint32_t _tex_srca0;        /* cmd_srca of the texture area */
+static uint32_t _w_tex_ctrl, _w_tex_pmod, _w_poly_ctrl, _w_poly_pmod;
+static uint16_t _link0;
+
+static vdp1_cmdt_list_t *_cmdt_list;
+static vdp1_vram_partitions_t _vram;
+static smpc_peripheral_digital_t _digital;
+static volatile uint32_t _vblanks;
+static volatile uint32_t _vb_total;
+static bool _double;
+static uint32_t _t_xform, _t_build, _t_emit, _t_wait, _t_vwait;
+
+/* camera */
+static int32_t _cam_x, _cam_y, _cam_z;   /* eye, Q10 */
+static int32_t _floor_y;
+static int32_t _yaw, _pitch;             /* 1/1024 turns */
+static int32_t _m[3][3];                 /* view rows, Q16 */
+static int32_t _ps16 = -9121, _pc16 = 64898;   /* pitch sin/cos, Q16 */
+static uint32_t _wp;                     /* walk polygon you're in */
+static bool _manual;
+static uint32_t _route_f;                /* route frame, Q4 (30 fps frames) */
+
+static int32_t _candle[3];
+static int32_t _candle_i8 = CANDLE_I8;
+static int32_t _raise, _rs;
+
+/* candle visibility: the 4 grid samples around the flame on this walk level, both heights,
+ * decoded into bitsets when the flame enters a new cell */
+static uint32_t _cbits[8][LEVEL_CL_CHUNKS];
+static uint32_t _vis_w[2][4];
+static uint16_t _vis_sum[2][16];
+static uint32_t _vis_layers;
+static uint16_t _ctag = 1;               /* changes whenever the 4 samples change */
+static int32_t _ccell = -1;
+static const uint32_t _bit[32] = {
+    1u << 0, 1u << 1, 1u << 2, 1u << 3, 1u << 4, 1u << 5, 1u << 6, 1u << 7, 1u << 8, 1u << 9,
+    1u << 10, 1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15, 1u << 16, 1u << 17, 1u << 18,
+    1u << 19, 1u << 20, 1u << 21, 1u << 22, 1u << 23, 1u << 24, 1u << 25, 1u << 26, 1u << 27,
+    1u << 28, 1u << 29, 1u << 30, 1u << 31 };
+
+static void _vblank_in_handler(void *work);
+static void _vblank_out_handler(void *work);
+static void _init_vdp1(void);
+static void _emit(void);
+static void _set_double(bool on);
+static void _arm_init(void);
+static void _arm_update(void);
+static inline uint16_t _gouraud_colour(const uint8_t *scale, const uint8_t *m);
+static inline int16_t _clampc(int32_t v);
+
+static inline int32_t _sin(int32_t a) { return level_sin[a & 1023]; }   /* Q14 */
+static inline int32_t _cos(int32_t a) { return level_sin[(a + 256) & 1023]; }
+
+/* ---------------------------------------------------------------- walk mesh */
+
+static bool
+_wp_contains(uint32_t k, int32_t x, int32_t z)
+{
+    const int16_t *p = &level_wp_xz[level_wp_vstart[k] * 2];
+    const uint32_t n = level_wp_vstart[k + 1] - level_wp_vstart[k];
+    int32_t sgn = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const int16_t *a = &p[i * 2], *b = &p[((i + 1) % n) * 2];
+        const int32_t c = (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0]);
+        if (c == 0) continue;
+        const int32_t s = c > 0 ? 1 : -1;
+        if (sgn == 0) sgn = s; else if (s != sgn) return false;
+    }
+    return true;
+}
+
+static int32_t
+_wp_floor(uint32_t k, int32_t x, int32_t z)
+{
+    const int32_t *pl = &level_wp_plane[k * 3];
+    return (int32_t)(((int64_t)pl[0] * x + (int64_t)pl[1] * z) >> 16) + (pl[2] >> 6);
+}
+
+/* the walk polygon under (x, z) whose floor is nearest to floor_y, within 0.6 m */
+static int32_t
+_wp_locate(int32_t x, int32_t z, int32_t floor_y)
+{
+    int32_t best = -1, bestd = 615;
+    if (_wp_contains(_wp, x, z)) {
+        const int32_t d = _wp_floor(_wp, x, z) - floor_y;
+        if ((d < 0 ? -d : d) < bestd) return (int32_t)_wp;
+    }
+    for (uint32_t k = 0; k < LEVEL_NUM_WP; k++) {
+        if (!_wp_contains(k, x, z)) continue;
+        int32_t d = _wp_floor(k, x, z) - floor_y;
+        if (d < 0) d = -d;
+        if (d < bestd) { bestd = d; best = (int32_t)k; }
+    }
+    return best;
+}
+
+/* ---------------------------------------------------------------- camera */
+
+static void
+_update_camera(uint32_t dt)
+{
+    const uint16_t held = _digital.pressed.raw;   /* libyaul: "pressed" = down now */
+    const uint16_t moves = PERIPHERAL_DIGITAL_UP | PERIPHERAL_DIGITAL_DOWN | PERIPHERAL_DIGITAL_LEFT |
+                           PERIPHERAL_DIGITAL_RIGHT | PERIPHERAL_DIGITAL_L | PERIPHERAL_DIGITAL_R;
+    if ((held & moves) != 0) _manual = true;
+    if ((_digital.held.raw & PERIPHERAL_DIGITAL_START) != 0) _manual = false;
+    int32_t route_raise = -1;
+
+    if (_manual) {
+        int32_t fwd = 0, side = 0;
+        if (held & PERIPHERAL_DIGITAL_LEFT) _yaw -= 4 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_RIGHT) _yaw += 4 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_UP) fwd += 20 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_DOWN) fwd -= 20 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_L) side -= 15 * (int32_t)dt;
+        if (held & PERIPHERAL_DIGITAL_R) side += 15 * (int32_t)dt;
+        const int32_t s = _sin(_yaw), c = _cos(_yaw);
+        const int32_t nx = _cam_x + (fwd * s + side * c) / 16384;
+        const int32_t nz = _cam_z + (-fwd * c + side * s) / 16384;
+        /* stay on the walk mesh: try the move, then each axis alone (slide along walls) */
+        const int32_t tries[3][2] = { { nx, nz }, { nx, _cam_z }, { _cam_x, nz } };
+        for (uint32_t t = 0; t < 3; t++) {
+            if (tries[t][0] == _cam_x && tries[t][1] == _cam_z) continue;
+            const int32_t k = _wp_locate(tries[t][0], tries[t][1], _floor_y);
+            if (k >= 0) {
+                _cam_x = tries[t][0];
+                _cam_z = tries[t][1];
+                _wp = (uint32_t)k;
+                break;
+            }
+        }
+        _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
+        const int32_t target = _floor_y + EYE_H;
+        _cam_y += (target - _cam_y) / 3;              /* smooth on the stairs */
+        _pitch += (PITCH_MANUAL - _pitch) / 4;
+    } else {
+        _route_f += dt * 8;                            /* Q4 frames at 30 fps: 2 vblanks per frame */
+        if ((_route_f >> 4) >= LEVEL_ROUTE_FRAMES) _route_f = 0;
+        const int16_t *r = &level_route[(_route_f >> 4) * LEVEL_ROUTE_STRIDE];
+        _cam_x = r[0];
+        _cam_z = r[1];
+        _cam_y = r[2];
+        _yaw = r[3];
+        _pitch = r[4];
+        route_raise = r[5];
+        _wp = (uint32_t)r[6];
+        _floor_y = _cam_y - EYE_H;
+    }
+    _yaw &= 1023;
+
+    _ps16 = _sin(_pitch) * 4;
+    _pc16 = _cos(_pitch) * 4;
+    const int32_t s16 = _sin(_yaw) * 4, c16 = _cos(_yaw) * 4;   /* Q16 */
+    _m[0][0] = c16;  _m[0][1] = 0;  _m[0][2] = s16;
+    _m[1][0] = (int32_t)(-((int64_t)s16 * _ps16) / 65536);
+    _m[1][1] = _pc16;
+    _m[1][2] = (int32_t)(((int64_t)c16 * _ps16) / 65536);
+    _m[2][0] = (int32_t)(((int64_t)s16 * _pc16) / 65536);
+    _m[2][1] = _ps16;
+    _m[2][2] = (int32_t)(-((int64_t)c16 * _pc16) / 65536);
+
+    /* hold C to raise the candle (the route raises it on the stairs) */
+    if (route_raise >= 0 && !(held & PERIPHERAL_DIGITAL_C)) {
+        _raise += (route_raise - _raise) / 4;
+    } else {
+        _raise += ((held & PERIPHERAL_DIGITAL_C) ? RAISE_RATE : -RAISE_RATE) * (int32_t)dt;
+    }
+    if (_raise < 0) _raise = 0; else if (_raise > 256) _raise = 256;
+    _rs = (_raise * _raise * (768 - 2 * _raise)) >> 16;
+
+    /* The arm is held still in view (as at the room's fixed -8 degree pitch), so it never swings
+     * into the near plane when you look up the stairs; the flame's world position comes from the
+     * same view-space pose, so light and arm agree. */
+    const int32_t ff = ARM_FLAME_F_LO + ((ARM_FLAME_F_HI - ARM_FLAME_F_LO) * _rs) / 256;
+    const int32_t fr = ARM_FLAME_R_LO + ((ARM_FLAME_R_HI - ARM_FLAME_R_LO) * _rs) / 256;
+    const int32_t fy = CANDLE_H_LO - EYE_H + ((CANDLE_H_HI - CANDLE_H_LO) * _rs) / 256;
+    const int32_t vx = fr;
+    const int32_t vy = (int32_t)(((int64_t)fy * ARM_PITCH_COS - (int64_t)ff * ARM_PITCH_SIN) >> 16);
+    const int32_t vz = (int32_t)(((int64_t)fy * ARM_PITCH_SIN + (int64_t)ff * ARM_PITCH_COS) >> 16);
+    _candle[0] = _cam_x + ((_m[0][0] * vx + _m[1][0] * vy + _m[2][0] * vz) >> 16);
+    _candle[1] = _cam_y + ((_m[1][1] * vy + _m[2][1] * vz) >> 16);
+    _candle[2] = _cam_z + ((_m[0][2] * vx + _m[1][2] * vy + _m[2][2] * vz) >> 16);
+
+    static uint32_t seed = 12345;   /* flicker */
+    seed = seed * 1103515245u + 12345u;
+    _candle_i8 = CANDLE_I8 - 20 + (int32_t)((seed >> 16) % 40);
+}
+
+/* ---------------------------------------------------------------- candle light */
+
+static void
+_decode_row(uint32_t row, uint32_t *out)
+{
+    const uint32_t *w = &level_cl_vis[level_cl_row_off[row]];
+    const uint32_t *masks = w + LEVEL_CL_PRES_WORDS;
+    for (uint32_t c = 0; c < LEVEL_CL_CHUNKS; c++) {
+        if (w[c >> 5] & _bit[c & 31]) out[c] = *masks++;
+        else out[c] = 0;
+    }
+}
+
+static void
+_prepare_candle(void)
+{
+    const uint32_t L = level_wp_level[_wp];
+    const int16_t *g = &level_cl_grid[L * 4];
+    const int32_t step = LEVEL_CL_STEP, nx = g[2], nz = g[3];
+    int32_t gx = _candle[0] - g[0], gz = g[1] - _candle[2];   /* grid rows run north = -z */
+    if (gx < 0) gx = 0;
+    if (gz < 0) gz = 0;
+    int32_t ix = gx / step, iz = gz / step;
+    const int32_t mx = nx > 1 ? nx - 2 : 0, mz = nz > 1 ? nz - 2 : 0;
+    if (ix > mx) ix = mx;
+    if (iz > mz) iz = mz;
+    int32_t fx = ((gx - ix * step) * 256) / step, fz = ((gz - iz * step) * 256) / step;
+    if (fx > 256) fx = 256;
+    if (fz > 256) fz = 256;
+    if (nx == 1) fx = 0;
+    if (nz == 1) fz = 0;
+    const int32_t ix1 = nx > 1 ? ix + 1 : ix, iz1 = nz > 1 ? iz + 1 : iz;
+
+    const int32_t cell = (int32_t)((L << 16) | (iz << 8) | ix);
+    if (cell != _ccell) {
+        _ccell = cell;
+        if (++_ctag == 0) _ctag = 1;
+        const uint16_t *tab = &level_cl_table[level_cl_table_off[L]];
+        const uint32_t s[4] = { tab[iz * nx + ix], tab[iz * nx + ix1], tab[iz1 * nx + ix], tab[iz1 * nx + ix1] };
+        for (uint32_t i = 0; i < 4; i++) {
+            const uint32_t row = (level_cl_sbase[L] + s[i]) * 2;
+            _decode_row(row, _cbits[i]);         /* low */
+            _decode_row(row + 1, _cbits[4 + i]); /* raised */
+        }
+    }
+    const uint32_t w[4] = {
+        (uint32_t)((256 - fx) * (256 - fz)) >> 8, (uint32_t)(fx * (256 - fz)) >> 8,
+        (uint32_t)((256 - fx) * fz) >> 8, (uint32_t)(fx * fz) >> 8 };
+    const uint32_t wh = (uint32_t)_rs, wl = 256 - wh;
+    for (uint32_t i = 0; i < 4; i++) {
+        _vis_w[0][i] = (w[i] * wl) >> 8;
+        _vis_w[1][i] = (w[i] * wh) >> 8;
+    }
+    _vis_layers = (wl != 0 ? 1u : 0u) | (wh != 0 ? 2u : 0u);
+    for (uint32_t l = 0; l < 2; l++)
+        for (uint32_t b = 0; b < 16; b++)       /* a lit sample counts 3 (the room's 2-bit scale) */
+            _vis_sum[l][b] = (uint16_t)(3 * (((b & 1) ? _vis_w[l][0] : 0) + ((b & 2) ? _vis_w[l][1] : 0) +
+                                             ((b & 4) ? _vis_w[l][2] : 0) + ((b & 8) ? _vis_w[l][3] : 0)));
+}
+
+static __attribute__((noinline)) void
+_vpk_fill(vtx_t *t, uint32_t v)
+{
+    const uint32_t c = v >> 5, m = _bit[v & 31];
+    uint32_t b = 0;
+    for (uint32_t i = 0; i < 8; i++)
+        if (_cbits[i][c] & m) b |= 1u << i;
+    t->vpk = (uint8_t)b;
+    t->vtag = _ctag;
+}
+
+/* Candle light arriving at vertex v (Q12, before colour). */
+static inline __attribute__((always_inline)) uint32_t
+_candle_at(vtx_t *t, uint32_t v)
+{
+    const int32_t ndotv = _face_nd[level_vert_face[v]];
+    if (ndotv <= 0) return 0;
+    if (t->vtag != _ctag) _vpk_fill(t, v);
+    uint32_t vis = 0;
+    if (_vis_layers & 1) vis = _vis_sum[0][t->vpk & 15];
+    if (_vis_layers & 2) vis += _vis_sum[1][t->vpk >> 4];
+    if (vis == 0) return 0;
+    const int16_t *p = &level_vert_pos[v * 3];
+    const int32_t dx = _candle[0] - p[0], dy = _candle[1] - p[1], dz = _candle[2] - p[2];
+    uint32_t idx = (uint32_t)(dx * dx + dy * dy + dz * dz) >> 14;
+    if (idx >= LEVEL_FALLOFF_SIZE) idx = LEVEL_FALLOFF_SIZE - 1;
+    const uint32_t e = (uint32_t)(((int64_t)((_candle_i8 * ndotv) << 9) *
+                                   (level_falloff[idx] << 1)) >> 32);
+    return (((e * vis) >> 8) * 85u) >> 8;   /* x vis/768 */
+}
+
+static uint16_t _need[NV];
+static uint32_t _n_need;
+
+__attribute__((noinline)) static void
+_light_needed(void)
+{
+    const uint32_t c0 = _candle_col[0], c1 = _candle_col[1], c2 = _candle_col[2];
+    const uint32_t a0 = _ambient[0], a1 = _ambient[1], a2 = _ambient[2];
+    for (uint32_t n = 0; n < _n_need; n++) {
+        const uint32_t v = _need[n];
+        vtx_t * const t = &_v[v];
+        const uint32_t e = _candle_at(t, v);
+        uint32_t l0 = ((e * c0) >> 8) + a0, l1 = ((e * c1) >> 8) + a1, l2 = ((e * c2) >> 8) + a2;
+        if (l0 > 32767) l0 = 32767;
+        if (l1 > 32767) l1 = 32767;
+        if (l2 > 32767) l2 = 32767;
+        t->scale[0] = _scale_lut[l0 >> 4];
+        t->scale[1] = _scale_lut[l1 >> 4];
+        t->scale[2] = _scale_lut[l2 >> 4];
+    }
+}
+
+/* ---------------------------------------------------------------- geometry */
+
+__attribute__((noinline)) static void
+_transform(void)
+{
+    const int32_t cx = _cam_x, cy = _cam_y, cz = _cam_z;
+    const int32_t m00 = _m[0][0], m02 = _m[0][2];
+    const int32_t m10 = _m[1][0], m11 = _m[1][1], m12 = _m[1][2];
+    const int32_t m20 = _m[2][0], m21 = _m[2][1], m22 = _m[2][2];
+
+    int32_t planes[5][8];
+    {
+        const int32_t r[3] = { m00, 0, m02 }, u[3] = { m10, m11, m12 }, w[3] = { m20, m21, m22 };
+        for (uint32_t k = 0; k < 3; k++) {
+            planes[0][k] = w[k] / 64;
+            planes[1][k] = (FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
+            planes[2][k] = (-FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
+            planes[3][k] = (-FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
+            planes[4][k] = (FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
+        }
+        for (uint32_t pl = 0; pl < 5; pl++) {
+            for (uint32_t k = 0; k < 3; k++) planes[pl][3 + k] = planes[pl][k] < 0 ? -planes[pl][k] : planes[pl][k];
+            planes[pl][6] = 0;
+            planes[pl][7] = 0;
+        }
+        planes[0][6] = NEAR_Z * 1024;
+        planes[0][7] = (NEAR_Z + 64) * 1024;
+    }
+
+    const uint32_t *pvs = &level_pvs[_wp * LEVEL_PVS_WORDS];
+    for (uint32_t f = 0; f < NF; f++) {
+        _face_front[f] = 0;
+        if ((pvs[f >> 5] & _bit[f & 31]) == 0) continue;
+        const int16_t *n = &level_face_n[f * 3];
+        const int32_t d = level_face_d[f];
+        if (((n[0] * cx + n[1] * cy + n[2] * cz) >> 14) <= d) continue;   /* facing away */
+        _face_nd[f] = ((n[0] * _candle[0] + n[1] * _candle[1] + n[2] * _candle[2]) >> 14) - d;
+
+        const int16_t *fc = _face_c[f], *fh = _face_h[f];
+        const int32_t dx = fc[0] - cx, dy = fc[1] - cy, dz = fc[2] - cz;
+        const int32_t hx = fh[0], hy = fh[1], hz = fh[2];
+        bool out = false, inside = true;
+        for (uint32_t k = 0; k < 5; k++) {
+            const int32_t *pl = planes[k];
+            const int32_t nd = pl[0] * dx + pl[1] * dy + pl[2] * dz, nh = pl[3] * hx + pl[4] * hy + pl[5] * hz;
+            if (nd + nh < pl[6]) { out = true; break; }
+            if (nd - nh < pl[7]) inside = false;
+        }
+        if (out) continue;
+        _face_front[f] = inside ? 2 : 1;
+
+        /* the face's vertices are a grid, row by row: transform the first row and column only */
+        const uint32_t v0 = level_face_vert_start[f];
+        const uint32_t nu1 = level_face_nu[f] + 1u, nv1 = level_face_nv[f] + 1u;
+        int32_t rx[LEVEL_MAX_GRID], ry[LEVEL_MAX_GRID], rz[LEVEL_MAX_GRID];
+        const int16_t *p = &level_vert_pos[v0 * 3];
+        for (uint32_t iu = 0; iu < nu1; iu++, p += 3) {
+            const int32_t ddx = p[0] - cx, ddy = p[1] - cy, ddz = p[2] - cz;
+            rx[iu] = (m00 * ddx + m02 * ddz) >> 16;
+            ry[iu] = (m10 * ddx + m11 * ddy + m12 * ddz) >> 16;
+            rz[iu] = (m20 * ddx + m21 * ddy + m22 * ddz) >> 16;
+        }
+        vtx_t *t = &_v[v0];
+        int32_t ox = 0, oy = 0, oz = 0;
+        for (uint32_t iv = 0; iv < nv1; iv++) {
+            if (iv != 0) {
+                const int16_t *q = &level_vert_pos[(v0 + iv * nu1) * 3];
+                const int32_t ddx = q[0] - cx, ddy = q[1] - cy, ddz = q[2] - cz;
+                ox = ((m00 * ddx + m02 * ddz) >> 16) - rx[0];
+                oy = ((m10 * ddx + m11 * ddy + m12 * ddz) >> 16) - ry[0];
+                oz = ((m20 * ddx + m21 * ddy + m22 * ddz) >> 16) - rz[0];
+            }
+            for (uint32_t iu = 0; iu < nu1; iu++, t++) {
+                const int32_t z = rz[iu] + oz;
+                t->z = z;
+                if (z < NEAR_Z) continue;
+                cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+                const int32_t x = rx[iu] + ox, y = ry[iu] + oy;
+                const int32_t inv = (int32_t)cpu_divu_quotient_get();
+                int32_t sx = (x * inv) >> 16, sy = -((y * inv) >> 16);
+                if (sx > COORD_LIMIT) sx = COORD_LIMIT; else if (sx < -COORD_LIMIT) sx = -COORD_LIMIT;
+                if (sy > COORD_LIMIT) sy = COORD_LIMIT; else if (sy < -COORD_LIMIT) sy = -COORD_LIMIT;
+                t->sxy = ((uint32_t)(uint16_t)sx << 16) | (uint16_t)sy;
+            }
+        }
+    }
+}
+
+static void
+_view_xy(uint32_t v, int32_t *x, int32_t *y)
+{
+    const int16_t *p = &level_vert_pos[v * 3];
+    const int32_t dx = p[0] - _cam_x, dy = p[1] - _cam_y, dz = p[2] - _cam_z;
+    *x = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
+    *y = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
+}
+
+#define QV_NEAR 0x8000
+static uint16_t _vq[MAXQ_DRAW];
+
+__attribute__((noinline)) static uint32_t
+_build_quads(void)
+{
+    const uint16_t tag = _frame_tag;
+    uint32_t nq = 0, nn = 0;
+
+    /* 1. cull, and gather the vertices the surviving quads need */
+    for (uint32_t f = 0; f < NF && nq < MAXQ_DRAW; f++) {
+        if (!_face_front[f]) continue;
+        if (_face_front[f] == 2) {
+            const uint32_t q1 = level_face_quad_start[f + 1];
+            for (uint32_t q = level_face_quad_start[f]; q < q1 && nq < MAXQ_DRAW; q++) _vq[nq++] = (uint16_t)q;
+            for (uint32_t v = level_face_vert_start[f]; v < level_face_vert_start[f + 1]; v++) {
+                _v[v].lit = tag;
+                _need[nn++] = (uint16_t)v;
+            }
+            continue;
+        }
+        const uint16_t *qv = &level_quad_verts[level_face_quad_start[f] * 4];
+        for (uint32_t q = level_face_quad_start[f]; q < level_face_quad_start[f + 1] && nq < MAXQ_DRAW; q++, qv += 4) {
+            vtx_t * const a = &_v[qv[0]], * const b = &_v[qv[1]], * const c = &_v[qv[2]], * const d = &_v[qv[3]];
+            const uint32_t behind = (a->z < NEAR_Z) + (b->z < NEAR_Z) + (c->z < NEAR_Z) + (d->z < NEAR_Z);
+            if (behind == 4) continue;
+            if (behind == 0) {
+                if ((a->sx < -SCREEN_W / 2 && b->sx < -SCREEN_W / 2 && c->sx < -SCREEN_W / 2 && d->sx < -SCREEN_W / 2) ||
+                    (a->sx > SCREEN_W / 2 && b->sx > SCREEN_W / 2 && c->sx > SCREEN_W / 2 && d->sx > SCREEN_W / 2) ||
+                    (a->sy < -SCREEN_H / 2 && b->sy < -SCREEN_H / 2 && c->sy < -SCREEN_H / 2 && d->sy < -SCREEN_H / 2) ||
+                    (a->sy > SCREEN_H / 2 && b->sy > SCREEN_H / 2 && c->sy > SCREEN_H / 2 && d->sy > SCREEN_H / 2))
+                    continue;
+                _vq[nq++] = (uint16_t)q;
+            } else {
+                _vq[nq++] = (uint16_t)(q | QV_NEAR);
+            }
+            if (a->lit != tag) { a->lit = tag; _need[nn++] = qv[0]; }
+            if (b->lit != tag) { b->lit = tag; _need[nn++] = qv[1]; }
+            if (c->lit != tag) { c->lit = tag; _need[nn++] = qv[2]; }
+            if (d->lit != tag) { d->lit = tag; _need[nn++] = qv[3]; }
+        }
+    }
+
+    /* 2. light the gathered vertices */
+    _n_need = nn;
+    _light_needed();
+
+    /* 3. VDP1 commands + gouraud tables, straight into their slots; depth buckets */
+    for (uint32_t b = 0; b < NBUCKETS; b++) _bucket_head[b] = 0xFFFF;
+    _gouraud_half ^= 1;
+    _grda0 = ((((uintptr_t)_vram.gouraud_base) >> 3) & 0xFFFF) + (_gouraud_half ? 1024 : 0);
+    const uint8_t * const colours = _double ? _qcol2 : level_quad_colour;
+    uint32_t *cw = (uint32_t *)&_cmdt_list->cmdts[ORDER_FIRST_QUAD];
+    uint32_t *gw = (uint32_t *)_gouraud;
+    for (uint32_t n = 0; n < nq; n++, cw += 8, gw += 2) {
+        const uint32_t q = _vq[n] & ~QV_NEAR;
+        const uint16_t *qv = &level_quad_verts[q * 4];
+        const uint8_t *m = &colours[q * 3];
+        const uint8_t *g0 = _g_lut[m[0]], *g1 = _g_lut[m[1]], *g2 = _g_lut[m[2]];
+        const uint32_t tw = level_quad_tex[q];
+        uint32_t zsum;
+        if (tw != 0xFFFFFFFFu) {
+            cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
+            cw[1] = (_w_tex_pmod << 16) | 0x8000u;
+            cw[2] = tw + (_tex_srca0 << 16);
+        } else {
+            cw[0] = (_w_poly_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
+            cw[1] = (_w_poly_pmod << 16) | 0x8000u | ((uint32_t)m[2] << 10) | ((uint32_t)m[1] << 5) | m[0];
+            cw[2] = 0;
+        }
+        cw[7] = (_grda0 + n) << 16;
+        if ((_vq[n] & QV_NEAR) == 0) {
+            const vtx_t *a = &_v[qv[0]], *b = &_v[qv[1]], *c = &_v[qv[2]], *d = &_v[qv[3]];
+            cw[3] = a->sxy; cw[4] = b->sxy; cw[5] = c->sxy; cw[6] = d->sxy;
+#define GC(t) (0x8000u | ((uint32_t)g2[(t)->scale[2]] << 10) | ((uint32_t)g1[(t)->scale[1]] << 5) | g0[(t)->scale[0]])
+            gw[0] = (GC(a) << 16) | GC(b);
+            gw[1] = (GC(c) << 16) | GC(d);
+#undef GC
+            zsum = (uint32_t)(a->z + b->z + c->z + d->z);
+        } else {
+            uint16_t g[4];
+            int16_t *pts = (int16_t *)&cw[3];
+            zsum = 0;
+            for (uint32_t i = 0; i < 4; i++) {
+                const vtx_t *t = &_v[qv[i]];
+                if (t->z >= NEAR_Z) {
+                    pts[i * 2] = t->sx;
+                    pts[i * 2 + 1] = t->sy;
+                    g[i] = _gouraud_colour(t->scale, m);
+                    zsum += (uint32_t)t->z;
+                } else {
+                    uint32_t wi = qv[(i + 1) & 3];
+                    if (_v[wi].z < NEAR_Z) wi = qv[(i + 3) & 3];
+                    if (_v[wi].z < NEAR_Z) wi = qv[(i + 2) & 3];
+                    const vtx_t *w = &_v[wi];
+                    int32_t tx, ty, wx, wy;
+                    _view_xy(qv[i], &tx, &ty);
+                    _view_xy(wi, &wx, &wy);
+                    const int32_t tq = ((NEAR_Z - t->z) * 4096) / (w->z - t->z);
+                    const int32_t x = tx + ((wx - tx) * tq) / 4096;
+                    const int32_t y = ty + ((wy - ty) * tq) / 4096;
+                    pts[i * 2] = _clampc((x * FOCAL) / NEAR_Z);
+                    pts[i * 2 + 1] = _clampc(-(y * FOCAL) / NEAR_Z);
+                    uint8_t s3[3];
+                    for (uint32_t k = 0; k < 3; k++)
+                        s3[k] = (uint8_t)(t->scale[k] + (((int32_t)w->scale[k] - t->scale[k]) * tq) / 4096);
+                    g[i] = _gouraud_colour(s3, m);
+                    zsum += NEAR_Z;
+                }
+            }
+            gw[0] = ((uint32_t)g[0] << 16) | g[1];
+            gw[1] = ((uint32_t)g[2] << 16) | g[3];
+        }
+        uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
+        if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+        _qnext[n] = _bucket_head[bk];
+        _bucket_head[bk] = (uint16_t)n;
+    }
+    return nq;
+}
+
+/* ---------------------------------------------------------------- main */
+
+int
+main(void)
+{
+    uint32_t frame = 0, fps_frames = 0, fps = 0, quads = 0;
+
+    for (uint32_t i = 0; i < 2048; i++) {
+        const uint32_t l = i << 4;
+        _scale_lut[i] = (uint8_t)((31u * l) / (l + 3850u));   /* 31 L / (L + 0.94) */
+    }
+    for (int32_t m = 0; m < 32; m++)
+        for (int32_t sc = 0; sc < 32; sc++) {
+            const int32_t v = 16 + (m * (sc - 16)) / 16;          /* mean-aware offset */
+            _g_lut[m][sc] = (uint8_t)(v < 0 ? 0 : (v > 31 ? 31 : v));
+        }
+    for (uint32_t i = 0; i < NQ * 3; i++) {
+        const uint32_t c2 = level_quad_colour[i] * 2u;
+        _qcol2[i] = (uint8_t)(c2 > 31 ? 31 : c2);
+    }
+    /* face bounds from all their vertices (faces may be any parallelogram) */
+    for (uint32_t f = 0; f < NF; f++) {
+        int32_t lo[3] = { 32767, 32767, 32767 }, hi[3] = { -32768, -32768, -32768 };
+        for (uint32_t v = level_face_vert_start[f]; v < level_face_vert_start[f + 1]; v++)
+            for (uint32_t k = 0; k < 3; k++) {
+                const int32_t p = level_vert_pos[v * 3 + k];
+                if (p < lo[k]) lo[k] = p;
+                if (p > hi[k]) hi[k] = p;
+            }
+        for (uint32_t k = 0; k < 3; k++) {
+            _face_c[f][k] = (int16_t)((lo[k] + hi[k]) / 2);
+            _face_h[f][k] = (int16_t)((hi[k] - lo[k]) / 2 + 2);
+        }
+    }
+
+    dbgio_init();
+    dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
+    dbgio_dev_font_load();
+
+    bool data_ok = level_face_vert_start[NF] == NV && level_face_quad_start[NF] == NQ;
+    for (uint32_t f = 0; f < NF; f++)
+        if (level_face_nu[f] + 1u > LEVEL_MAX_GRID || level_face_nv[f] + 1u > LEVEL_MAX_GRID) data_ok = false;
+    if (!data_ok) {
+        dbgio_printf("level data does not match level_data.h:\nrebuild gen/level_data.c\n");
+        dbgio_flush();
+        vdp2_sync();
+        vdp2_sync_wait();
+        while (true) { }
+    }
+
+    _init_vdp1();
+    _arm_init();
+    cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.77 us (26.85 MHz), wraps at 312 ms */
+    _set_double(true);
+    _route_f = 0;
+
+    while (true) {
+        smpc_peripheral_process();
+        smpc_peripheral_digital_port(1, &_digital);
+
+        static uint32_t last_vb = 0;
+        const uint32_t vb_now = _vb_total;
+        uint32_t dt = vb_now - last_vb;
+        last_vb = vb_now;
+        if (dt < 1) dt = 1;
+        if (dt > 4) dt = 4;
+        _frame_tag++;
+        if (_frame_tag == 0) _frame_tag = 1;
+
+        _update_camera(dt);
+        _prepare_candle();
+        const uint16_t t1 = cpu_frt_count_get();
+        _transform();
+        const uint16_t t2 = cpu_frt_count_get();
+        quads = _build_quads();
+        _n_drawn = quads;
+        _arm_update();
+        const uint16_t t3 = cpu_frt_count_get();
+        _emit();
+        const uint16_t t4 = cpu_frt_count_get();
+        _t_xform = (uint16_t)(t2 - t1);
+        _t_build = (uint16_t)(t3 - t2);
+        _t_emit = (uint16_t)(t4 - t3) - _t_vwait;
+
+        frame++;
+        fps_frames++;
+        if (_vblanks >= 60) {
+            fps = fps_frames * 60 / _vblanks;
+            fps_frames = 0;
+            _vblanks = 0;
+            dbgio_printf("\x1b[H\x1b[2J");
+            dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
+                         "walk poly %lu level %lu  candle %s (hold C)\n",
+                         fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
+                         _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
+                         _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp],
+                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"));
+            dbgio_flush();
+        }
+
+        const uint16_t tw = cpu_frt_count_get();
+        vdp2_sync();
+        vdp2_sync_wait();
+        _t_wait = (uint16_t)(cpu_frt_count_get() - tw);
+    }
+    return 0;
+}
+
+void
+user_init(void)
+{
+    smpc_peripheral_init();
+    vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_NONE, VDP2_TVMD_HORZ_NORMAL_A, VDP2_TVMD_VERT_224);
+    vdp2_scrn_back_color_set(VDP2_VRAM_ADDR(3, 0x01FFFE), RGB1555(1, 0, 0, 0));
+    vdp2_sprite_priority_set(0, 6);
+    vdp2_sprite_priority_set(1, 7);
+    vdp_sync_vblank_in_set(_vblank_in_handler, NULL);
+    vdp_sync_vblank_out_set(_vblank_out_handler, NULL);
+    vdp2_tvmd_display_set();
+    vdp2_sync();
+    vdp2_sync_wait();
+}
+
+/* ---------------------------------------------------------------- arm, candle, flame */
+#define ARM_MAXV 64
+#define ARM_MAXQ 16
+#define FLAME_LAYERS 3
+#define FLAME_CRAM 0x100
+
+/* Two poses, held low and raised (C), with the same vertices and quads; each frame blends them
+ * by the eased raise. Box faces are culled per frame (which faces show changes with the pose). */
+static int32_t _armb[ARM_MAXV][3];            /* body-frame position this frame, Q10 (right, up, forward) */
+static int32_t _armn[ARM_MAXV][3];            /* body-frame normal this frame, Q12 */
+static int32_t _armb_p[2][ARM_MAXV][3];       /* the two poses */
+static int32_t _armn_p[2][ARM_MAXV][3];
+static uint8_t _armq[ARM_MAXQ][4];
+static uint8_t _armc[ARM_MAXQ][3];            /* colour, x1 5-bit */
+static int8_t _armqn[ARM_MAXQ][3];            /* box faces: axis normal (body frame); 0,0,0 = always drawn */
+static uint32_t _arm_nv, _arm_nq;
+static uint32_t _arme_p[2][ARM_MAXV];         /* flame's direct light at intensity 1.0 (i8 = 256), Q12 */
+static int32_t _arm_rs_done = -1;
+
+typedef struct {
+    int16_vec2_t pts[4];
+    uint16_t g[4];
+    uint16_t colour;
+    uint8_t gouraud;     /* 0: flame (palette, no gouraud) */
+} extra_t;
+
+static extra_t _extra[ARM_MAXQ + FLAME_LAYERS];
+static uint32_t _n_extra;
+
+static uint32_t
+_arm_vert(double r, double u, double f, double nr, double nu, double nf)
+{
+    const uint32_t i = _arm_nv++;
+    _armb[i][0] = (int32_t)(r * 1024.0); _armb[i][1] = (int32_t)(u * 1024.0); _armb[i][2] = (int32_t)(f * 1024.0);
+    _armn[i][0] = (int32_t)(nr * 4096.0); _armn[i][1] = (int32_t)(nu * 4096.0); _armn[i][2] = (int32_t)(nf * 4096.0);
+    return i;
+}
+
+static void
+_arm_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d, const uint8_t *col)
+{
+    const uint32_t q = _arm_nq++;
+    _armq[q][0] = (uint8_t)a; _armq[q][1] = (uint8_t)b; _armq[q][2] = (uint8_t)c; _armq[q][3] = (uint8_t)d;
+    _armc[q][0] = col[0]; _armc[q][1] = col[1]; _armc[q][2] = col[2];
+    _armqn[q][0] = _armqn[q][1] = _armqn[q][2] = 0;
+}
+
+/* Axis-aligned box in the body frame, all six faces; _arm_update culls the ones facing away. */
+static void
+_arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const uint8_t *col)
+{
+    const double c[3] = { cx, cy, cz }, h[3] = { hx, hy, hz };
+    for (int k = 0; k < 3; k++) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            const int u = (k + 1) % 3, v = (k + 2) % 3;
+            const double plane = c[k] + sgn * h[k];
+            uint32_t idx[4];
+            const int su[4] = { -1, 1, 1, -1 }, sv[4] = { -1, -1, 1, 1 };
+            for (int i = 0; i < 4; i++) {
+                double p[3], n[3] = { 0, 0, 0 };
+                p[k] = plane;
+                p[u] = c[u] + su[i] * h[u];
+                p[v] = c[v] + sv[i] * h[v];
+                n[k] = sgn;
+                idx[i] = _arm_vert(p[0], p[1], p[2], n[0], n[1], n[2]);
+            }
+            _arm_quad(idx[0], idx[1], idx[2], idx[3], col);
+            _armqn[_arm_nq - 1][k] = (int8_t)sgn;
+        }
+    }
+}
+
+/* init-time only (no libm sqrt here) */
+static double
+_sqrt_init(double x)
+{
+    double r = x > 1.0 ? x : 1.0;
+    for (int i = 0; i < 40; i++) r = 0.5 * (r + x / r);
+    return r;
+}
+
+/* Build one pose: fx = flame distance right, fy = height relative to the eye, ff = distance
+ * forward (metres). */
+static void
+_arm_build(double fx, double fy, double ff)
+{
+    /* Base colours stay <= 8 here (<= 16 once doubled for x2/VDP2): above that the add-only
+     * gouraud can't darken them fully, and in dim light all three channels clamp to the same
+     * grey, losing any colour bleed. White reads as light grey in neutral light and brightens
+     * towards full near the flame. */
+    static const uint8_t sleeve[3] = { 8, 8, 8 }, flesh[3] = { 8, 6, 4 }, tallow[3] = { 8, 8, 6 };
+    _arm_nv = 0;
+    _arm_nq = 0;
+
+    /* forearm: diamond cross-section, only the top two faces (all that's ever seen). The wrist
+     * follows the candle; the elbow rises less, so raising pivots the forearm up. */
+    const double E[3] = { fx + 0.19, -0.36 + 0.4 * (fy + 0.10), ff - 0.23 }, Wr[3] = { fx + 0.01, fy - 0.11, ff - 0.05 };
+    double a[3] = { Wr[0] - E[0], Wr[1] - E[1], Wr[2] - E[2] };
+    double al = _sqrt_init(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    a[0] /= al; a[1] /= al; a[2] /= al;
+    double left[3] = { -a[2], 0.0, a[0] };                       /* cross(a, up) */
+    double ll = _sqrt_init(left[0] * left[0] + left[2] * left[2]);
+    left[0] /= ll; left[2] /= ll;
+    const double right[3] = { -left[0], 0.0, -left[2] };
+    double top[3] = { a[1] * right[2] - a[2] * right[1], a[2] * right[0] - a[0] * right[2],
+                      a[0] * right[1] - a[1] * right[0] };           /* cross(a, right) */
+    double tl = _sqrt_init(top[0] * top[0] + top[1] * top[1] + top[2] * top[2]);
+    top[0] /= tl; top[1] /= tl; top[2] /= tl;
+    const double re = 0.06, rw = 0.042;   /* a baggy sleeve */
+    const uint32_t et = _arm_vert(E[0] + top[0] * re, E[1] + top[1] * re, E[2] + top[2] * re, top[0], top[1], top[2]);
+    const uint32_t el = _arm_vert(E[0] + left[0] * re, E[1], E[2] + left[2] * re, left[0], 0, left[2]);
+    const uint32_t er = _arm_vert(E[0] + right[0] * re, E[1], E[2] + right[2] * re, right[0], 0, right[2]);
+    const uint32_t wt = _arm_vert(Wr[0] + top[0] * rw, Wr[1] + top[1] * rw, Wr[2] + top[2] * rw, top[0], top[1], top[2]);
+    const uint32_t wl = _arm_vert(Wr[0] + left[0] * rw, Wr[1], Wr[2] + left[2] * rw, left[0], 0, left[2]);
+    const uint32_t wr = _arm_vert(Wr[0] + right[0] * rw, Wr[1], Wr[2] + right[2] * rw, right[0], 0, right[2]);
+    _arm_quad(et, wt, wl, el, sleeve);
+    _arm_quad(et, er, wr, wt, sleeve);
+
+    /* hand: a flesh cube; candle: a tallow stick rising from it to the flame */
+    _arm_box(fx, fy - 0.095, ff - 0.005, 0.035, 0.035, 0.035, flesh);
+    _arm_box(fx, fy - 0.035, ff, 0.010, 0.025, 0.010, tallow);
+
+}
+
+static void
+_arm_init(void)
+{
+    for (int p = 0; p < 2; p++) {
+        const int32_t y = p ? CANDLE_H_HI : CANDLE_H_LO, f = p ? ARM_FLAME_F_HI : ARM_FLAME_F_LO;
+        const int32_t r = p ? ARM_FLAME_R_HI : ARM_FLAME_R_LO;
+        _arm_build(r / 1024.0, (y - EYE_H) / 1024.0, f / 1024.0);
+        memcpy(_armb_p[p], _armb, sizeof(_armb));
+        memcpy(_armn_p[p], _armn, sizeof(_armn));
+        const int32_t fb[3] = { r, y - EYE_H, f };      /* the flame, body frame */
+        for (uint32_t i = 0; i < _arm_nv; i++) {
+            const int32_t *b = _armb[i], *n = _armn[i];
+            const int32_t vx = fb[0] - b[0], vy = fb[1] - b[1], vz = fb[2] - b[2];
+            const int32_t ndotv = (n[0] * vx + n[1] * vy + n[2] * vz) / 4096;
+            uint32_t e = 0;
+            if (ndotv > 0) {
+                uint32_t idx = (uint32_t)(vx * vx + vy * vy + vz * vz) >> 14;
+                if (idx >= LEVEL_FALLOFF_SIZE) idx = LEVEL_FALLOFF_SIZE - 1;
+                e = (uint32_t)(((int64_t)((256 * ndotv) << 9) * (level_falloff[idx] << 1)) >> 32);
+            }
+            _arme_p[p][i] = e;
+        }
+    }
+    volatile uint16_t * const cram = (volatile uint16_t *)VDP2_CRAM_ADDR(FLAME_CRAM);
+    cram[0] = RGB1555(1, 31, 12, 2).raw;
+    cram[1] = RGB1555(1, 31, 24, 6).raw;
+    cram[2] = RGB1555(1, 31, 31, 22).raw;
+}
+
+static bool
+_project_world(const int32_t *w, int16_t *sx, int16_t *sy, int32_t *zout)
+{
+    const int32_t dx = w[0] - _cam_x, dy = w[1] - _cam_y, dz = w[2] - _cam_z;
+    const int32_t x = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
+    const int32_t y = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
+    const int32_t z = (_m[2][0] * dx + _m[2][1] * dy + _m[2][2] * dz) >> 16;
+    *zout = z;
+    if (z < NEAR_Z) return false;
+    cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+    const int32_t inv = (int32_t)cpu_divu_quotient_get();
+    *sx = _clampc((x * inv) >> 16);
+    *sy = _clampc(-((y * inv) >> 16));
+    return true;
+}
+
+/* Light, project and queue the arm, candle and flame (drawn after the level, always in front).
+ * The arm turns with the eye; in view space it depends on the pose and the pitch. */
+__attribute__((noinline)) static void
+_arm_update(void)
+{
+    const int32_t rs = _rs;
+    static int16_t sx[ARM_MAXV], sy[ARM_MAXV];
+    static uint8_t sc[ARM_MAXV][3];
+    static bool ok[ARM_MAXV];
+
+    if (rs != _arm_rs_done) {
+        _arm_rs_done = rs;
+        for (uint32_t i = 0; i < _arm_nv; i++)
+            for (uint32_t k = 0; k < 3; k++) {
+                _armb[i][k] = _armb_p[0][i][k] + ((_armb_p[1][i][k] - _armb_p[0][i][k]) * rs) / 256;
+                _armn[i][k] = _armn_p[0][i][k] + ((_armn_p[1][i][k] - _armn_p[0][i][k]) * rs) / 256;
+            }
+    }
+    const int32_t pc = ARM_PITCH_COS, ps = ARM_PITCH_SIN;   /* held still in view */
+    const uint32_t i8 = (uint32_t)_candle_i8;
+    for (uint32_t i = 0; i < _arm_nv; i++) {
+        const int32_t *b = _armb[i];
+        const int32_t x = b[0];
+        const int32_t y = (int32_t)(((int64_t)b[1] * pc - (int64_t)b[2] * ps) >> 16);
+        const int32_t z = (int32_t)(((int64_t)b[1] * ps + (int64_t)b[2] * pc) >> 16);
+        ok[i] = z >= NEAR_Z;
+        if (ok[i]) {
+            cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+            const int32_t inv = (int32_t)cpu_divu_quotient_get();
+            sx[i] = _clampc((x * inv) >> 16);
+            sy[i] = _clampc(-((y * inv) >> 16));
+        }
+        const uint32_t e0 = _arme_p[0][i] + (uint32_t)((((int32_t)_arme_p[1][i] - (int32_t)_arme_p[0][i]) * rs) / 256);
+        const uint32_t e = (e0 * i8) >> 8;
+        for (uint32_t k = 0; k < 3; k++) {
+            uint32_t l = ((e * _candle_col[k]) >> 8) + _ambient[k];
+            if (l > 32767) l = 32767;
+            sc[i][k] = _scale_lut[l >> 4];
+        }
+    }
+    _n_extra = 0;
+    for (uint32_t q = 0; q < _arm_nq; q++) {
+        const uint8_t *qv = _armq[q];
+        if (!ok[qv[0]] || !ok[qv[1]] || !ok[qv[2]] || !ok[qv[3]]) continue;
+        /* box faces: draw only if the eye (body origin) is in front of the face */
+        const int8_t *qn = _armqn[q];
+        if ((qn[0] | qn[1] | qn[2]) != 0) {
+            const int32_t *b0 = _armb[qv[0]];
+            if (qn[0] * b0[0] + qn[1] * b0[1] + qn[2] * b0[2] >= 0) continue;
+        }
+        extra_t *x = &_extra[_n_extra++];
+        uint8_t m2[3];
+        for (uint32_t k = 0; k < 3; k++) m2[k] = (uint8_t)(_armc[q][k] * 2 > 31 ? 31 : _armc[q][k] * 2);
+        for (uint32_t i = 0; i < 4; i++) {
+            x->pts[i].x = sx[qv[i]];
+            x->pts[i].y = sy[qv[i]];
+            x->g[i] = _gouraud_colour(sc[qv[i]], m2);
+        }
+        x->colour = (uint16_t)(0x8000 | (m2[2] << 10) | (m2[1] << 5) | m2[0]);
+        x->gouraud = 1;
+    }
+
+    /* flame: three nested flickering diamonds, palette colours (escape the VDP2 halving) */
+    int16_t fx, fy;
+    int32_t fz;
+    if (_project_world(_candle, &fx, &fy, &fz)) {
+        static uint32_t seed = 777;
+        seed = seed * 1103515245u + 12345u;
+        const int32_t flick = 220 + (int32_t)((seed >> 16) % 72);          /* 0.86..1.14, Q8 */
+        const int32_t H = (FOCAL * 58 / fz) * flick / 256, Wd = FOCAL * 22 / fz;
+        static const int32_t layer[FLAME_LAYERS] = { 256, 174, 97 };      /* Q8 scales */
+        for (uint32_t k = 0; k < FLAME_LAYERS; k++) {
+            extra_t *x = &_extra[_n_extra++];
+            const int32_t h = H * layer[k] / 256, wd = Wd * layer[k] / 256 + 1;
+            x->pts[0].x = fx;      x->pts[0].y = (int16_t)(fy - h * 3 / 4);
+            x->pts[1].x = (int16_t)(fx + wd); x->pts[1].y = fy;
+            x->pts[2].x = fx;      x->pts[2].y = (int16_t)(fy + h / 4);
+            x->pts[3].x = (int16_t)(fx - wd); x->pts[3].y = fy;
+            x->colour = (uint16_t)((1u << 14) | (FLAME_CRAM + k));   /* sprite register 1 (priority 7) */
+            x->gouraud = 0;
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- VDP1 */
+static inline int16_t
+_clampc(int32_t v)
+{
+    return (int16_t)(v > COORD_LIMIT ? COORD_LIMIT : (v < -COORD_LIMIT ? -COORD_LIMIT : v));
+}
+
+static inline uint16_t
+_gouraud_colour(const uint8_t *scale, const uint8_t *m)
+{
+    return (uint16_t)(0x8000 | (_g_lut[m[2]][scale[2]] << 10) | (_g_lut[m[1]][scale[1]] << 5) |
+                      _g_lut[m[0]][scale[0]]);
+}
+
+/* Quads that survived the cull this frame: index | QV_NEAR if a corner is behind the near plane */
+static void
+_emit(void)
+{
+    static const vdp1_cmdt_draw_mode_t mode = { .cc_mode = 4 };   /* gouraud */
+    vdp1_cmdt_t * const cmdts = &_cmdt_list->cmdts[0];
+    const uint32_t nq = _n_drawn;
+
+    /* depth order: chain the quad commands far to near with jump links */
+    uint16_t *link = &cmdts[ORDER_LOCAL].cmd_link;
+    const uint32_t first = _link0 + ORDER_FIRST_QUAD * 4;   /* links count 8-byte units */
+    for (int32_t b = NBUCKETS - 1; b >= 0; b--) {
+        for (uint32_t i = _bucket_head[b]; i != 0xFFFF; i = _qnext[i]) {
+            *link = (uint16_t)(first + i * 4);
+            link = &cmdts[ORDER_FIRST_QUAD + i].cmd_link;
+        }
+    }
+    *link = (uint16_t)(first + nq * 4);   /* then the arm, candle and flame, in order */
+
+    /* the arm, candle and flame: always in front */
+    static const vdp1_cmdt_draw_mode_t flame_mode = { .cc_mode = 0 };
+    uint32_t slot = nq;
+    for (uint32_t i = 0; i < _n_extra; i++) {
+        const extra_t *x = &_extra[i];
+        vdp1_cmdt_t *c = &cmdts[ORDER_FIRST_QUAD + slot];
+        memset(c, 0, sizeof(*c));
+        vdp1_cmdt_polygon_set(c);
+        vdp1_cmdt_color_set(c, (rgb1555_t) { .raw = x->colour });
+        vdp1_cmdt_vtx_set(c, x->pts);
+        if (x->gouraud) {
+            vdp1_cmdt_draw_mode_set(c, mode);
+            c->cmd_grda = (uint16_t)(_grda0 + slot);
+            for (uint32_t k = 0; k < 4; k++) _gouraud[slot].colors[k].raw = x->g[k];
+        } else {
+            vdp1_cmdt_draw_mode_set(c, flame_mode);
+        }
+        slot++;
+    }
+    vdp1_cmdt_end_set(&cmdts[ORDER_FIRST_QUAD + slot]);
+    _cmdt_list->count = ORDER_FIRST_QUAD + slot + 1;
+
+    /* The command list is uploaded (and may start plotting) immediately, while the DMA queue
+     * only runs at VBLANK-IN, so queued gouraud tables could land after the VDP1 has used
+     * them. Instead: wait for the previous frame's VDP1 work, write the tables, then upload. */
+    const uint16_t tvw = cpu_frt_count_get();
+    vdp1_sync_wait();
+    _t_vwait = (uint16_t)(cpu_frt_count_get() - tvw);
+    if (slot != 0) {
+        volatile uint32_t *dst = (volatile uint32_t *)&_vram.gouraud_base[_gouraud_half ? 1024 : 0];
+        const uint32_t *src = (const uint32_t *)_gouraud;
+        for (uint32_t i = 0; i < slot * 2; i++) dst[i] = src[i];
+    }
+    vdp1_sync_cmdt_list_put(_cmdt_list, 0);
+    vdp1_sync_render();
+    vdp1_sync();
+}
+
+static void
+_init_vdp1(void)
+{
+    static const int16_vec2_t system_clip = INT16_VEC2_INITIALIZER(SCREEN_W - 1, SCREEN_H - 1);
+    static const int16_vec2_t local = INT16_VEC2_INITIALIZER(SCREEN_W / 2, SCREEN_H / 2);
+
+    vdp1_env_t env;
+    vdp1_env_default_init(&env);
+    env.erase_color = RGB1555(1, 0, 0, 0);
+    env.color_mode = VDP1_ENV_COLOR_MODE_RGB_PALETTE;   /* RGB pixels and palette pixels mixed */
+    vdp1_env_set(&env);
+
+    /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
+    /* command tables, a big texture area for the per-quad textures, two halves of 1024
+     * gouraud tables, CLUT space */
+    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA, 2048, 256);
+
+    /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
+     * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list
+     * (always the nearest quads) whenever a frame took more than 1/60 s: the flickering holes. */
+    vdp1_sync_interval_set(-2);
+    vdp1_vram_partitions_get(&_vram);
+
+    /* upload every quad's texture once; they never change */
+    _Static_assert(LEVEL_TEX_BYTES <= LEVEL_TEX_AREA, "textures exceed the VDP1 texture area");
+    memcpy(_vram.texture_base, level_tex, LEVEL_TEX_BYTES);
+    _tex_srca0 = (((uintptr_t)_vram.texture_base) >> 3) & 0xFFFF;
+
+    _cmdt_list = vdp1_cmdt_list_alloc(CMDT_COUNT);
+    memset(&_cmdt_list->cmdts[0], 0, sizeof(vdp1_cmdt_t) * CMDT_COUNT);
+    vdp1_cmdt_t *cmdts = &_cmdt_list->cmdts[0];
+    vdp1_cmdt_system_clip_coord_set(&cmdts[ORDER_SYSTEM_CLIP]);
+    vdp1_cmdt_vtx_system_clip_coord_set(&cmdts[ORDER_SYSTEM_CLIP], system_clip);
+    vdp1_cmdt_local_coord_set(&cmdts[ORDER_LOCAL]);
+    vdp1_cmdt_vtx_local_coord_set(&cmdts[ORDER_LOCAL], local);
+    vdp1_cmdt_end_set(&cmdts[ORDER_FIRST_QUAD]);
+    _cmdt_list->count = ORDER_FIRST_QUAD + 1;
+
+    /* the local-coordinates command jumps to the farthest quad (link set each frame) */
+    vdp1_cmdt_link_type_set(&cmdts[ORDER_LOCAL], VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN);
+    /* vdp1_sync_cmdt_list_put(list, 0) uploads to the start of VDP1 VRAM (not _vram.cmdt_base,
+     * which libyaul reports as VRAM + 0x20): links count from there */
+    _link0 = (uint16_t)(((uintptr_t)VDP1_VRAM(0) >> 3) & 0xFFFF);
+
+    /* command words for quads, from libyaul's own setters */
+    {
+        static const vdp1_cmdt_draw_mode_t mode = { .cc_mode = 4 };   /* gouraud */
+        /* textured: RGB texels + gouraud; texels all have the MSB set, so nothing is transparent */
+        static const vdp1_cmdt_draw_mode_t tex_mode = {
+            .cc_mode = 4, .color_mode = VDP1_CMDT_CM_RGB_32768,
+            .trans_pixel_disable = 1, .end_code_disable = 1
+        };
+        vdp1_cmdt_t t;
+        memset(&t, 0, sizeof(t));
+        vdp1_cmdt_distorted_sprite_set(&t);
+        vdp1_cmdt_draw_mode_set(&t, tex_mode);
+        _w_tex_ctrl = t.cmd_ctrl;
+        _w_tex_pmod = t.cmd_pmod;
+        memset(&t, 0, sizeof(t));
+        vdp1_cmdt_polygon_set(&t);
+        vdp1_cmdt_draw_mode_set(&t, mode);
+        _w_poly_ctrl = t.cmd_ctrl;
+        _w_poly_pmod = t.cmd_pmod;
+    }
+}
+
+static void
+_set_double(bool on)
+{
+    vdp2_ioregs_t * const r = vdp2_regs_get();   /* shadow registers, committed by vdp2_sync() */
+    _double = on;
+    if (on) {
+        /* sprite colour calc: condition "priority <= 7" (always), ratio 16/32 against the
+         * back screen, which is black */
+        r->spctl = (r->spctl & ~0x3700) | (0 << 12) | (6 << 8);   /* calc when priority <= 6 */
+        r->ccrsa = (r->ccrsa & ~0x001F) | 16;
+        r->ccctl |= 0x0040;   /* SPCCEN */
+    } else {
+        r->ccctl &= ~0x0040;
+    }
+}
+
+static void
+_vblank_in_handler(void *work __unused)
+{
+    _vblanks++;
+    _vb_total++;
+}
+
+static void
+_vblank_out_handler(void *work __unused)
+{
+    smpc_peripheral_intback_issue();
+}

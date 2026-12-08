@@ -16,6 +16,13 @@ This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The 
 
 ## 3. Level pipeline (Blender map → game level)
 The prototype's export becomes the real one.
+- **First pass running (2026-12-08):** `sh tools/level/run_level.sh` builds `saturn/level` (`build/saturn/level.bat`): the whole route from the reference map, playing the scripted walk (D-pad to walk yourself, kept on the walk mesh; START goes back to the route).
+  - 1,072 faces as grids, 2,598 quads, 6,702 vertices (uniform 0.8 m quads, no hidden-face cut yet).
+  - **Textures** come from the map's own tileable images (`docs/map/textures`), cut into shared strips: 231 strips + 210 one-off textures (sloped faces) = **156 KiB at 24 texels/m**. Each material's repeat is nudged to divide the 0.8 m grid, so full quads line up. Settings in `tools/level/level.json` (density, untextured materials).
+  - **PVS** per walk polygon (faces, plus the neighbours' sets); **candle shadows** per walk level on the 0.5 m grid, two heights, 1 bit per vertex stored in 32-vertex chunks: 135 KiB. All level data ~450 KiB.
+  - Candle + ambient only (no bounce until step 5); the arm is held still in view so it never swings into the camera on the stairs.
+  - Mostly 27-30 fps along the route; one view near the heavy door dips to ~19 (VDP1-bound).
+  - Still to do in this step: adaptive quads, hidden-face cutting, door links (the heavy door), balustrade cut-outs, the production map.
 - **Simplify** for the game: one quad per tread and per riser; architraves, door panels and mouldings baked into textures; props as simple hulls (the chairs, bed and curtains baked onto simple shapes, as discussed).
 - **Adaptive quads:** 0.8 m where the candle can come within ~1.5 m, 1.6 m elsewhere, on one shared world grid (this also fixes the misaligned cut strips noted in `todo.md`). Hidden quads are cut using the visibility pass.
 - **Outputs:** cells, walk mesh (with door links), a PVS bitset per walk polygon, and candle visibility per cell.

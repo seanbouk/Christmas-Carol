@@ -7,6 +7,8 @@ export: reads the reference map and writes geom.json:
   - quads: an estimate of the *game* geometry (finish planes, stairs as tread + riser, door
     leaves, prop hulls) split on a world grid like the game's split.json
   - obstacles: 2D convex hulls of furniture groups, per floor level
+faces: the game's faces as grids (faces.json) for tools/level/build_level.py
+levelvis: per eye sample, the faces it sees; per candle sample, the face vertices it lights
 pvs: reads walk.json (sample points from walkmesh.py), casts rays against the occluders
   (structure, closed doors, glass) and writes vis.json:
   - per eye sample: which quads are visible (any of 5 points on the quad)
@@ -182,23 +184,17 @@ def classify(ob):
     return "hull"
 
 
-def export():
-    quads, obstacles = [], []
-    groups = {}
+def kept_polys():
+    """The game's surfaces from the map: (pts, normal, obj, kind, mat, coll, whole, grid)."""
     for ob in bpy.data.objects:
         if ob.type != "MESH":
             continue
         kind = classify(ob)
+        if kind == "skip":
+            continue
         polys, vs = world_polys(ob)
         n = base(ob.name)
         lo, hi = dims(vs)
-        # furniture footprints, grouped (before the skip: the chimney breast blocks but isn't drawn)
-        g = next((f for f in FURNITURE if n.startswith(f)), None)
-        if g:
-            lvl = max(L for L in LEVELS if L <= lo.z + 0.05)
-            groups.setdefault((g, lvl, coll_of(ob)), []).extend([(v.x, v.y) for v in vs])
-        if kind == "skip":
-            continue
         keep = []
         if kind in ("finish", "slab"):
             for (pts, nn, area) in polys:
@@ -236,12 +232,30 @@ def export():
                 keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9]
         grid = GRID_CEIL if "ceiling" in n.lower() else GRID
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
+        whole = kind == "hull" or " tread " in n or " riser " in n
         for (pts, nn) in keep:
-            whole = kind == "hull" or " tread " in n or " riser " in n
-            parts = split_poly(pts, nn, 10.0) if whole else split_rows(pts, nn, grid)
-            for q in parts:
-                quads.append({"p": [[round(c, 4) for c in v] for v in q], "n": [round(c, 4) for c in nn],
-                              "obj": n, "kind": kind, "mat": mat, "coll": coll_of(ob)})
+            yield pts, nn, n, kind, mat, coll_of(ob), whole, grid
+
+
+def export():
+    quads, obstacles = [], []
+    groups = {}
+    for ob in bpy.data.objects:
+        if ob.type != "MESH":
+            continue
+        n = base(ob.name)
+        # furniture footprints, grouped (before the skip: the chimney breast blocks but isn't drawn)
+        g = next((f for f in FURNITURE if n.startswith(f)), None)
+        if g:
+            vs = [ob.matrix_world @ v.co for v in ob.data.vertices]
+            lo, hi = dims(vs)
+            lvl = max(L for L in LEVELS if L <= lo.z + 0.05)
+            groups.setdefault((g, lvl, coll_of(ob)), []).extend([(v.x, v.y) for v in vs])
+    for (pts, nn, n, kind, mat, c, whole, grid) in kept_polys():
+        parts = split_poly(pts, nn, 10.0) if whole else split_rows(pts, nn, grid)
+        for q in parts:
+            quads.append({"p": [[round(c2, 4) for c2 in v] for v in q], "n": [round(c2, 4) for c2 in nn],
+                          "obj": n, "kind": kind, "mat": mat, "coll": c})
     # balustrades: one cut-out panel per flight, between string and handrail
     for ob in bpy.data.objects:
         n = base(ob.name)
@@ -261,7 +275,90 @@ def export():
     print("EXPORT", len(quads), "quads", len(obstacles), "obstacle groups")
 
 
-def occluder_bvh():
+def _grid_cuts(lo, hi, grid):
+    """Cut positions along one world axis: the interval ends plus world grid lines inside it."""
+    k0, k1 = math.floor(lo / grid + 1e-6), math.ceil(hi / grid - 1e-6)
+    return [lo] + [k * grid for k in range(k0 + 1, k1) if lo + 0.05 < k * grid < hi - 0.05] + [hi]
+
+
+def face_record(pts, n, whole, grid):
+    """A game face: origin o, edges U and V (a parallelogram, U x V along the normal), and the
+    cut positions along each (metres from o, ascending, first 0 and last |U| or |V|).
+    Axis-aligned rectangles cut on the world grid; anything else on its own grid."""
+    a = max(range(3), key=lambda i: abs(n[i]))
+    rect = len(pts) == 4 and all(sum(abs(pts[k][i] - pts[(k + 1) % 4][i]) > 1e-4 for i in range(3)) == 1
+                                 for k in range(4))
+    if abs(n[a]) > 0.999 and rect:
+        if a == 2:                                   # floors: U +x, V +y; ceilings: U +x, V -y
+            ua, us, va, vs = 0, 1, 1, (1 if n[2] > 0 else -1)
+        else:                                        # walls: V up, U = up x n (to the right, seen from the front)
+            va, vs = 2, 1
+            un = Vector((0, 0, 1)).cross(Vector((round(n[0]), round(n[1]), 0)))
+            ua = 0 if abs(un.x) > 0.5 else 1
+            us = 1 if un[ua] > 0 else -1
+        lo = [min(p[i] for p in pts) for i in range(3)]
+        hi = [max(p[i] for p in pts) for i in range(3)]
+        o = [0.0, 0.0, 0.0]
+        o[a] = sum(p[a] for p in pts) / len(pts)
+        o[ua] = lo[ua] if us > 0 else hi[ua]
+        o[va] = lo[va] if vs > 0 else hi[va]
+        U, V = [0.0] * 3, [0.0] * 3
+        U[ua] = us * (hi[ua] - lo[ua])
+        V[va] = vs * (hi[va] - lo[va])
+
+        def cuts(axis, sign, g):
+            c = [lo[axis], hi[axis]] if whole else _grid_cuts(lo[axis], hi[axis], g)
+            d = [x - lo[axis] for x in c] if sign > 0 else [hi[axis] - x for x in reversed(c)]
+            return [round(x, 4) for x in d]
+        return dict(o=o, U=U, V=V, cu=cuts(ua, us, grid), cv=cuts(va, vs, grid), axis=a)
+    # general plane: in-plane basis from the longest edge
+    e = max(((pts[(i + 1) % len(pts)] - pts[i]) for i in range(len(pts))), key=lambda w: w.length)
+    bu = e.normalized()
+    bv = n.normalized().cross(bu).normalized()
+    p0 = pts[0]
+    uv = [((p - p0).dot(bu), (p - p0).dot(bv)) for p in pts]
+    u0, u1 = min(t[0] for t in uv), max(t[0] for t in uv)
+    v0, v1 = min(t[1] for t in uv), max(t[1] for t in uv)
+    o = p0 + bu * u0 + bv * v0
+    lu, lv = u1 - u0, v1 - v0
+    nu = 1 if whole else max(1, math.ceil(lu / grid - 0.06))
+    nv = 1 if whole else max(1, math.ceil(lv / grid - 0.06))
+    return dict(o=list(o), U=list(bu * lu), V=list(bv * lv),
+                cu=[round(lu * i / nu, 4) for i in range(nu + 1)], cv=[round(lv * j / nv, 4) for j in range(nv + 1)],
+                axis=-1)
+
+
+def faces():
+    """faces.json: the game's faces (grids) and the materials' texture / colour sources."""
+    out = []
+    for (pts, nn, n, kind, mat, c, whole, grid) in kept_polys():
+        r = face_record(pts, nn, whole, grid)
+        r.update(n=[round(x, 5) for x in nn], obj=n, kind=kind, mat=mat, coll=c)
+        r["o"] = [round(x, 5) for x in r["o"]]
+        r["U"] = [round(x, 5) for x in r["U"]]
+        r["V"] = [round(x, 5) for x in r["V"]]
+        out.append(r)
+    mats = {}
+    for m in bpy.data.materials:
+        tex, col = None, list(m.diffuse_color)[:3]
+        if m.use_nodes and m.node_tree:
+            for nd in m.node_tree.nodes:
+                if nd.type == "TEX_IMAGE" and nd.image:
+                    tex = os.path.splitext(nd.image.name)[0]
+        mats[m.name] = dict(tex=tex, rgb=[round(x, 4) for x in col], scale=float(m.get("uv_scale", 1.0)))
+    with open(os.path.join(OUT, "faces.json"), "w") as f:
+        json.dump({"faces": out, "materials": mats}, f)
+    print("FACES", len(out), "faces,", sum((len(r["cu"]) - 1) * (len(r["cv"]) - 1) for r in out), "quads")
+
+
+def face_vertices(r):
+    """A face's grid vertices, row by row (the order the game uses)."""
+    o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
+    lu, lv = U.length, V.length
+    return [o + U * (cu / lu) + V * (cv / lv) for cv in r["cv"] for cu in r["cu"]]
+
+
+def occluder_bvh(furniture=False):
     verts, polys = [], []
     for ob in bpy.data.objects:
         if ob.type != "MESH" or coll_of(ob) in SKIP_COLL:
@@ -273,6 +370,8 @@ def occluder_bvh():
                  or n.startswith("Half landing") and "baluster" not in n and "rail" not in n
                  or n.endswith(" soffit") or " riser " in n or " tread " in n or n == "Closet"
                  or "shutter (closed)" in n)
+        if furniture and any(n.startswith(f) for f in FURNITURE):
+            solid = True
         if not solid:
             continue
         mw = ob.matrix_world
@@ -343,7 +442,54 @@ def pvs():
         json.dump({"eye_vis": eye_vis, "cand_vis": cand_vis, "num_verts": len(verts), "qverts": qverts}, f)
 
 
+def levelvis():
+    """levelvis.json, for the game level:
+      eye[k]: faces visible from eye sample k (any of 5 points on any of its quads)
+      cand[k]: vertices (global index, faces.json order) the candle sample k sees within range.
+    The candle also casts shadows from furniture; the eye visibility doesn't use furniture (a
+    conservative PVS)."""
+    t0 = time.time()
+    fdat = json.load(open(os.path.join(OUT, "faces.json")))["faces"]
+    walk = json.load(open(os.path.join(OUT, "walk.json")))
+    bvh = occluder_bvh()
+    bvh_c = occluder_bvh(furniture=True)
+    fpts, verts, vprobe = [], [], []
+    for r in fdat:
+        n = Vector(r["n"])
+        vs = face_vertices(r)
+        nu1 = len(r["cu"])
+        pts = []
+        for j in range(len(r["cv"]) - 1):
+            for i in range(nu1 - 1):
+                q = [vs[j * nu1 + i], vs[j * nu1 + i + 1], vs[(j + 1) * nu1 + i + 1], vs[(j + 1) * nu1 + i]]
+                c = sum(q, Vector()) / 4
+                pts += [c + n * 0.01] + [c + (v - c) * 0.85 + n * 0.01 for v in q]
+        fc = sum(vs, Vector()) / len(vs)
+        fpts.append((Vector(r["o"]), n, pts))
+        for v in vs:
+            verts.append(v)
+            vprobe.append(v + n * 0.02 + (fc - v).normalized() * 0.01)
+    eye = []
+    for s_ in walk["eye_samples"]:
+        e = Vector(s_)
+        vis = [fi for fi, (o, n, pts) in enumerate(fpts)
+               if (e - o).dot(n) > 0 and any(clear(bvh, e, p) for p in pts)]
+        eye.append(vis)
+    print("eye samples done", round(time.time() - t0, 1), "s")
+    cand = []
+    for s_ in walk["cand_samples"]:
+        c = Vector(s_)
+        cand.append([i for i, p in enumerate(vprobe) if (p - c).length < CANDLE_RANGE and clear(bvh_c, c, p)])
+    print("candle samples done", round(time.time() - t0, 1), "s")
+    with open(os.path.join(OUT, "levelvis.json"), "w") as f:
+        json.dump({"eye": eye, "cand": cand, "num_verts": len(verts)}, f)
+
+
 if MODE == "export":
     export()
 elif MODE == "pvs":
     pvs()
+elif MODE == "faces":
+    faces()
+elif MODE == "levelvis":
+    levelvis()

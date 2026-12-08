@@ -1,0 +1,423 @@
+"""Build the game level from the map exports (plan step 3).
+
+  python tools/level/build_level.py build/level saturn/level/gen
+
+Reads (from build/level, made by tools/level/run_level.sh):
+  faces.json     the game's faces as grids, and the materials (blender_level.py faces)
+  levelvis.json  what each eye sample sees, what each candle sample lights (blender_level.py levelvis)
+  walk.json      walk mesh polygons, levels, links, sample positions (walkmesh.py)
+  route.json     the scripted walk through the house (walkmesh.py)
+Writes level_data.c / level_data.h for saturn/level, and a summary.
+
+Settings (build-time, see level.json next to this script):
+  density: texels per metre (24 for now); rows run at exactly this, a quad's width is rounded to a
+           multiple of 8 texels (a VDP1 rule), so horizontal density is quantised.
+  flat:    materials drawn without a texture (gouraud only).
+"""
+import json
+import math
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+SRC, OUT = sys.argv[1], sys.argv[2]
+os.makedirs(OUT, exist_ok=True)
+CFG = json.load(open(os.path.join(HERE, "level.json")))
+DENSITY = float(CFG["density"])
+FLAT = set(CFG["flat"])
+TEX_K = 22.0                     # texel5 = albedo * TEX_K, as the room (tools/lightproto/run.py)
+Q = 1024                         # positions Q10
+GRID = 0.8
+COLS_PER_M = 8 * round(GRID * DENSITY / 8) / GRID   # a full 0.8 m quad is a whole number of 8-texel groups
+LUT_SIZE = 4096
+CANDLE_RADIUS = 0.06
+
+
+def to_game(p):
+    """map (x east, y north, z up) -> game (x, y up, z = -north): right-handed, y up"""
+    return np.array([p[0], p[2], -p[1]])
+
+
+# ------------------------------------------------------------------ inputs
+fj = json.load(open(os.path.join(SRC, "faces.json")))
+faces, mats = fj["faces"], fj["materials"]
+lv = json.load(open(os.path.join(SRC, "levelvis.json")))
+walk = json.load(open(os.path.join(SRC, "walk.json")))
+route = json.load(open(os.path.join(SRC, "route.json")))
+
+
+def face_verts(r):
+    o, U, V = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
+    lu, lv_ = np.linalg.norm(U), np.linalg.norm(V)
+    return [o + U * (cu / lu) + V * (cv / lv_) for cv in r["cv"] for cu in r["cu"]]
+
+
+# global vertex index of each face's first vertex in faces.json order (levelvis uses it)
+src_vbase = np.cumsum([0] + [len(r["cu"]) * len(r["cv"]) for r in faces])
+
+# Order faces by cell (then height, position): a candle sample mostly lights its own room, so the
+# vertices it sees form a short window of the vertex list.
+sys.path.insert(0, HERE)
+from walkmesh import CELLS, cell_of   # noqa: E402
+
+
+def face_key(k):
+    vs = np.array(face_verts(faces[k]))
+    c = vs.mean(0)
+    cell = cell_of(c[0], c[1], c[2])
+    return (cell if cell is not None else len(CELLS), round(c[2], 1), round(c[0], 1), round(c[1], 1), k)
+
+
+order = sorted(range(len(faces)), key=face_key)
+vremap = {}
+vpos, vface, fvstart, fqstart, fnu, fnv, fnorm, fd = [], [], [0], [0], [], [], [], []
+quads = []                       # (face, iu, iv, verts[4])
+for nf, k in enumerate(order):
+    r = faces[k]
+    vs = face_verts(r)
+    nu1, nv1 = len(r["cu"]), len(r["cv"])
+    base = len(vpos)
+    for li, v in enumerate(vs):
+        vremap[int(src_vbase[k]) + li] = base + li
+        vpos.append(to_game(v))
+        vface.append(nf)
+    for j in range(nv1 - 1):
+        for i in range(nu1 - 1):
+            a = base + j * nu1 + i
+            quads.append((nf, i, j, [a, a + 1, a + nu1 + 1, a + nu1]))   # A B C D (A->B = U, A->D = V)
+    fvstart.append(len(vpos))
+    fqstart.append(len(quads))
+    fnu.append(nu1 - 1)
+    fnv.append(nv1 - 1)
+    n = to_game(r["n"])
+    n /= np.linalg.norm(n)
+    fnorm.append(n)
+    fd.append(float(n @ to_game(r["o"])))
+vpos = np.array(vpos)
+NF, NV, NQ = len(order), len(vpos), len(quads)
+print(f"faces {NF}, vertices {NV}, quads {NQ}")
+
+# ------------------------------------------------------------------ textures: shared tiling strips
+img_cache = {}
+
+
+def mat_image(name, period):
+    """the material's tileable image, prefiltered to ~4 px per texel at DENSITY, linear albedo"""
+    key = (name, period)
+    if key not in img_cache:
+        m = mats[name]
+        im = Image.open(os.path.join(ROOT, "docs", "map", "textures", m["tex"] + ".png")).convert("RGB")
+        px = max(8, int(round(period * DENSITY * 4)))
+        im = im.resize((px, px), Image.LANCZOS)
+        a = (np.asarray(im, np.float64) / 255.0) ** 2.2
+        img_cache[key] = a[::-1]           # row 0 = v 0 (Blender's v runs up)
+    return img_cache[key]
+
+
+def snap_period(s):
+    """the repeat, nudged so the 0.8 m grid holds a whole number of repeats (or the repeat a whole
+    number of grid cells): full-size quads then all need the same columns"""
+    cands = [GRID / k for k in range(1, 9)] + [GRID * k for k in range(2, 5)]
+    return min(cands, key=lambda c: abs(math.log(c / s)))
+
+
+def sample(img, period, u, v):
+    """bilinear, tiling; u, v in metres along the image's axes"""
+    h, w = img.shape[:2]
+    x = (np.asarray(u) / period * w - 0.5) % w
+    y = (np.asarray(v) / period * h - 0.5) % h
+    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+    fx, fy = (x - x0)[..., None], (y - y0)[..., None]
+    x1, y1 = (x0 + 1) % w, (y0 + 1) % h
+    return (img[y0, x0] * (1 - fx) * (1 - fy) + img[y0, x1] * fx * (1 - fy)
+            + img[y1, x0] * (1 - fx) * fy + img[y1, x1] * fx * fy)
+
+
+def to_t5(alb):
+    return np.clip(np.round(alb * TEX_K * 2), 0, 31).astype(np.uint16)    # doubled (x2/VDP2)
+
+
+strips = {}                      # key -> dict(data (rows, W) uint16, rows)
+quad_tex = [None] * NQ           # (strip key, start row, rows) | None
+quad_col = np.zeros((NQ, 3), np.uint8)
+unique = []                      # per-quad textures for non-axis faces
+
+
+def strip_rows_needed(period):
+    return int(math.ceil((period + GRID) * DENSITY)) + 1
+
+
+for qi, (nf, i, j, vq) in enumerate(quads):
+    r = faces[order[nf]]
+    m = mats.get(r["mat"], dict(tex=None, rgb=[0.5, 0.5, 0.5], scale=1.0))
+    if m["tex"] is None or r["mat"] in FLAT:
+        quad_col[qi] = np.clip(np.round(np.array(m["rgb"]) * TEX_K), 0, 31)
+        continue
+    period = snap_period(m["scale"])
+    img = mat_image(r["mat"], period)
+    o, U, V = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
+    Uh, Vh = U / np.linalg.norm(U), V / np.linalg.norm(V)
+    u0, u1 = r["cu"][i], r["cu"][i + 1]
+    v0, v1 = r["cv"][j], r["cv"][j + 1]
+    qu, qv = u1 - u0, v1 - v0
+    W = int(min(504, max(8, 8 * round(qu * COLS_PER_M / 8))))
+    H = int(min(255, max(2, round(qv * DENSITY))))
+    nmap = np.array(r["n"])
+    ax = int(np.argmax(np.abs(nmap)))
+    a_, b_ = [(1, 2), (0, 2), (0, 1)][ax]          # Blender's world UV axes for this face
+    q0 = o + Uh * u0 + Vh * v0
+    if r["axis"] >= 0:
+        # axis-aligned: U and V are world axes, so the strip's columns depend only on where along
+        # U the quad starts (mod the repeat) and its width; rows tile along V.
+        ua = int(np.argmax(np.abs(Uh)))
+        us = float(np.sign(Uh[ua]))
+        va = int(np.argmax(np.abs(Vh)))
+        # columns are a fixed size (1 / COLS_PER_M), starting at a whole column of the repeat
+        du = 1.0 / COLS_PER_M
+        ustart = q0[ua] if us > 0 else q0[ua]
+        pcols = max(1, int(round(period / du)))
+        lone = len(r["cu"]) == 2 and len(r["cv"]) == 2    # a one-quad face: nothing to line up with
+        phase = 0 if lone else int(round((us * ustart) / du)) % pcols
+        key = (r["mat"], ax, ua, us, va, W, phase)
+        if key not in strips:
+            R = strip_rows_needed(period)
+            ustart = us * phase * du
+            cols = (np.arange(W) + 0.5) * du
+            rows = (np.arange(R) + 0.5) / DENSITY
+            P = np.zeros((R, W, 3))
+            for ri, vv in enumerate(rows):
+                pts = np.tile(q0, (W, 1))
+                pts[:, ua] = ustart + us * cols
+                pts[:, va] = vv
+                P[ri] = sample(img, period, pts[:, a_], pts[:, b_])
+            strips[key] = dict(data=to_t5(P), rows=R, period=period)
+        st = strips[key]
+        prow = period * DENSITY
+        start = 0 if lone else int(round((q0[va] % period) * DENSITY)) % max(1, int(round(prow)))
+        start = min(start, st["rows"] - H)
+        st["used"] = max(st.get("used", 0), start + H)
+        quad_tex[qi] = (key, start, H)
+        win = st["data"][start:start + H]
+    else:
+        # sloped or turned faces (soffits, strings, open doors): a texture of its own
+        ii, jj = np.meshgrid((np.arange(W) + 0.5) / W, (np.arange(H) + 0.5) / H)
+        pts = q0 + Uh * (ii[..., None] * qu) + Vh * (jj[..., None] * qv)
+        data = to_t5(sample(img, period, pts[..., a_], pts[..., b_]))
+        key = ("unique", qi)
+        strips[key] = dict(data=data, rows=H, period=period)
+        quad_tex[qi] = (key, 0, H)
+        win = data
+    quad_col[qi] = np.clip(np.round(win.reshape(-1, 3).mean(0) / 2), 0, 31)
+
+# trim each strip to the rows its quads use
+for key, st in strips.items():
+    if "used" in st:
+        st["data"] = st["data"][:st["used"]]
+
+# pack strips: RGB1555 words, MSB set (no transparency)
+tex_words, strip_off = [], {}
+off = 0
+for key, st in strips.items():
+    d = st["data"]
+    w = (0x8000 | (d[..., 2] << 10) | (d[..., 1] << 5) | d[..., 0]).astype(np.uint16)
+    strip_off[key] = off
+    tex_words.append(w.ravel())
+    off += w.size
+tex = np.concatenate(tex_words) if tex_words else np.zeros(0, np.uint16)
+quad_tex_word = np.full(NQ, 0xFFFFFFFF, np.uint64)
+for qi, t in enumerate(quad_tex):
+    if t is None:
+        continue
+    key, start, H = t
+    W = strips[key]["data"].shape[1]
+    byte_off = (strip_off[key] + start * W) * 2
+    assert byte_off % 8 == 0 or True
+    srca = byte_off >> 3                      # VDP1 character address unit is 8 bytes
+    if byte_off % 8:
+        # start rows must land on 8-byte boundaries: W is a multiple of 8 texels (16 bytes) and
+        # strips start aligned, so this never happens
+        raise SystemExit("unaligned texture start")
+    quad_tex_word[qi] = (srca << 16) | ((W >> 3) << 8) | H
+n_strips = sum(1 for k in strips if k[0] != "unique")
+if os.environ.get("TEXREPORT"):
+    by = {}
+    for key, st in strips.items():
+        m = faces[order[quads[key[1]][0]]]["mat"] if key[0] == "unique" else key[0]
+        kind = "unique" if key[0] == "unique" else "strip"
+        b = by.setdefault((m, kind), [0, 0])
+        b[0] += 1
+        b[1] += st["data"].shape[0] * st["data"].shape[1] * 2
+    for (m, kind), (n, b) in sorted(by.items(), key=lambda t: -t[1][1]):
+        print(f"  {b // 1024:4d} KiB  {n:3d} {kind:6s}  {m}")
+print(f"textures: {n_strips} strips + {len(strips) - n_strips} unique, {tex.size * 2 // 1024} KiB "
+      f"at {DENSITY:g} texels/m")
+
+# ------------------------------------------------------------------ walk mesh, PVS
+wm = walk["walk"]
+NWP = len(wm["polys"])
+level_names = sorted(set(m["level"] for m in walk["cand_meta"]))
+wp_level = [level_names.index(lv_) if lv_ in level_names else 0 for lv_ in wm["level"]]
+FW = (NF + 31) // 32
+src_to_new_face = {k: nf for nf, k in enumerate(order)}
+pvs = np.zeros((NWP, NF), bool)
+for s_, meta in zip(lv["eye"], walk["eye_meta"]):
+    for f in s_:
+        pvs[meta["poly"], src_to_new_face[f]] = True
+sampled = pvs.any(axis=1)
+pvs2 = pvs.copy()
+for k in range(NWP):                          # conservative: add the neighbours' sets
+    for e, lst in wm["links"][k].items():
+        for (nb, _t0, _t1) in lst:
+            pvs2[k] |= pvs[nb]
+pvs = pvs2
+print(f"PVS: walk polygons {NWP}, faces visible per polygon median {int(np.median(pvs.sum(1)))}, "
+      f"max {pvs.sum(1).max()} of {NF}; {int((~sampled).sum())} polygons had no eye sample")
+pvs_words = np.zeros((NWP, FW), np.uint32)
+for k in range(NWP):
+    for f in np.nonzero(pvs[k])[0]:
+        pvs_words[k, f >> 5] |= np.uint32(1 << (f & 31))
+
+wp_vstart, wp_xz, wp_plane = [0], [], []
+for k in range(NWP):
+    for (x, y) in wm["polys"][k]:
+        wp_xz += [x, -y]
+    wp_vstart.append(len(wp_xz) // 2)
+    a, b, c = wm["plane"][k]
+    wp_plane += [a, -b, c]                    # floor y = a x + b' z + c in game coordinates
+
+# ------------------------------------------------------------------ candle visibility per level
+# Per walk level: a 0.5 m grid of candle samples (two heights). Each sample row (one height) is a
+# bit per vertex, stored sparsely: the vertex list in 32-vertex chunks, a presence bitmap of the
+# chunks (NCHW words), then one 32-bit mask per present chunk.
+cand = lv["cand"]
+cand_new = [sorted(vremap[v] for v in s_) for s_ in cand]
+levels = []
+NCH = (NV + 31) // 32
+NCHW = (NCH + 31) // 32
+blob = []                                    # uint32 words
+row_off = []
+for L, name in enumerate(level_names):
+    idx = [k for k, m in enumerate(walk["cand_meta"]) if m["level"] == name]
+    pos = {}
+    for k in idx:
+        x, y, z = walk["cand_samples"][k]
+        h = walk["cand_meta"][k]["h"]
+        pos.setdefault((round(x / 0.5), round(y / 0.5)), {})[h] = k
+    gx = [p[0] for p in pos]
+    gy = [p[1] for p in pos]
+    x0, x1, y0, y1 = min(gx), max(gx), min(gy), max(gy)
+    nx, ny = x1 - x0 + 1, y1 - y0 + 1
+    keys = sorted(pos)
+    table = np.zeros((ny, nx), np.uint16)
+    karr = np.array(keys)
+    for iy in range(ny):
+        for ix in range(nx):
+            d = (karr[:, 0] - (x0 + ix)) ** 2 + (karr[:, 1] - (y0 + iy)) ** 2
+            table[iy, ix] = int(np.argmin(d))
+    sbase = len(row_off) // 2
+    widths = []
+    for kk in keys:
+        for h in ("low", "high"):
+            k = pos[kk].get(h, pos[kk].get("low"))
+            masks = {}
+            for v in cand_new[k]:
+                masks[v >> 5] = masks.get(v >> 5, 0) | (1 << (v & 31))
+            pres = [0] * NCHW
+            for c in masks:
+                pres[c >> 5] |= 1 << (c & 31)
+            row_off.append(len(blob))
+            blob += pres + [masks[c] for c in sorted(masks)]
+            widths.append(len(masks))
+    levels.append(dict(name=name, x0=x0 * 0.5, gz0=-(y0 * 0.5), nx=nx, ny=ny, sbase=sbase, table=table))
+    print(f"candle level {name:16s}: grid {nx}x{ny}, {len(keys)} samples, chunks lit median "
+          f"{int(np.median(widths))} max {max(widths)} of {NCH}")
+print(f"candle visibility: {len(blob) * 4 // 1024} KiB (+ {len(row_off) * 4 // 1024} KiB of row offsets)")
+
+# ------------------------------------------------------------------ route (camera path)
+tr = route["trace"]
+pts = np.array([[t["x"], t["y"]] for t in tr])
+yaw = np.zeros(len(tr))
+cur = None
+LOOK = 15                                    # frames ahead: head towards where you'll be in 0.5 s
+for i in range(len(tr)):
+    j = min(len(tr) - 1, i + LOOK)
+    d = pts[j] - pts[i]
+    if np.hypot(*d) > 0.05:
+        a = math.atan2(d[0], d[1])           # 0 = map north (+y) = game -z
+        cur = a if cur is None else cur + ((a - cur + math.pi) % (2 * math.pi) - math.pi) * 0.25
+    yaw[i] = cur if cur is not None else 0.0
+route_rows = []
+for t, a in zip(tr, yaw):
+    route_rows += [round(t["x"] * Q), round(-t["y"] * Q), round(t["eye"] * Q),
+                   int(round(a / (2 * math.pi) * 1024)) & 1023, int(round(t["pitch"] / 360 * 1024)),
+                   int(round(t["raise_"] * 256)), t["poly"]]
+
+# ------------------------------------------------------------------ write C
+d2 = (np.arange(LUT_SIZE) + 0.5) / 64.0
+falloff = np.clip(np.round(65536.0 / (np.sqrt(d2) * (d2 + CANDLE_RADIUS ** 2))), 0, 2 ** 31 - 1).astype(np.int64)
+sin_table = np.round(np.sin(np.arange(1024) * 2 * math.pi / 1024) * 16384).astype(np.int32)
+
+fnorm = np.array(fnorm)
+arrays = [
+    ("int16_t", "level_vert_pos", np.round(vpos * Q).astype(np.int32).ravel()),
+    ("uint16_t", "level_vert_face", np.array(vface)),
+    ("uint16_t", "level_face_vert_start", np.array(fvstart)),
+    ("uint16_t", "level_face_quad_start", np.array(fqstart)),
+    ("uint8_t", "level_face_nu", np.array(fnu)),
+    ("uint8_t", "level_face_nv", np.array(fnv)),
+    ("int16_t", "level_face_n", np.round(fnorm * 16384).astype(np.int32).ravel()),       # Q14
+    ("int32_t", "level_face_d", np.round(np.array(fd) * Q).astype(np.int64)),            # Q10
+    ("uint16_t", "level_quad_verts", np.array([q[3] for q in quads]).ravel()),
+    ("uint8_t", "level_quad_colour", quad_col.ravel()),
+    ("uint32_t", "level_quad_tex", quad_tex_word.astype(np.uint64)),
+    ("uint16_t", "level_tex", tex),
+    ("uint32_t", "level_pvs", pvs_words.ravel()),
+    ("uint16_t", "level_wp_vstart", np.array(wp_vstart)),
+    ("int16_t", "level_wp_xz", np.round(np.array(wp_xz) * Q).astype(np.int32)),
+    ("int32_t", "level_wp_plane", np.round(np.array(wp_plane) * 65536).astype(np.int64)),  # Q16
+    ("uint8_t", "level_wp_level", np.array(wp_level)),
+    ("int16_t", "level_cl_grid", np.array([[round(L["x0"] * Q), round(L["gz0"] * Q), L["nx"], L["ny"]]
+                                           for L in levels]).ravel()),
+    ("uint16_t", "level_cl_sbase", np.array([L["sbase"] for L in levels])),
+    ("uint32_t", "level_cl_row_off", np.array(row_off)),
+    ("uint16_t", "level_cl_table_off", np.cumsum([0] + [L["nx"] * L["ny"] for L in levels])[:-1]),
+    ("uint16_t", "level_cl_table", np.concatenate([L["table"].ravel() for L in levels])),
+    ("uint32_t", "level_cl_vis", np.array(blob, np.uint64)),
+    ("int16_t", "level_route", np.array(route_rows)),
+    ("int32_t", "level_falloff", falloff),
+    ("int16_t", "level_sin", sin_table),
+]
+
+
+def carray(ctype, name, arr, per_line=16):
+    arr = np.asarray(arr).ravel()
+    body = ",\n".join("    " + ", ".join(str(int(x)) for x in arr[i:i + per_line])
+                      for i in range(0, max(len(arr), 1), per_line)) if len(arr) else "    0"
+    return f"const {ctype} {name}[{max(len(arr), 1)}] __aligned(4) = {{\n{body}\n}};\n"
+
+
+defs = dict(LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
+            LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
+            LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_FALLOFF_SIZE=LUT_SIZE,
+            LEVEL_MAX_GRID=int(max(max(fnu), max(fnv)) + 1), LEVEL_CL_STEP=round(0.5 * Q),
+            LEVEL_CL_CHUNKS=NCH, LEVEL_CL_PRES_WORDS=NCHW)
+with open(os.path.join(OUT, "level_data.h"), "w") as f:
+    f.write("/* generated by tools/level/build_level.py */\n#ifndef LEVEL_DATA_H\n#define LEVEL_DATA_H\n"
+            "#include <stdint.h>\n\n")
+    for k, v in defs.items():
+        f.write(f"#define {k} {v}\n")
+    f.write("\n")
+    for (ctype, name, arr) in arrays:
+        f.write(f"extern const {ctype} {name}[{max(len(np.asarray(arr).ravel()), 1)}];\n")
+    f.write("\n#endif\n")
+with open(os.path.join(OUT, "level_data.c"), "w") as f:
+    f.write('/* generated by tools/level/build_level.py */\n#include <sys/cdefs.h>\n#include "level_data.h"\n\n')
+    for (ctype, name, arr) in arrays:
+        f.write(carray(ctype, name, arr))
+size = sum(np.asarray(a).size * {"int16_t": 2, "uint16_t": 2, "int32_t": 4, "uint32_t": 4, "uint8_t": 1}[t]
+           for (t, _, a) in arrays)
+print(f"wrote {OUT}: ~{size // 1024} KiB of data ({tex.size * 2 // 1024} KiB textures)")

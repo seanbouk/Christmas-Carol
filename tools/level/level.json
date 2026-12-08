@@ -1,0 +1,10 @@
+{
+  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture.",
+  "density": 24,
+  "flat": [
+    "Ceiling plaster (smoke-stained)",
+    "Window glass (night)",
+    "Night beyond the window",
+    "Wall structure (brick/plaster core)"
+  ]
+}
