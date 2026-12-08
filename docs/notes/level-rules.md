@@ -1,0 +1,25 @@
+# Level construction rules
+
+Rules the map (`tools/map/build_map.py`) and the level build (`tools/level/blender_level.py`, `build_level.py`) follow so the Saturn draws the house reliably. They favour what renders cleanly over exact real-world sizes. The rooms keep close to real proportions, which feels pleasantly cramped.
+
+## Geometry
+1. **No quad longer than 1.6 m** (0.8 m on walls and floors, 1.6 m on ceilings). Long things such as dado rails, skirting, door frames and long furniture faces are cut into pieces. A long quad with one end behind the camera projects badly; it was behind the "wild dados" and frames coming away from walls.
+2. **Faces are flat parallelograms.** Curved or many-sided shapes such as the wing chair get a **simple game version** made of boxes, in the "Game versions (simple, for the Saturn)" collection. The game draws that version, and the reference renders use the detailed one.
+3. **Solids face outwards.** The exporter turns every box face away from the middle of its object, because some transformed boxes come out inside-out.
+4. **Where two surfaces meet, only one is drawn.** For example, a chimney breast is drawn as its plaster or limewash cladding, not the masonry underneath. A floor slab shows only its edge over the stair well, and its underside where there's no ceiling. Plaster runs straight past slabs, with no holes.
+
+## Trim (skirting, dado rails, cornices, door and window frames, sills, shutters, stair wall strings)
+5. **Trim belongs to a wall.** The exporter finds the wall (or glass) face behind each trim object and moves the trim **2 cm proud** of it. The game then **sorts the trim just after its wall**, one depth step nearer. It never draws over anything in front of that wall, and never through to another room.
+6. **Trim never runs into the wall it's on.** Stair strings sit on the stair side of the wall, and window boards fill the hole, with a slightly wider lip only in front of the wall.
+7. **Windows:** plastered reveals, a sill inside the hole, a lip in front of the wall, and a four-piece frame round the hole on the room side.
+
+## Doors
+8. **Every door you can walk through stands open**, back against the wall where there's room. Scrooge's door stays at 100° because there isn't a door's width of wall beside it. Doors you can't use stay shut. Leave out doors you'd only see from odd angles, such as the back office.
+9. **A door leaf is one quad per side** with a painted six-panel texture. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
+
+## Movement
+10. **Collision is the walk mesh:** convex polygons, portals between them, and sliding along any other edge (`_walk_move`, ported from `walkmesh.py`). Furniture and open door leaves are cut out, grown by the player's radius (0.22 m).
+11. **Keep routes wide:** leave at least about 0.7 m between furniture where you walk (the player's diameter plus some slack). The sitting-room chair was moved to keep the way clear to the fire and the bedroom.
+
+## Memory
+12. **Bulk data lives on the disc:** textures and candle visibility are in `cd/LEVEL.DAT` and loaded into low work RAM at boot. The program keeps geometry, the walk mesh and the visibility sets (about 235 KiB). High work RAM is now about 70% used, so there's room to add things.

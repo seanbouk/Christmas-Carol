@@ -13,3 +13,4 @@ __pycache__/
 *.o
 *.d
 saturn/*/gen/
+saturn/*/cd/LEVEL.DAT

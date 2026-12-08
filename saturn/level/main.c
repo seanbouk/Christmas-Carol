@@ -17,6 +17,32 @@
 
 #include "level_data.h"
 
+/* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
+static const uint16_t *level_tex;
+static const uint32_t *level_cl_vis;
+
+static bool
+_load_level_dat(void)
+{
+    static cdfs_filelist_t filelist;
+    cdfs_filelist_entry_t * const entries = cdfs_entries_alloc(-1);
+    if (entries == NULL) return false;
+    cdfs_config_default_set();
+    cdfs_filelist_init(&filelist, entries, -1);
+    cdfs_filelist_root_read(&filelist);
+    for (uint32_t i = 0; i < filelist.entries_count; i++) {
+        if (memcmp(filelist.entries[i].name, "LEVEL.DAT", 9) != 0) continue;
+        const cdfs_filelist_entry_t *e = &filelist.entries[i];
+        if (e->size < LEVEL_DAT_SIZE || e->size > LWRAM_SIZE) return false;
+        const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
+        if (cd_block_sectors_read(e->starting_fad, (void *)LWRAM(0), sectors * CDFS_SECTOR_SIZE) != 0) return false;
+        level_tex = (const uint16_t *)LWRAM(LEVEL_DAT_TEX_OFF);
+        level_cl_vis = (const uint32_t *)LWRAM(LEVEL_DAT_CLVIS_OFF);
+        return true;
+    }
+    return false;
+}
+
 #define SCREEN_W 320
 #define SCREEN_H 224
 #define FOCAL 197                  /* pixels: ~78 degree horizontal FOV */
@@ -44,7 +70,7 @@
 #define LEVEL_TEX_AREA (((LEVEL_TEX_TOTAL + 0x7FFF) & ~0x7FFF) + 0x8000)
 
 #define NBUCKETS 256
-#define TRIM_BIAS (4 * 307)        /* trim (skirting, frames) sorts 0.3 m nearer than it is */
+#define TRIM_STEP (4 << BUCKET_SHIFT)   /* one depth bucket, in z sums */
 #define BUCKET_SHIFT 6             /* Q10 z >> 6 -> 1/16 m buckets, 16 m deep */
 
 #define ARM_FLAME_R_LO 174
@@ -52,6 +78,9 @@
 #define ARM_FLAME_F_LO 430
 #define ARM_FLAME_F_HI 512
 #define RAISE_RATE 17
+#define CANDLE_PUSH 205            /* B: 0.20 m forward */
+#define CANDLE_OUT 225             /* Z: 0.22 m further right, just past the edge of the view */
+#define WAVE_SEG 30                /* X: half a second per stroke */
 #define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
 #define ARM_PITCH_COS 64898
 #define CANDLE_I8 435
@@ -114,6 +143,9 @@ static uint32_t _route_f;                /* route frame, Q4 (30 fps frames) */
 static int32_t _candle[3];
 static int32_t _candle_i8 = CANDLE_I8;
 static int32_t _raise, _rs;
+static int32_t _rs_vis;                  /* flame height between the low and raised shadow layers, Q8 */
+static int32_t _toff[3];                 /* candle offset from B, Z, X (right, up, forward), Q10 */
+static uint32_t _wave_t;                 /* vblanks X has been held */
 
 /* candle visibility: the 4 grid samples around the flame on this walk level, both heights,
  * decoded into bitsets when the flame enters a new cell */
@@ -186,12 +218,69 @@ _wp_locate(int32_t x, int32_t z, int32_t floor_y)
     return best;
 }
 
+/* The walk-mesh step (tools/level/walkmesh.py WalkMesh.move): move inside the current convex
+ * polygon; leave through a portal edge into the neighbour, or slide along any other edge. Worked in
+ * map coordinates (x, y = -z), where the polygons wind counter-clockwise. */
+static void
+_walk_move(int32_t dxg, int32_t dzg)
+{
+    int32_t px = _cam_x, py = -_cam_z, rx = dxg, ry = -dzg;
+    uint32_t k = _wp;
+    for (uint32_t it = 0; it < 8 && (rx != 0 || ry != 0); it++) {
+        const int16_t *v = &level_wp_xz[level_wp_vstart[k] * 2];
+        const uint32_t n = level_wp_vstart[k + 1] - level_wp_vstart[k];
+        int32_t tmin = 4096, emin = -1;                  /* Q12 fraction of the step */
+        for (uint32_t e = 0; e < n; e++) {
+            const int32_t ax = v[e * 2], ay = -v[e * 2 + 1];
+            const int32_t bx = v[((e + 1) % n) * 2], by = -v[((e + 1) % n) * 2 + 1];
+            const int32_t nx = by - ay, ny = -(bx - ax);   /* outward normal (CCW) */
+            const int64_t den = (int64_t)nx * rx + (int64_t)ny * ry;
+            if (den <= 0) continue;
+            int64_t num = (int64_t)nx * (ax - px) + (int64_t)ny * (ay - py);
+            int32_t t = (int32_t)((num * 4096) / den);
+            if (t < 0) t = 0;
+            if (t < tmin) { tmin = t; emin = (int32_t)e; }
+        }
+        if (emin < 0) { px += rx; py += ry; break; }
+        const int32_t ax = v[emin * 2], ay = -v[emin * 2 + 1];
+        const int32_t bx = v[((emin + 1) % n) * 2], by = -v[((emin + 1) % n) * 2 + 1];
+        const int32_t hx = px + (int32_t)(((int64_t)rx * tmin) >> 12), hy = py + (int32_t)(((int64_t)ry * tmin) >> 12);
+        const int32_t ex = bx - ax, ey = by - ay;
+        const int64_t l2 = (int64_t)ex * ex + (int64_t)ey * ey;
+        const int32_t s = l2 ? (int32_t)((((int64_t)(hx - ax) * ex + (int64_t)(hy - ay) * ey) * 4096) / l2) : 0;
+        const int32_t lrx = (int32_t)(((int64_t)rx * (4096 - tmin)) >> 12), lry = (int32_t)(((int64_t)ry * (4096 - tmin)) >> 12);
+        int32_t nxt = -1;
+        const uint32_t eg = level_wp_vstart[k] + (uint32_t)emin;
+        for (uint32_t pi = level_wp_pstart[eg]; pi < level_wp_pstart[eg + 1]; pi++) {
+            const uint16_t *pp = &level_wp_portal[pi * 3];
+            if (s >= (int32_t)pp[1] - 8 && s <= (int32_t)pp[2] + 8) { nxt = pp[0]; break; }
+        }
+        px = hx; py = hy;
+        if (nxt >= 0) {
+            k = (uint32_t)nxt;
+            rx = lrx; ry = lry;
+            continue;
+        }
+        /* a wall: keep the part of the motion along the edge, and step back inside */
+        const int64_t d = (int64_t)lrx * ex + (int64_t)lry * ey;
+        rx = l2 ? (int32_t)((d * ex) / l2) : 0;
+        ry = l2 ? (int32_t)((d * ey) / l2) : 0;
+        px -= (ey > 0) - (ey < 0);     /* -outward normal, one unit */
+        py += (ex > 0) - (ex < 0);
+    }
+    _cam_x = px; _cam_z = -py; _wp = k;
+}
+
 /* ---------------------------------------------------------------- camera */
 
 static void
 _update_camera(uint32_t dt)
 {
-#ifdef TEST_WALK
+#ifdef TEST_CANDLE
+    /* test builds: hold B, then Z, then X, two seconds each */
+    static const uint16_t pick[4] = { 0, PERIPHERAL_DIGITAL_B, PERIPHERAL_DIGITAL_Z, PERIPHERAL_DIGITAL_X };
+    const uint16_t held = pick[(_vb_total / 120) % 4];
+#elif defined(TEST_WALK)
     /* test builds: walk forward, turning a little now and then */
     const uint16_t held = (uint16_t)(PERIPHERAL_DIGITAL_UP | (((_vb_total >> 6) % 4 == 1) ? PERIPHERAL_DIGITAL_RIGHT : 0));
 #else
@@ -212,20 +301,8 @@ _update_camera(uint32_t dt)
         if (held & PERIPHERAL_DIGITAL_L) side -= 20 * (int32_t)dt;   /* strafe as fast as walking */
         if (held & PERIPHERAL_DIGITAL_R) side += 20 * (int32_t)dt;
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
-        const int32_t nx = _cam_x + (fwd * s + side * c) / 16384;
-        const int32_t nz = _cam_z + (-fwd * c + side * s) / 16384;
-        /* stay on the walk mesh: try the move, then each axis alone (slide along walls) */
-        const int32_t tries[3][2] = { { nx, nz }, { nx, _cam_z }, { _cam_x, nz } };
-        for (uint32_t t = 0; t < 3; t++) {
-            if (tries[t][0] == _cam_x && tries[t][1] == _cam_z) continue;
-            const int32_t k = _wp_locate(tries[t][0], tries[t][1], _floor_y);
-            if (k >= 0) {
-                _cam_x = tries[t][0];
-                _cam_z = tries[t][1];
-                _wp = (uint32_t)k;
-                break;
-            }
-        }
+        /* on the walk mesh: cross portals, slide along walls */
+        _walk_move((fwd * s + side * c) / 16384, (-fwd * c + side * s) / 16384);
         _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
         const int32_t target = _floor_y + EYE_H;
         _cam_y += (target - _cam_y) / 3;              /* smooth on the stairs */
@@ -280,12 +357,41 @@ _update_camera(uint32_t dt)
     if (_raise < 0) _raise = 0; else if (_raise > 256) _raise = 256;
     _rs = (_raise * _raise * (768 - 2 * _raise)) >> 16;
 
+    /* The candle's other powers, eased in and out (body frame, Q10: right, up, forward):
+     * B pushes it forward, Z holds it out to the right (just past the edge of the view), X waves
+     * it: up-left, then back and forth between top-right and lower-left while held. */
+    {
+        int32_t tr = 0, tu = 0, tf = 0;
+        if (held & PERIPHERAL_DIGITAL_B) tf += CANDLE_PUSH;
+        if (held & PERIPHERAL_DIGITAL_Z) tr += CANDLE_OUT;
+        if (held & PERIPHERAL_DIGITAL_X) {
+            static const int16_t way[3][2] = { { -102, 143 }, { 123, 164 }, { -123, -41 } };   /* UL, TR, LL */
+            _wave_t += dt;
+            const uint32_t seg = _wave_t / WAVE_SEG;            /* 0: to UL, then TR, LL, TR, LL... */
+            const int32_t f = (int32_t)(((_wave_t % WAVE_SEG) * 256) / WAVE_SEG);
+            const int32_t e = (f * f * (768 - 2 * f)) >> 16;    /* smoothstep */
+            const int16_t *from = seg == 0 ? way[0] : way[seg == 1 ? 0 : (seg & 1 ? 2 : 1)];
+            const int16_t *to = seg == 0 ? way[0] : way[seg & 1 ? 1 : 2];
+            const int32_t fx0 = seg == 0 ? 0 : from[0], fy0 = seg == 0 ? 0 : from[1];
+            tr += fx0 + ((to[0] - fx0) * e) / 256;
+            tu += fy0 + ((to[1] - fy0) * e) / 256;
+        } else {
+            _wave_t = 0;
+        }
+        _toff[0] += (tr - _toff[0]) / 4;
+        _toff[1] += (tu - _toff[1]) / 4;
+        _toff[2] += (tf - _toff[2]) / 4;
+    }
+
     /* The arm is held still in view (as at the room's fixed -8 degree pitch), so it never swings
      * into the near plane when you look up the stairs; the flame's world position comes from the
      * same view-space pose, so light and arm agree. */
-    const int32_t ff = ARM_FLAME_F_LO + ((ARM_FLAME_F_HI - ARM_FLAME_F_LO) * _rs) / 256;
-    const int32_t fr = ARM_FLAME_R_LO + ((ARM_FLAME_R_HI - ARM_FLAME_R_LO) * _rs) / 256;
-    const int32_t fy = CANDLE_H_LO - EYE_H + ((CANDLE_H_HI - CANDLE_H_LO) * _rs) / 256;
+    const int32_t ff = ARM_FLAME_F_LO + ((ARM_FLAME_F_HI - ARM_FLAME_F_LO) * _rs) / 256 + _toff[2];
+    const int32_t fr = ARM_FLAME_R_LO + ((ARM_FLAME_R_HI - ARM_FLAME_R_LO) * _rs) / 256 + _toff[0];
+    const int32_t fy = CANDLE_H_LO - EYE_H + ((CANDLE_H_HI - CANDLE_H_LO) * _rs) / 256 + _toff[1];
+    /* shadows: blend the low and raised visibility by how high the flame actually is */
+    _rs_vis = ((fy - (CANDLE_H_LO - EYE_H)) * 256) / (CANDLE_H_HI - CANDLE_H_LO);
+    if (_rs_vis < 0) _rs_vis = 0; else if (_rs_vis > 256) _rs_vis = 256;
     const int32_t vx = fr;
     const int32_t vy = (int32_t)(((int64_t)fy * ARM_PITCH_COS - (int64_t)ff * ARM_PITCH_SIN) >> 16);
     const int32_t vz = (int32_t)(((int64_t)fy * ARM_PITCH_SIN + (int64_t)ff * ARM_PITCH_COS) >> 16);
@@ -346,7 +452,7 @@ _prepare_candle(void)
     const uint32_t w[4] = {
         (uint32_t)((256 - fx) * (256 - fz)) >> 8, (uint32_t)(fx * (256 - fz)) >> 8,
         (uint32_t)((256 - fx) * fz) >> 8, (uint32_t)(fx * fz) >> 8 };
-    const uint32_t wh = (uint32_t)_rs, wl = 256 - wh;
+    const uint32_t wh = (uint32_t)_rs_vis, wl = 256 - wh;
     for (uint32_t i = 0; i < 4; i++) {
         _vis_w[0][i] = (w[i] * wl) >> 8;
         _vis_w[1][i] = (w[i] * wh) >> 8;
@@ -502,6 +608,20 @@ _transform(void)
 
 #define QV_NEAR 0x8000
 
+/* Trim (skirting, rails, frames) sorts with the wall quad it's fixed to, one bucket nearer, so it's
+ * drawn just after that wall and never over anything in front of it. */
+static inline uint32_t
+_trim_zsum(uint32_t q, uint32_t own)
+{
+    const uint32_t pq = level_quad_parent[q];
+    if (pq == 0xFFFF) return own;
+    const uint16_t *pv = &level_quad_verts[pq * 4];
+    if (!_face_front[level_vert_face[pv[0]]]) return own;   /* its wall wasn't transformed this frame */
+    const int32_t z = _v[pv[0]].z + _v[pv[1]].z + _v[pv[2]].z + _v[pv[3]].z;
+    if (z <= (int32_t)TRIM_STEP) return 0;
+    return (uint32_t)z - TRIM_STEP;
+}
+
 /* A quad across the near plane: is it wholly outside one side of the view? The side planes pass
  * through the eye, so the test holds for corners behind it too. */
 static bool
@@ -634,7 +754,7 @@ _build_quads(void)
         gw[1] = (GC(c) << 16) | GC(d);
 #undef GC
         uint32_t zsum = (uint32_t)(a->z + b->z + c->z + d->z);
-        if (level_quad_trim[q]) zsum = zsum > TRIM_BIAS ? zsum - TRIM_BIAS : 0;   /* after the wall behind it */
+        if (level_quad_trim[q]) zsum = _trim_zsum(q, zsum);   /* just after the wall it's fixed to */
         uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
         if (bk >= NBUCKETS) bk = NBUCKETS - 1;
         _qnext[ns] = _bucket_head[bk];
@@ -774,7 +894,7 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
             gw[0] = ((uint32_t)_gouraud_colour(sc[0], m) << 16) | _gouraud_colour(sc[1], m);
             gw[1] = ((uint32_t)_gouraud_colour(sc[2], m) << 16) | _gouraud_colour(sc[3], m);
             uint32_t zs = (uint32_t)zsum;
-            if (level_quad_trim[q]) zs = zs > TRIM_BIAS ? zs - TRIM_BIAS : 0;
+            if (level_quad_trim[q]) zs = _trim_zsum(q, zs);
             uint32_t bk = zs >> (2 + BUCKET_SHIFT);
             if (bk >= NBUCKETS) bk = NBUCKETS - 1;
             _qnext[ns] = _bucket_head[bk];
@@ -825,11 +945,11 @@ main(void)
     dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
     dbgio_dev_font_load();
 
-    bool data_ok = level_face_vert_start[NF] == NV && level_face_quad_start[NF] == NQ;
+    bool data_ok = level_face_vert_start[NF] == NV && level_face_quad_start[NF] == NQ && _load_level_dat();
     for (uint32_t f = 0; f < NF; f++)
         if (level_face_nu[f] + 1u > LEVEL_MAX_GRID || level_face_nv[f] + 1u > LEVEL_MAX_GRID) data_ok = false;
     if (!data_ok) {
-        dbgio_printf("level data does not match level_data.h:\nrebuild gen/level_data.c\n");
+        dbgio_printf("level data missing or does not match level_data.h:\nrebuild gen/ and cd/LEVEL.DAT\n");
         dbgio_flush();
         vdp2_sync();
         vdp2_sync_wait();
@@ -883,7 +1003,7 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu  candle %s (hold C)\nsplit %lu (near %lu) pieces %lu\n",
+                         "walk poly %lu level %lu  candle %s\nC lift  B push  Z out  X wave\nsplit %lu (near %lu) pieces %lu\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp],
@@ -931,7 +1051,6 @@ static uint8_t _armc[ARM_MAXQ][3];            /* colour, x1 5-bit */
 static int8_t _armqn[ARM_MAXQ][3];            /* box faces: axis normal (body frame); 0,0,0 = always drawn */
 static uint32_t _arm_nv, _arm_nq;
 static uint32_t _arme_p[2][ARM_MAXV];         /* flame's direct light at intensity 1.0 (i8 = 256), Q12 */
-static int32_t _arm_rs_done = -1;
 
 typedef struct {
     int16_vec2_t pts[4];
@@ -1093,13 +1212,14 @@ _arm_update(void)
     static uint8_t sc[ARM_MAXV][3];
     static bool ok[ARM_MAXV];
 
-    if (rs != _arm_rs_done) {
-        _arm_rs_done = rs;
-        for (uint32_t i = 0; i < _arm_nv; i++)
-            for (uint32_t k = 0; k < 3; k++) {
-                _armb[i][k] = _armb_p[0][i][k] + ((_armb_p[1][i][k] - _armb_p[0][i][k]) * rs) / 256;
-                _armn[i][k] = _armn_p[0][i][k] + ((_armn_p[1][i][k] - _armn_p[0][i][k]) * rs) / 256;
-            }
+    /* the raise poses, then the B / Z / X offset: the hand and candle follow it fully, the elbow
+     * (the first three vertices) about a third */
+    for (uint32_t i = 0; i < _arm_nv; i++) {
+        const int32_t fw = i < 3 ? 90 : 256;
+        for (uint32_t k = 0; k < 3; k++) {
+            _armb[i][k] = _armb_p[0][i][k] + ((_armb_p[1][i][k] - _armb_p[0][i][k]) * rs) / 256 + (_toff[k] * fw) / 256;
+            _armn[i][k] = _armn_p[0][i][k] + ((_armn_p[1][i][k] - _armn_p[0][i][k]) * rs) / 256;
+        }
     }
     const int32_t pc = ARM_PITCH_COS, ps = ARM_PITCH_SIN;   /* held still in view */
     const uint32_t i8 = (uint32_t)_candle_i8;

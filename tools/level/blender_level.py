@@ -45,6 +45,8 @@ TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window 
               " architrave", " transom", "Fanlight bar", " wall string")
 THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
 GAME_COLL = "Game versions (simple, for the Saturn)"
+LAND_Y_MAP = 6.50                             # front edge of the stair flights (build_map.LAND_Y)
+MAX_WHOLE = 1.6                               # a one-quad face longer than this is cut on the grid
 HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
 FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
@@ -216,8 +218,14 @@ def kept_polys():
             for (pts, nn, area) in polys:
                 if area < 0.002:
                     continue
-                if kind == "slab" and abs(nn.z) > 0.1:
-                    continue                 # slab top/bottom are covered by floor/ceiling finishes
+                if kind == "slab":
+                    # a slab only shows its edge over the stair well and, inside the stair hall
+                    # (where there's no ceiling finish), its underside; the rest is behind finishes
+                    c = sum(pts, Vector()) / len(pts)
+                    well_edge = nn.y > 0.9 and abs(c.y - LAND_Y_MAP) < 0.06
+                    stair_ceiling = nn.z < -0.9 and c.x < 4.0 and c.y > 4.9
+                    if not (well_edge or stair_ceiling):
+                        continue
                 keep.append((pts, nn))
         elif kind == "stair":
             asc = Vector((0, 1, 0)) if " A " in n else Vector((0, -1, 0))
@@ -257,9 +265,19 @@ def kept_polys():
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
         if kind == "slab":
             mat = "Painted panelling / joinery (drab)"   # a slab's edge shows as a painted fascia
-        whole = kind in ("hull", "door") or " tread " in n or " riser " in n
+        whole0 = kind in ("hull", "door") or " tread " in n or " riser " in n
+        if any(w in " " + n for w in TRIM_WORDS):
+            whole0 = False                   # trim is cut on the grid like walls (no long quads)
+        is_trim = any(w in " " + n for w in TRIM_WORDS)
         for (pts, nn) in keep:
-            yield pts, nn, n, kind, mat, coll_of(ob), whole, grid
+            whole, g = whole0, grid
+            if is_trim:
+                g = MAX_WHOLE                # long trim: 1.6 m pieces, enough to keep projection sane
+            elif whole and kind != "door":
+                ext = max((pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts)))
+                if ext > MAX_WHOLE:
+                    whole, g = False, MAX_WHOLE
+            yield pts, nn, n, kind, mat, coll_of(ob), whole, g, ob.name
 
 
 def export():
@@ -276,7 +294,7 @@ def export():
             lo, hi = dims(vs)
             lvl = max(L for L in LEVELS if L <= lo.z + 0.05)
             groups.setdefault((g, lvl, coll_of(ob)), []).extend([(v.x, v.y) for v in vs])
-    for (pts, nn, n, kind, mat, c, whole, grid) in kept_polys():
+    for (pts, nn, n, kind, mat, c, whole, grid, _oid) in kept_polys():
         parts = split_poly(pts, nn, 10.0) if whole else split_rows(pts, nn, grid)
         for q in parts:
             quads.append({"p": [[round(c2, 4) for c2 in v] for v in q], "n": [round(c2, 4) for c2 in nn],
@@ -371,16 +389,53 @@ def face_record(pts, n, whole, grid):
 def faces():
     """faces.json: the game's faces (grids) and the materials' texture / colour sources."""
     out = []
-    for (pts, nn, n, kind, mat, c, whole, grid) in kept_polys():
+    for (pts, nn, n, kind, mat, c, whole, grid, oid) in kept_polys():
         r = face_record(pts, nn, whole, grid)
         trim = any(w in " " + n for w in TRIM_WORDS)
-        if trim:
-            r["o"] = list(Vector(r["o"]) + nn.normalized() * 0.01)
         r.update(n=[round(x, 5) for x in nn], obj=n, kind=kind, mat=mat, coll=c, trim=trim)
+        r["_pts"] = [list(p) for p in pts]
+        r["_oid"] = oid
         r["o"] = [round(x, 5) for x in r["o"]]
         r["U"] = [round(x, 5) for x in r["U"]]
         r["V"] = [round(x, 5) for x in r["V"]]
         out.append(r)
+    # Trim rule: each trim object belongs to the wall (or glass) face it's fixed to; it moves 2 cm
+    # proud of that face, and the game sorts it just after it (never through other walls).
+    walls = [(i, r) for i, r in enumerate(out) if r["kind"] == "finish" and r["axis"] >= 0]
+    by_obj = {}
+    for i, r in enumerate(out):
+        if r["trim"]:
+            by_obj.setdefault(r["_oid"], []).append(i)
+    n_parented = 0
+    for oid, fs in by_obj.items():
+        if True:
+            allp = [Vector(p) for i in fs for p in out[i]["_pts"]]
+            lo = Vector((min(p.x for p in allp), min(p.y for p in allp), min(p.z for p in allp)))
+            hi = Vector((max(p.x for p in allp), max(p.y for p in allp), max(p.z for p in allp)))
+            c = (lo + hi) / 2
+            best, bd = None, 1e9
+            for wi, w in walls:
+                wn = Vector(w["n"])
+                d = (c - Vector(w["o"])).dot(wn)
+                if not (-0.01 <= d <= 0.15):
+                    continue
+                # the trim's middle lies over the wall face (with a margin)
+                o, U, V = Vector(w["o"]), Vector(w["U"]), Vector(w["V"])
+                rel = c - o
+                u, v = rel.dot(U.normalized()), rel.dot(V.normalized())
+                if -0.12 <= u <= U.length + 0.12 and -0.12 <= v <= V.length + 0.12 and d < bd:
+                    best, bd = wi, d
+            if best is None:
+                continue
+            wn = Vector(out[best]["n"])
+            n_parented += 1
+            for i in fs:
+                out[i]["o"] = [round(x, 5) for x in (Vector(out[i]["o"]) + wn * 0.02)]
+                out[i]["parent"] = best
+    for r in out:
+        r.pop("_pts", None)
+        r.pop("_oid", None)
+    print("TRIM", len(by_obj), "trim objects,", n_parented, "pieces fixed to a wall")
     mats = {}
     for m in bpy.data.materials:
         tex, col = None, list(m.diffuse_color)[:3]

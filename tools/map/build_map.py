@@ -408,10 +408,10 @@ room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_
             panel_mat=None, dado=0, cornice=0.14,
             # floor slabs only meet the walls along the landings (y < LAND_Y); the back wall and the
             # well run uninterrupted, so nothing crosses the half-landing windows
-            openings={"S": [ARCH, (0.225, 4.0, G1, F0), HEAVY_DOOR, (0.225, 4.0, F1, S0), OFFICE2_DOOR],
-                      "E": [CELLAR_DOOR, (4.9, LAND_Y, G1, F0), (4.9, LAND_Y, F1, S0)],
-                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)],
-                      "W": [(4.975, LAND_Y, G1, F0), (4.975, LAND_Y, F1, S0)]})
+            # the plaster runs straight past the landing slabs (a hole there showed the slab's end)
+            openings={"S": [ARCH, HEAVY_DOOR, OFFICE2_DOOR],
+                      "E": [CELLAR_DOOR],
+                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)]})
 for lvl, zz in (("first", F0), ("second", S0)):    # landing floors, with skirtings
     plane(f"{lvl} floor landing", "z", zz + 0.002, 0.225, 3.925, 4.975, LAND_Y, +1, M["boards"], C_STAIR)
     box(f"{lvl} landing skirting W", 0.225, 4.975, zz, 0.247, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
@@ -558,9 +558,10 @@ place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=
 place_door("Scrooge's heavy door (open)", "x", 4.9, HEAVY_DOOR, 0.15, open_angle=-math.radians(100), heavy=True,
            collection=C_LOBBY)
 # inside his chambers the doors stand open so the rooms read together
-place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(95), collection=C_LOBBY)
-place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(100), hinge_end=1, collection=C_SIT)
-place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radians(95), collection=C_BED)
+# open doors stand back against the wall where there's room (less in the way, nothing to snag on)
+place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(165), hinge_end=1, collection=C_LOBBY)
+place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(165), collection=C_SIT)
+place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radians(165), collection=C_BED)
 # windows
 for b in BAYS[1:]:
     place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)
