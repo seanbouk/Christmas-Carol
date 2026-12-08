@@ -1,5 +1,7 @@
 # Notes and to-dos
 
+The plan for the whole route (candle raise on C, performance pass, level pipeline, walk mesh, lighting at scale) is in [level-plan.md](level-plan.md), from the walk-mesh experiment in `docs/experiments/walkmesh`.
+
 ## Performance pass (before adding much more)
 - Busy views (~350 quads) take 33–34 ms on the master, just over the 30 fps budget, so they drop to 20 fps.
 - Biggest stage is quad building (~20 ms). Ideas: cheaper per-vertex lighting (refresh the candle's direct light less often far from the candle), a tighter loop, fewer cache misses.
