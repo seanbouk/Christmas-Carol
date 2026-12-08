@@ -183,7 +183,12 @@ _wp_locate(int32_t x, int32_t z, int32_t floor_y)
 static void
 _update_camera(uint32_t dt)
 {
+#ifdef TEST_WALK
+    /* test builds: walk forward, turning a little now and then */
+    const uint16_t held = (uint16_t)(PERIPHERAL_DIGITAL_UP | (((_vb_total >> 6) % 4 == 1) ? PERIPHERAL_DIGITAL_RIGHT : 0));
+#else
     const uint16_t held = _digital.pressed.raw;   /* libyaul: "pressed" = down now */
+#endif
     const uint16_t moves = PERIPHERAL_DIGITAL_UP | PERIPHERAL_DIGITAL_DOWN | PERIPHERAL_DIGITAL_LEFT |
                            PERIPHERAL_DIGITAL_RIGHT | PERIPHERAL_DIGITAL_L | PERIPHERAL_DIGITAL_R;
     if ((held & moves) != 0) _manual = true;
@@ -656,6 +661,11 @@ main(void)
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.77 us (26.85 MHz), wraps at 312 ms */
     _set_double(true);
     _route_f = 0;
+    {   /* start where the route starts, just inside the front door */
+        const int16_t *r = &level_route[0];
+        _cam_x = r[0]; _cam_z = r[1]; _cam_y = r[2]; _yaw = r[3]; _pitch = r[4]; _wp = (uint32_t)r[6];
+        _floor_y = _cam_y - EYE_H;
+    }
 
     while (true) {
         smpc_peripheral_process();
