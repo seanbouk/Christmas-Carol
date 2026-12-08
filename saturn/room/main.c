@@ -16,8 +16,10 @@
  * helper. Cheap forms: unsigned shifts (built from shlr2/shlr8/shlr16), signed ">> 16"
  * (swap + sign extend), and the high word of a 32x32->64 multiply. Hot code sticks to those.
  *
- * Controls: D-pad up/down walk, left/right turn, L/R strafe. START: back to the demo walk
- * (or toggle the HUD while in it). With no input it walks a loop by itself.
+ * Controls: D-pad up/down walk, left/right turn, L/R strafe. Hold C to raise the candle.
+ * Z: candle shadows from the full 0.25 m grid or every other sample (0.5 m, what the whole house
+ * can afford). X/Y: debug views. START: back to the demo walk (or toggle the HUD while in it).
+ * With no input it walks a loop by itself.
  */
 #include <yaul.h>
 
@@ -50,7 +52,9 @@
 #define SLICES 4                   /* candle light for the slave: 1/SLICES of vertices per frame */
 
 #define ARM_FLAME_R 174          /* body frame, Q10: 0.17 m right */
-#define ARM_FLAME_F 461          /* 0.45 m forward (height comes from ROOM_CANDLE_Y) */
+#define ARM_FLAME_F_LO 430       /* 0.42 m forward, held low (height ROOM_CANDLE_Y_LO) */
+#define ARM_FLAME_F_HI 512       /* 0.50 m forward, raised with C (height ROOM_CANDLE_Y_HI) */
+#define RAISE_RATE 17            /* per vblank, of 256: ~0.25 s to raise or lower */
 #define CANDLE_I8 435              /* intensity 1.7, Q8 */
 static const uint32_t _candle_col[3] = { 256, 159, 77 };  /* warm, Q8 */
 static const uint32_t _ambient[3] = { 102, 123, 184 };    /* faint night blue, Q12 */
@@ -122,10 +126,14 @@ static int32_t _yaw = 0;
 static int32_t _m[3][3];           /* view rotation rows, Q16 */
 static int32_t _candle[3];
 static int32_t _candle_i8 = CANDLE_I8;
+static int32_t _raise;             /* 0 = held low .. 256 = raised (C held), linear */
+static int32_t _rs;                /* the same, eased (smoothstep), Q8: drives pose, height, shadows */
+static bool _grid_half;            /* Z: sample the visibility grid at 0.5 m instead of 0.25 m */
 
-/* candle visibility grid cell + bilinear weights for this frame */
-static const uint8_t *_vis_cell[4];
-static uint32_t _vis_w[4];
+/* candle visibility: grid cells (x2 layers while the candle moves between heights) + weights */
+static const uint8_t *_vis_cell[8];
+static uint32_t _vis_w[8];
+static uint32_t _vis_n;
 
 static void _slave_entry(void);
 static void _vblank_in_handler(void *work);
@@ -194,6 +202,9 @@ main(void)
 #ifdef VIEW_AT_START
     _view = VIEW_AT_START;
 #endif
+#ifdef GRID_HALF_AT_START
+    _grid_half = true;
+#endif
     _set_double(true);   /* double brightness on VDP1, halved by VDP2: more gouraud steps */
 
     while (true) {
@@ -208,6 +219,7 @@ main(void)
         bool hud_dirty = false;
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_X) != 0) { _view = (_view + 1) % VIEW_COUNT; hud_dirty = true; }
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_Y) != 0) { _view = (_view + VIEW_COUNT - 1) % VIEW_COUNT; hud_dirty = true; }
+        if ((_digital.held.raw & PERIPHERAL_DIGITAL_Z) != 0) { _grid_half = !_grid_half; hud_dirty = true; }
 
         static uint32_t last_vb = 0;
         const uint32_t vb_now = _vb_total;
@@ -250,11 +262,13 @@ main(void)
             if (hud) {
                 dbgio_printf("fps %lu bounce/s %lu quads %lu%s\n"
                              "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n"
-                             "view: %s  (X next, Y back)\n",
+                             "view: %s  (X next, Y back)\n"
+                             "candle %s (hold C)  shadows %s (Z)\n",
                     fps, sweep_rate, quads, manual ? "" : " demo",
                     _t_light * 447 / 100000, _t_xform * 447 / 100000, _t_build * 447 / 100000,
                     _t_emit * 447 / 100000, _t_wait * 447 / 100000,
-                    _view_names[_view]);
+                    _view_names[_view], _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"),
+                    _grid_half ? "0.5 m" : "0.25 m");
             }
             dbgio_flush();
         }
@@ -363,11 +377,22 @@ _update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
     _m[2][1] = PITCH_SIN;
     _m[2][2] = (int32_t)(-((int64_t)c16 * PITCH_COS) / 65536);
 
-    /* the candle is held in front, a little to the right and below the eye */
+    /* hold C to raise the candle; it eases up and down over about a quarter of a second */
+#ifdef RAISE_AT_START
+    const bool up = true;              /* test builds: candle raised from the start */
+#else
+    const bool up = (held & PERIPHERAL_DIGITAL_C) != 0;
+#endif
+    _raise += (up ? RAISE_RATE : -RAISE_RATE) * (int32_t)dt;
+    if (_raise < 0) _raise = 0; else if (_raise > 256) _raise = 256;
+    _rs = (_raise * _raise * (768 - 2 * _raise)) >> 16;          /* smoothstep, Q8 */
+
+    /* the candle is held in front, a little to the right; low by default, raised with C */
     const int32_t s = _sin(_yaw), c = _cos(_yaw);
-    _candle[0] = _cam_x + (ARM_FLAME_F * s + ARM_FLAME_R * c) / 16384;   /* the flame */
-    _candle[1] = ROOM_CANDLE_Y;
-    _candle[2] = _cam_z + (-ARM_FLAME_F * c + ARM_FLAME_R * s) / 16384;
+    const int32_t ff = ARM_FLAME_F_LO + ((ARM_FLAME_F_HI - ARM_FLAME_F_LO) * _rs) / 256;
+    _candle[0] = _cam_x + (ff * s + ARM_FLAME_R * c) / 16384;   /* the flame */
+    _candle[1] = ROOM_CANDLE_Y_LO + ((ROOM_CANDLE_Y_HI - ROOM_CANDLE_Y_LO) * _rs) / 256;
+    _candle[2] = _cam_z + (-ff * c + ARM_FLAME_R * s) / 16384;
 
     static uint32_t seed = 12345;   /* flicker */
     seed = seed * 1103515245u + 12345u;
@@ -379,24 +404,34 @@ _update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
 static void
 _prepare_candle(void)
 {
+    /* Z test: every other grid sample (0.5 m) instead of all of them (0.25 m) */
+    const int32_t k = _grid_half ? 2 : 1;
+    const int32_t step = ROOM_GRID_STEP * k;
+    const int32_t nx = (ROOM_GRID_NX - 1) / k + 1, nz = (ROOM_GRID_NZ - 1) / k + 1;
     int32_t gx = _candle[0] - ROOM_GRID_X0, gz = _candle[2] - ROOM_GRID_Z0;
     if (gx < 0) gx = 0;
     if (gz < 0) gz = 0;
-    int32_t ix = gx / ROOM_GRID_STEP, iz = gz / ROOM_GRID_STEP;
-    if (ix > ROOM_GRID_NX - 2) ix = ROOM_GRID_NX - 2;
-    if (iz > ROOM_GRID_NZ - 2) iz = ROOM_GRID_NZ - 2;
-    int32_t fx = ((gx - ix * ROOM_GRID_STEP) * 256) / ROOM_GRID_STEP;
-    int32_t fz = ((gz - iz * ROOM_GRID_STEP) * 256) / ROOM_GRID_STEP;
+    int32_t ix = gx / step, iz = gz / step;
+    if (ix > nx - 2) ix = nx - 2;
+    if (iz > nz - 2) iz = nz - 2;
+    int32_t fx = ((gx - ix * step) * 256) / step;
+    int32_t fz = ((gz - iz * step) * 256) / step;
     if (fx > 256) fx = 256;
     if (fz > 256) fz = 256;
-    _vis_w[0] = (uint32_t)((256 - fx) * (256 - fz)) >> 8;
-    _vis_w[1] = (uint32_t)(fx * (256 - fz)) >> 8;
-    _vis_w[2] = (uint32_t)((256 - fx) * fz) >> 8;
-    _vis_w[3] = (uint32_t)(fx * fz) >> 8;
-    _vis_cell[0] = &room_candle_vis[(iz * ROOM_GRID_NX + ix) * ROOM_VIS_STRIDE];
-    _vis_cell[1] = _vis_cell[0] + ROOM_VIS_STRIDE;
-    _vis_cell[2] = _vis_cell[0] + ROOM_GRID_NX * ROOM_VIS_STRIDE;
-    _vis_cell[3] = _vis_cell[2] + ROOM_VIS_STRIDE;
+    const uint32_t w[4] = {
+        (uint32_t)((256 - fx) * (256 - fz)) >> 8, (uint32_t)(fx * (256 - fz)) >> 8,
+        (uint32_t)((256 - fx) * fz) >> 8, (uint32_t)(fx * fz) >> 8 };
+    const uint8_t *c0 = &room_candle_vis[(iz * k * ROOM_GRID_NX + ix * k) * ROOM_VIS_STRIDE];
+    const uint8_t *cell[4] = { c0, c0 + k * ROOM_VIS_STRIDE, c0 + k * ROOM_GRID_NX * ROOM_VIS_STRIDE,
+                               c0 + k * ROOM_GRID_NX * ROOM_VIS_STRIDE + k * ROOM_VIS_STRIDE };
+    /* layers: low, raised. Blend them by the eased raise; only one when the candle is still */
+    const uint32_t layer = ROOM_GRID_NX * ROOM_GRID_NZ * ROOM_VIS_STRIDE;
+    const uint32_t wh = (uint32_t)_rs, wl = 256 - wh;
+    _vis_n = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        if (wl != 0) { _vis_cell[_vis_n] = cell[i]; _vis_w[_vis_n++] = (w[i] * wl) >> 8; }
+        if (wh != 0) { _vis_cell[_vis_n] = cell[i] + layer; _vis_w[_vis_n++] = (w[i] * wh) >> 8; }
+    }
 }
 
 static inline uint32_t
@@ -412,8 +447,11 @@ _vis2(const uint8_t *cell, uint32_t v)
 static uint32_t
 _candle_at(uint32_t v)
 {
-    const uint32_t vis = _vis_w[0] * _vis2(_vis_cell[0], v) + _vis_w[1] * _vis2(_vis_cell[1], v) +
-                         _vis_w[2] * _vis2(_vis_cell[2], v) + _vis_w[3] * _vis2(_vis_cell[3], v);
+    uint32_t vis = _vis_w[0] * _vis2(_vis_cell[0], v) + _vis_w[1] * _vis2(_vis_cell[1], v) +
+                   _vis_w[2] * _vis2(_vis_cell[2], v) + _vis_w[3] * _vis2(_vis_cell[3], v);
+    if (_vis_n == 8)    /* only while the candle is being raised or lowered */
+        vis += _vis_w[4] * _vis2(_vis_cell[4], v) + _vis_w[5] * _vis2(_vis_cell[5], v) +
+               _vis_w[6] * _vis2(_vis_cell[6], v) + _vis_w[7] * _vis2(_vis_cell[7], v);
     if (vis == 0) return 0;
     const int16_t *p = &room_vert_pos[v * 3];
     const int32_t dx = _candle[0] - p[0], dy = _candle[1] - p[1], dz = _candle[2] - p[2];
@@ -484,18 +522,24 @@ _lit(uint32_t v)
  * at the forearm each frame), and by the ambient term. The flame is drawn with palette colours
  * at a higher VDP2 sprite priority so it escapes the x2/VDP2 halving: full brightness.
  */
-#define ARM_MAXV 40
+#define ARM_MAXV 64
 #define ARM_MAXQ 16
 #define FLAME_LAYERS 3
 #define FLAME_CRAM 0x100
 
 static int32_t _probe[6][3];                  /* ambient cube (+x,-x,+y,-y,+z,-z), Q12 light */
-static int32_t _armb[ARM_MAXV][3];            /* body-frame position, Q10 (right, up, forward) */
-static int32_t _armn[ARM_MAXV][3];            /* body-frame normal, Q12 */
+/* Two poses, held low and raised (C), with the same vertices and quads; each frame blends them
+ * by the eased raise. Box faces are culled per frame (which faces show changes with the pose). */
+static int32_t _armb[ARM_MAXV][3];            /* body-frame position this frame, Q10 (right, up, forward) */
+static int32_t _armn[ARM_MAXV][3];            /* body-frame normal this frame, Q12 */
+static int32_t _armb_p[2][ARM_MAXV][3];       /* the two poses */
+static int32_t _armn_p[2][ARM_MAXV][3];
 static uint8_t _armq[ARM_MAXQ][4];
 static uint8_t _armc[ARM_MAXQ][3];            /* colour, x1 5-bit */
+static int8_t _armqn[ARM_MAXQ][3];            /* box faces: axis normal (body frame); 0,0,0 = always drawn */
 static uint32_t _arm_nv, _arm_nq;
-static int32_t _arm_probe_b[3];               /* probe point, body frame Q10 */
+static int32_t _arm_probe_b[3];               /* probe point this frame, body frame Q10 */
+static int32_t _arm_probe_p[2][3];
 
 typedef struct {
     int16_vec2_t pts[4];
@@ -522,10 +566,10 @@ _arm_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d, const uint8_t *col)
     const uint32_t q = _arm_nq++;
     _armq[q][0] = (uint8_t)a; _armq[q][1] = (uint8_t)b; _armq[q][2] = (uint8_t)c; _armq[q][3] = (uint8_t)d;
     _armc[q][0] = col[0]; _armc[q][1] = col[1]; _armc[q][2] = col[2];
+    _armqn[q][0] = _armqn[q][1] = _armqn[q][2] = 0;
 }
 
-/* Axis-aligned box in the body frame; only faces that face the eye are kept (the arm never
- * moves relative to the eye, so this is decided once). */
+/* Axis-aligned box in the body frame, all six faces; _arm_update culls the ones facing away. */
 static void
 _arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const uint8_t *col)
 {
@@ -533,11 +577,7 @@ _arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const
     for (int k = 0; k < 3; k++) {
         for (int sgn = -1; sgn <= 1; sgn += 2) {
             const int u = (k + 1) % 3, v = (k + 2) % 3;
-            if (sgn * c[k] + h[k] >= 0.0 && sgn * c[k] > -h[k]) {
-                /* eye (origin) is on the outer side of this face only if sgn*(0 - (c+sgn*h)) > 0 */
-            }
             const double plane = c[k] + sgn * h[k];
-            if (sgn * (0.0 - plane) <= 0.0) continue;   /* eye behind this face: cull */
             uint32_t idx[4];
             const int su[4] = { -1, 1, 1, -1 }, sv[4] = { -1, -1, 1, 1 };
             for (int i = 0; i < 4; i++) {
@@ -549,6 +589,7 @@ _arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const
                 idx[i] = _arm_vert(p[0], p[1], p[2], n[0], n[1], n[2]);
             }
             _arm_quad(idx[0], idx[1], idx[2], idx[3], col);
+            _armqn[_arm_nq - 1][k] = (int8_t)sgn;
         }
     }
 }
@@ -562,18 +603,21 @@ _sqrt_init(double x)
     return r;
 }
 
+/* Build one pose: fy = flame height relative to the eye, ff = flame distance forward (metres). */
 static void
-_arm_init(void)
+_arm_build(double fy, double ff)
 {
     /* Base colours stay <= 8 here (<= 16 once doubled for x2/VDP2): above that the add-only
      * gouraud can't darken them fully, and in dim light all three channels clamp to the same
      * grey, losing any colour bleed. White reads as light grey in neutral light and brightens
      * towards full near the flame. */
     static const uint8_t sleeve[3] = { 8, 8, 8 }, flesh[3] = { 8, 6, 4 }, tallow[3] = { 8, 8, 6 };
-    const double fy = (ROOM_CANDLE_Y - EYE_Y) / 1024.0;        /* flame height relative to the eye */
+    _arm_nv = 0;
+    _arm_nq = 0;
 
-    /* forearm: diamond cross-section, only the top two faces (all that's ever seen) */
-    const double E[3] = { 0.36, fy - 0.26, 0.22 }, Wr[3] = { 0.18, fy - 0.11, 0.40 };
+    /* forearm: diamond cross-section, only the top two faces (all that's ever seen). The wrist
+     * follows the candle; the elbow rises less, so raising pivots the forearm up. */
+    const double E[3] = { 0.36, -0.36 + 0.4 * (fy + 0.10), ff - 0.23 }, Wr[3] = { 0.18, fy - 0.11, ff - 0.05 };
     double a[3] = { Wr[0] - E[0], Wr[1] - E[1], Wr[2] - E[2] };
     double al = _sqrt_init(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
     a[0] /= al; a[1] /= al; a[2] /= al;
@@ -596,12 +640,24 @@ _arm_init(void)
     _arm_quad(et, er, wr, wt, sleeve);
 
     /* hand: a flesh cube; candle: a tallow stick rising from it to the flame */
-    _arm_box(0.17, fy - 0.095, 0.445, 0.035, 0.035, 0.035, flesh);
-    _arm_box(0.17, fy - 0.035, 0.45, 0.010, 0.025, 0.010, tallow);
+    _arm_box(0.17, fy - 0.095, ff - 0.005, 0.035, 0.035, 0.035, flesh);
+    _arm_box(0.17, fy - 0.035, ff, 0.010, 0.025, 0.010, tallow);
 
     _arm_probe_b[0] = (int32_t)((E[0] + Wr[0]) * 512.0);        /* mid-forearm */
     _arm_probe_b[1] = (int32_t)((E[1] + Wr[1]) * 512.0);
     _arm_probe_b[2] = (int32_t)((E[2] + Wr[2]) * 512.0);
+}
+
+static void
+_arm_init(void)
+{
+    for (int p = 0; p < 2; p++) {
+        const int32_t y = p ? ROOM_CANDLE_Y_HI : ROOM_CANDLE_Y_LO, f = p ? ARM_FLAME_F_HI : ARM_FLAME_F_LO;
+        _arm_build((y - EYE_Y) / 1024.0, f / 1024.0);
+        memcpy(_armb_p[p], _armb, sizeof(_armb));
+        memcpy(_armn_p[p], _armn, sizeof(_armn));
+        memcpy(_arm_probe_p[p], _arm_probe_b, sizeof(_arm_probe_b));
+    }
 
     /* flame colours: outer orange, yellow, near-white core */
     volatile uint16_t * const cram = (volatile uint16_t *)VDP2_CRAM_ADDR(FLAME_CRAM);
@@ -671,6 +727,14 @@ static void
 _arm_update(void)
 {
     const int32_t s = _sin(_yaw), c = _cos(_yaw);
+    /* blend the two poses by the eased raise */
+    for (uint32_t i = 0; i < _arm_nv; i++)
+        for (uint32_t k = 0; k < 3; k++) {
+            _armb[i][k] = _armb_p[0][i][k] + ((_armb_p[1][i][k] - _armb_p[0][i][k]) * _rs) / 256;
+            _armn[i][k] = _armn_p[0][i][k] + ((_armn_p[1][i][k] - _armn_p[0][i][k]) * _rs) / 256;
+        }
+    for (uint32_t k = 0; k < 3; k++)
+        _arm_probe_b[k] = _arm_probe_p[0][k] + ((_arm_probe_p[1][k] - _arm_probe_p[0][k]) * _rs) / 256;
     int32_t w[3];
     _body_to_world(_arm_probe_b, s, c, w);
     _arm_probe(w);
@@ -711,6 +775,12 @@ _arm_update(void)
     for (uint32_t q = 0; q < _arm_nq; q++) {
         const uint8_t *qv = _armq[q];
         if (!ok[qv[0]] || !ok[qv[1]] || !ok[qv[2]] || !ok[qv[3]]) continue;
+        /* box faces: draw only if the eye (body origin) is in front of the face */
+        const int8_t *qn = _armqn[q];
+        if ((qn[0] | qn[1] | qn[2]) != 0) {
+            const int32_t *b0 = _armb[qv[0]];
+            if (qn[0] * b0[0] + qn[1] * b0[1] + qn[2] * b0[2] >= 0) continue;
+        }
         extra_t *x = &_extra[_n_extra++];
         uint8_t m2[3];
         for (uint32_t k = 0; k < 3; k++) m2[k] = (uint8_t)(_armc[q][k] * 2 > 31 ? 31 : _armc[q][k] * 2);

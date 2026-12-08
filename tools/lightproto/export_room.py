@@ -19,7 +19,10 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "saturn", "room", "gen")
 
 Q = 1024
-CANDLE_Y = 1.50            # the candle is held out just below eye level (in view)
+# Flame height: held low by default; C (held) raises it. Visibility is baked at both heights and
+# blended by how far the candle is raised.
+CANDLE_Y_LO = 1.35
+CANDLE_Y_HI = 1.65
 CANDLE_RADIUS = 0.06
 GRID_STEP = 0.25
 GRID_X0, GRID_Z0 = 0.0, 0.0
@@ -44,7 +47,7 @@ def carray(ctype, name, arr, per_line=16):
     return f"const {ctype} {name}[{len(arr)}] = {{\n{body}\n}};\n"
 
 
-def bake_visibility(world):
+def bake_visibility(world, candle_y):
     """Soft visibility (0..3) from each candle grid point to each vertex."""
     W, _, D = ROOM
     gx = int(round((W - GRID_X0) / GRID_STEP)) + 1
@@ -55,7 +58,7 @@ def bake_visibility(world):
     vis = np.zeros((gz, gx, nv), np.uint8)
     for iz in range(gz):
         for ix in range(gx):
-            c = np.array([GRID_X0 + ix * GRID_STEP, CANDLE_Y, GRID_Z0 + iz * GRID_STEP])
+            c = np.array([GRID_X0 + ix * GRID_STEP, candle_y, GRID_Z0 + iz * GRID_STEP])
             lp = c[None, None] + samples[:, None]            # (S,1,3)
             v = (lp - o[None]).reshape(-1, 3)
             dist = np.linalg.norm(v, axis=1)
@@ -155,8 +158,12 @@ def main():
     cl_axis = np.array([faces[k]["axis"] for k in cl_face], np.uint8)
     cl_sign = np.array([faces[k]["sign"] for k in cl_face], np.int8)
 
-    gx, gz, vis = bake_visibility(world)
-    stride, packed = pack2(vis)
+    # two layers, low then raised; the 0.5 m test grid is every other sample of this 0.25 m one
+    gx, gz, vis_lo = bake_visibility(world, CANDLE_Y_LO)
+    _, _, vis_hi = bake_visibility(world, CANDLE_Y_HI)
+    stride, packed_lo = pack2(vis_lo)
+    _, packed_hi = pack2(vis_hi)
+    packed = np.concatenate([packed_lo.ravel(), packed_hi.ravel()])
 
     r2 = CANDLE_RADIUS ** 2
     d2 = (np.arange(LUT_SIZE) + 0.5) / 64.0
@@ -216,7 +223,8 @@ def main():
                     ROOM_NUM_QUADS=np_, ROOM_NUM_OBSTACLES=len(OBSTACLES),
                     ROOM_W=round(ROOM[0] * Q), ROOM_H=round(ROOM[1] * Q), ROOM_D=round(ROOM[2] * Q),
                     ROOM_PLAYER_RADIUS=round(PLAYER_RADIUS * Q),
-                    ROOM_CANDLE_Y=round(CANDLE_Y * Q), ROOM_GRID_X0=round(GRID_X0 * Q),
+                    ROOM_CANDLE_Y_LO=round(CANDLE_Y_LO * Q), ROOM_CANDLE_Y_HI=round(CANDLE_Y_HI * Q),
+                    ROOM_GRID_X0=round(GRID_X0 * Q),
                     ROOM_GRID_Z0=round(GRID_Z0 * Q), ROOM_GRID_STEP=round(GRID_STEP * Q),
                     ROOM_GRID_NX=gx, ROOM_GRID_NZ=gz, ROOM_VIS_STRIDE=stride, ROOM_FALLOFF_SIZE=LUT_SIZE,
                     ROOM_TEX_BYTES=int(tex.size * 2))

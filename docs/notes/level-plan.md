@@ -2,7 +2,7 @@
 
 This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The steps are in order; each one ends with something running on the Saturn.
 
-## 1. Raise the candle with C (in the current room)
+## 1. Raise the candle with C (in the current room): done 2026-12-08
 - **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it (decided 2026-12-08) to **1.65 m**, just above the eye, and a little further forward (0.42 → 0.50 m). It eases up and down over ~0.25 s (smoothstep).
 - **Arm:** the forearm pivots at the elbow, and the hand, candle and flame lerp between two poses. Arm faces are culled each frame rather than once at init (16 faces, so it's cheap).
 - **Light:** the candle position follows the raise. The visibility grid gets two layers (low, raised), blended by the raise amount, so shadows move as you lift it. A raised candle throws light up the walls and casts longer shadows from furniture across the floor.
@@ -56,6 +56,4 @@ The prototype's export becomes the real one.
 - Stairs are smooth, like a ramp: no step bob.
 - 24 texels/m for now, exposed as a build setting in step 3.
 - The stair above Scrooge's floor is walkable part way, then blocked, leaving a dark stretch beyond the candle.
-
-## Open
-- What blocks the stair (an invisible stop, or something in the fiction such as lumber stacked on the treads)? Does the dark stretch need to become a proper corridor on the second floor in the map?
+- What blocks it: a hole in the stair itself (impassable disrepair, decided 2026-12-08). Steps 6–8 of that flight have rotted away in the map, and the walk mesh stops on the 5th tread.

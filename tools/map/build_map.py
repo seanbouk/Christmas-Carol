@@ -562,12 +562,15 @@ place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), 10.0, -1, C
 RISE_N = 10
 
 
-def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection):
+def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()):
+    """broken: step indices that have rotted away (no tread, no riser, a hole in the soffit)."""
     n = RISE_N
     run = (y_top - y_bottom) / n
     rise = (z_top - z_bottom) / n
     d = 1 if y_top > y_bottom else -1
     for s in range(n):
+        if s in broken:
+            continue
         ya = y_bottom + run * s
         yb = ya + run
         zr0, zr1 = z_bottom + rise * s, z_bottom + rise * (s + 1)
@@ -577,13 +580,25 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection):
     for xs, nm in ((x0 - 0.035, "wall string"), (x1, "well string")):
         pts = [(y_bottom, z_bottom - 0.05), (y_top, z_top - 0.05), (y_top, z_top + 0.16), (y_bottom, z_bottom + 0.16)]
         prism(f"{name} {nm}", pts, "x", xs, xs + 0.035, M["panel"], collection)
-    sp = [(y_bottom, z_bottom - 0.20), (y_top, z_top - 0.20), (y_top, z_top - 0.05), (y_bottom, z_bottom - 0.05)]
-    prism(f"{name} soffit", sp, "x", x0, x1, M["ceiling"], collection)
+    # plastered soffit, in pieces either side of any hole
+    spans = [(0, n)]
+    if broken:
+        b0, b1 = min(broken), max(broken) + 1
+        spans = [(0, b0), (b1, n)]
+    for (k0, k1) in spans:
+        if k1 <= k0:
+            continue
+        ya, yb = y_bottom + run * k0, y_bottom + run * k1
+        za, zb = z_bottom + rise * k0, z_bottom + rise * k1
+        sp = [(ya, za - 0.20), (yb, zb - 0.20), (yb, zb - 0.05), (ya, za - 0.05)]
+        prism(f"{name} soffit", sp, "x", x0, x1, M["ceiling"], collection)
     # balusters on the well side, one per tread, and the mahogany handrail
     well_x = x1 - 0.06 if x1 < 2.1 else x0 + 0.06
     prof = [(0.0, 0.022), (0.10, 0.022), (0.12, 0.016), (0.30, 0.026), (0.42, 0.030), (0.52, 0.018),
             (0.80, 0.014), (0.86, 0.020), (0.90, 0.020)]
     for s in range(n):
+        if s in broken:
+            continue
         y = y_bottom + run * (s + 0.5)
         z = z_bottom + rise * (s + 1)
         lathe(f"{name} baluster {s}", well_x, y, z, prof, M["mahog"], collection)
@@ -599,7 +614,9 @@ def newel(name, x, y, z, collection):
 
 for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
     c = C_STAIR
-    flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, 8.50, lo, zm, c)
+    # the stair above Scrooge's floor has rotted through: steps 6-8 are gone (impassable)
+    flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, 8.50, lo, zm, c,
+           broken=(5, 6, 7) if label_ == "first" else ())
     box(f"Half landing {label_}", 0.225, 8.50, zm - 0.20, 3.925, 9.775, zm, M["structure"], c)
     plane(f"Half landing {label_} boards", "z", zm + 0.002, 0.225, 3.925, 8.50, 9.775, +1, M["boards"], c)
     flight(f"Flight {label_} B", WELL_X1, 3.925, 8.50, LAND_Y, zm, hi, c)
@@ -612,6 +629,20 @@ for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
         lathe(f"Half landing {label_} baluster {k}", WELL_X0 + 0.06 + k * 0.08, 8.52, zm,
               [(0.0, 0.016), (0.40, 0.024), (0.85, 0.014), (0.90, 0.018)], M["mahog"], c)
     box(f"Half landing {label_} rail", WELL_X0, 8.48, zm + 0.90, WELL_X1, 8.56, zm + 0.965, M["mahog"], c)
+
+# disrepair on the upper flight: one tread still hangs by its wall end into the hole; jagged stubs
+# of two others stay on the wall string
+_run, _rise = (8.50 - LAND_Y) / RISE_N, (HALF2 - F0) / RISE_N
+_y5, _z5 = LAND_Y + _run * 5, F0 + _rise * 6
+hexa("Flight first A broken tread (hanging)",
+     [(0.225, _y5, _z5 - 0.03), (0.225, _y5 + _run, _z5 - 0.03), (1.30, _y5 + _run + 0.05, _z5 - 0.55),
+      (1.30, _y5 + 0.05, _z5 - 0.55),
+      (0.225, _y5, _z5), (0.225, _y5 + _run, _z5), (1.30, _y5 + _run + 0.05, _z5 - 0.52),
+      (1.30, _y5 + 0.05, _z5 - 0.52)], M["oak"], C_STAIR)
+for k, (s_, w_) in enumerate(((6, 0.22), (7, 0.12))):
+    ya = LAND_Y + _run * s_
+    za = F0 + _rise * (s_ + 1)
+    box(f"Flight first A splintered stub {k}", 0.225, ya, za - 0.03, 0.225 + w_, ya + _run * 0.8, za, M["oak"], C_STAIR)
 
 # ------------------------------------------------------------------ sitting-room fireplace (right party wall)
 FX = 7.775                   # wall face
@@ -1009,6 +1040,7 @@ ROUTE = [  # name, eye position, look-at target
     ("03 foot of the stairs", (1.15, 5.15, 1.60), (1.05, 9.0, 2.6)),
     ("04 half-landing", (1.10, 9.30, HALF1 + 1.60), (3.0, 6.0, F0 + 1.0)),
     ("05 landing, Scrooge's door", (3.20, 5.60, F0 + 1.60), (1.10, 4.90, F0 + 1.15)),
+    ("05b the rotten stair up", (1.15, 6.55, F0 + 0.66 + 1.60), (1.00, 8.6, F0 + 1.0)),
     ("06 lobby", (1.10, 4.55, F0 + 1.60), (2.40, 3.50, F0 + 1.10)),
     ("07 sitting-room from the door", (2.80, 4.10, F0 + 1.60), (7.60, 2.50, F0 + 0.80)),
     ("08 by the fire", (5.40, 1.00, F0 + 1.50), (7.20, 3.40, F0 + 0.80)),
