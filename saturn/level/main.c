@@ -31,14 +31,20 @@
 #define NQ LEVEL_NUM_QUADS
 #define NF LEVEL_NUM_FACES
 
-#define MAXQ_DRAW 720              /* quads drawn per frame at most (command list, gouraud tables) */
+#define MAXQ_DRAW 880              /* VDP1 commands per frame at most (quads and pieces of split quads) */
+#define SPLIT_PX 300               /* a quad wider or taller than this on screen is drawn in pieces */
+#define PIECE_PX 160               /* ... of about this size */
+#define SPLIT_BANDS 6              /* ... bands of texture rows */
+#define SPLIT_FLAT 4               /* ... untextured quads: 4 x 4 */
+#define SPLIT_MAX 8
 #define ORDER_SYSTEM_CLIP 0
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
 #define CMDT_COUNT (MAXQ_DRAW + 3 + 16 + 3)
-#define LEVEL_TEX_AREA (((LEVEL_TEX_BYTES + 0x7FFF) & ~0x7FFF) + 0x8000)
+#define LEVEL_TEX_AREA (((LEVEL_TEX_TOTAL + 0x7FFF) & ~0x7FFF) + 0x8000)
 
 #define NBUCKETS 256
+#define TRIM_BIAS (4 * 307)        /* trim (skirting, frames) sorts 0.3 m nearer than it is */
 #define BUCKET_SHIFT 6             /* Q10 z >> 6 -> 1/16 m buckets, 16 m deep */
 
 #define ARM_FLAME_R_LO 174
@@ -93,6 +99,7 @@ static volatile uint32_t _vblanks;
 static volatile uint32_t _vb_total;
 static bool _double;
 static uint32_t _t_xform, _t_build, _t_emit, _t_wait, _t_vwait;
+static uint32_t _n_split, _n_splitnear, _n_pieces;   /* split quads this frame (near-plane ones), pieces drawn */
 
 /* camera */
 static int32_t _cam_x, _cam_y, _cam_z;   /* eye, Q10 */
@@ -126,6 +133,7 @@ static void _vblank_in_handler(void *work);
 static void _vblank_out_handler(void *work);
 static void _init_vdp1(void);
 static void _emit(void);
+static uint32_t _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh);
 static void _set_double(bool on);
 static void _arm_init(void);
 static void _arm_update(void);
@@ -235,6 +243,17 @@ _update_camera(uint32_t dt)
         _wp = (uint32_t)r[6];
         _floor_y = _cam_y - EYE_H;
     }
+#ifdef HOLD_WP
+    {   /* test builds: stand in the middle of a walk polygon, facing HOLD_YAW */
+        const int16_t *pp = &level_wp_xz[level_wp_vstart[HOLD_WP] * 2];
+        const uint32_t n = level_wp_vstart[HOLD_WP + 1] - level_wp_vstart[HOLD_WP];
+        int32_t sx = 0, sz = 0;
+        for (uint32_t i = 0; i < n; i++) { sx += pp[i * 2]; sz += pp[i * 2 + 1]; }
+        _cam_x = sx / (int32_t)n; _cam_z = sz / (int32_t)n; _wp = HOLD_WP;
+        _floor_y = _wp_floor(_wp, _cam_x, _cam_z); _cam_y = _floor_y + EYE_H;
+        _yaw = HOLD_YAW; _pitch = PITCH_MANUAL; _manual = true;
+    }
+#endif
     _yaw &= 1023;
 
     _ps16 = _sin(_pitch) * 4;
@@ -476,16 +495,28 @@ _transform(void)
     }
 }
 
-static void
-_view_xy(uint32_t v, int32_t *x, int32_t *y)
-{
-    const int16_t *p = &level_vert_pos[v * 3];
-    const int32_t dx = p[0] - _cam_x, dy = p[1] - _cam_y, dz = p[2] - _cam_z;
-    *x = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
-    *y = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
-}
 
 #define QV_NEAR 0x8000
+
+/* A quad across the near plane: is it wholly outside one side of the view? The side planes pass
+ * through the eye, so the test holds for corners behind it too. */
+static bool
+_quad_outside(const uint16_t *qv)
+{
+    uint32_t out_l = 0, out_r = 0, out_t = 0, out_b = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        const int16_t *p = &level_vert_pos[qv[i] * 3];
+        const int32_t dx = p[0] - _cam_x, dy = p[1] - _cam_y, dz = p[2] - _cam_z;
+        const int32_t x = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
+        const int32_t y = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
+        const int32_t z = _v[qv[i]].z;
+        out_l += x * FOCAL < -z * (SCREEN_W / 2);
+        out_r += x * FOCAL > z * (SCREEN_W / 2);
+        out_t += y * FOCAL > z * (SCREEN_H / 2);
+        out_b += y * FOCAL < -z * (SCREEN_H / 2);
+    }
+    return out_l == 4 || out_r == 4 || out_t == 4 || out_b == 4;
+}
 static uint16_t _vq[MAXQ_DRAW];
 
 __attribute__((noinline)) static uint32_t
@@ -517,8 +548,20 @@ _build_quads(void)
                     (a->sy < -SCREEN_H / 2 && b->sy < -SCREEN_H / 2 && c->sy < -SCREEN_H / 2 && d->sy < -SCREEN_H / 2) ||
                     (a->sy > SCREEN_H / 2 && b->sy > SCREEN_H / 2 && c->sy > SCREEN_H / 2 && d->sy > SCREEN_H / 2))
                     continue;
+    #ifdef SKIPBIG
+                {
+                    int32_t x0 = a->sx, x1 = a->sx;
+                    const vtx_t *cs[3] = { b, c, d };
+                    for (uint32_t k = 0; k < 3; k++) { if (cs[k]->sx < x0) x0 = cs[k]->sx; if (cs[k]->sx > x1) x1 = cs[k]->sx; }
+                    if (x1 - x0 > 400) continue;
+                }
+#endif
                 _vq[nq++] = (uint16_t)q;
             } else {
+#ifdef SKIPBIG
+                continue;
+#endif
+                if (_quad_outside(qv)) continue;      /* across the near plane but out of view */
                 _vq[nq++] = (uint16_t)(q | QV_NEAR);
             }
             if (a->lit != tag) { a->lit = tag; _need[nn++] = qv[0]; }
@@ -532,20 +575,45 @@ _build_quads(void)
     _n_need = nn;
     _light_needed();
 
-    /* 3. VDP1 commands + gouraud tables, straight into their slots; depth buckets */
+    /* 3. VDP1 commands + gouraud tables, straight into their slots; depth buckets. A quad that's
+     * near the camera or big on screen is drawn as pieces (see _split_quad). */
     for (uint32_t b = 0; b < NBUCKETS; b++) _bucket_head[b] = 0xFFFF;
     _gouraud_half ^= 1;
     _grda0 = ((((uintptr_t)_vram.gouraud_base) >> 3) & 0xFFFF) + (_gouraud_half ? 1024 : 0);
     const uint8_t * const colours = _double ? _qcol2 : level_quad_colour;
-    uint32_t *cw = (uint32_t *)&_cmdt_list->cmdts[ORDER_FIRST_QUAD];
-    uint32_t *gw = (uint32_t *)_gouraud;
-    for (uint32_t n = 0; n < nq; n++, cw += 8, gw += 2) {
+    uint32_t ns = 0;                                  /* command slots used */
+    _n_split = _n_splitnear = _n_pieces = 0;
+    for (uint32_t n = 0; n < nq && ns < MAXQ_DRAW; n++) {
         const uint32_t q = _vq[n] & ~QV_NEAR;
         const uint16_t *qv = &level_quad_verts[q * 4];
         const uint8_t *m = &colours[q * 3];
+        const vtx_t *a = &_v[qv[0]], *b = &_v[qv[1]], *c = &_v[qv[2]], *d = &_v[qv[3]];
+        bool split = (_vq[n] & QV_NEAR) != 0;
+        int32_t bw = 0, bh = 0;                       /* screen size (unknown for near quads) */
+        if (!split) {
+            int32_t x0 = a->sx, x1 = a->sx, y0 = a->sy, y1 = a->sy;
+            const vtx_t *cs[3] = { b, c, d };
+            for (uint32_t k = 0; k < 3; k++) {
+                if (cs[k]->sx < x0) x0 = cs[k]->sx; else if (cs[k]->sx > x1) x1 = cs[k]->sx;
+                if (cs[k]->sy < y0) y0 = cs[k]->sy; else if (cs[k]->sy > y1) y1 = cs[k]->sy;
+            }
+            bw = x1 - x0;
+            bh = y1 - y0;
+            split = (bw > SPLIT_PX) || (bh > SPLIT_PX);
+        }
+        if (split && ns + 4 < MAXQ_DRAW) {
+            const uint32_t before = ns;
+            _n_split++;
+            if (bw == 0) _n_splitnear++;
+            ns = _split_quad(q, m, ns, bw, bh);
+            _n_pieces += ns - before;
+            continue;
+        }
+        if (_vq[n] & QV_NEAR) continue;               /* no room left to split it: skip */
+        uint32_t *cw = (uint32_t *)&_cmdt_list->cmdts[ORDER_FIRST_QUAD + ns];
+        uint32_t *gw = (uint32_t *)&_gouraud[ns];
         const uint8_t *g0 = _g_lut[m[0]], *g1 = _g_lut[m[1]], *g2 = _g_lut[m[2]];
         const uint32_t tw = level_quad_tex[q];
-        uint32_t zsum;
         if (tw != 0xFFFFFFFFu) {
             cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
             cw[1] = (_w_tex_pmod << 16) | 0x8000u;
@@ -555,55 +623,161 @@ _build_quads(void)
             cw[1] = (_w_poly_pmod << 16) | 0x8000u | ((uint32_t)m[2] << 10) | ((uint32_t)m[1] << 5) | m[0];
             cw[2] = 0;
         }
-        cw[7] = (_grda0 + n) << 16;
-        if ((_vq[n] & QV_NEAR) == 0) {
-            const vtx_t *a = &_v[qv[0]], *b = &_v[qv[1]], *c = &_v[qv[2]], *d = &_v[qv[3]];
-            cw[3] = a->sxy; cw[4] = b->sxy; cw[5] = c->sxy; cw[6] = d->sxy;
+        cw[7] = (_grda0 + ns) << 16;
+        cw[3] = a->sxy; cw[4] = b->sxy; cw[5] = c->sxy; cw[6] = d->sxy;
 #define GC(t) (0x8000u | ((uint32_t)g2[(t)->scale[2]] << 10) | ((uint32_t)g1[(t)->scale[1]] << 5) | g0[(t)->scale[0]])
-            gw[0] = (GC(a) << 16) | GC(b);
-            gw[1] = (GC(c) << 16) | GC(d);
+        gw[0] = (GC(a) << 16) | GC(b);
+        gw[1] = (GC(c) << 16) | GC(d);
 #undef GC
-            zsum = (uint32_t)(a->z + b->z + c->z + d->z);
-        } else {
-            uint16_t g[4];
-            int16_t *pts = (int16_t *)&cw[3];
-            zsum = 0;
-            for (uint32_t i = 0; i < 4; i++) {
-                const vtx_t *t = &_v[qv[i]];
-                if (t->z >= NEAR_Z) {
-                    pts[i * 2] = t->sx;
-                    pts[i * 2 + 1] = t->sy;
-                    g[i] = _gouraud_colour(t->scale, m);
-                    zsum += (uint32_t)t->z;
+        uint32_t zsum = (uint32_t)(a->z + b->z + c->z + d->z);
+        if (level_quad_trim[q]) zsum = zsum > TRIM_BIAS ? zsum - TRIM_BIAS : 0;   /* after the wall behind it */
+        uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
+        if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+        _qnext[ns] = _bucket_head[bk];
+        _bucket_head[bk] = (uint16_t)ns;
+        ns++;
+    }
+    return ns;
+}
+
+/* A quad near the camera or big on screen, drawn as a grid of pieces: one per 8-texel column
+ * (from the texture's column copies) by bands of rows, each placed exactly in view space. Pieces
+ * off screen are dropped, and the near plane is handled per piece, so the VDP1 never plots a
+ * huge, mostly off-screen polygon (it pays for every pixel, on screen or not). */
+static uint32_t
+_split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
+{
+    const uint16_t *qv = &level_quad_verts[q * 4];
+    const uint32_t tw = level_quad_tex[q], cwd = level_quad_col[q];
+    const bool textured = tw != 0xFFFFFFFFu;
+    const uint32_t W = textured ? ((tw >> 8) & 0x3F) * 8 : 0, H = textured ? (tw & 0xFF) : 0;
+    /* pieces of about PIECE_PX; a quad across the near plane (bw = 0) gets the finest split */
+    const bool near = bw == 0;
+    uint32_t want_c = near ? 4 : (uint32_t)(bw / PIECE_PX) + 1;
+    uint32_t want_b = near ? 4 : (uint32_t)(bh / PIECE_PX) + 1;
+    if (want_b > SPLIT_BANDS) want_b = SPLIT_BANDS;
+    uint32_t nc, nb;
+    if (textured) {
+        nc = (cwd && want_c > 1) ? W / 8 : 1;          /* columns come in 8-texel steps */
+        nb = H < want_b ? H : want_b;
+    } else {
+        nc = want_c > SPLIT_FLAT ? SPLIT_FLAT : want_c;
+        nb = want_b > SPLIT_FLAT ? SPLIT_FLAT : want_b;
+    }
+    if (nb < 1) nb = 1;
+    /* corners in view space (A, B, C, D = (0,0), (1,0), (1,1), (0,1) in u, v) */
+    int32_t cv[4][3];
+    for (uint32_t i = 0; i < 4; i++) {
+        const int16_t *p = &level_vert_pos[qv[i] * 3];
+        const int32_t dx = p[0] - _cam_x, dy = p[1] - _cam_y, dz = p[2] - _cam_z;
+        cv[i][0] = (_m[0][0] * dx + _m[0][2] * dz) >> 16;
+        cv[i][1] = (_m[1][0] * dx + _m[1][1] * dy + _m[1][2] * dz) >> 16;
+        cv[i][2] = (_m[2][0] * dx + _m[2][1] * dy + _m[2][2] * dz) >> 16;
+    }
+    const uint8_t *s0 = _v[qv[0]].scale, *s1 = _v[qv[1]].scale, *s2 = _v[qv[2]].scale, *s3 = _v[qv[3]].scale;
+    /* grid points: view position, screen position, light scale */
+    static int32_t gx[SPLIT_MAX + 1][SPLIT_MAX + 1], gy[SPLIT_MAX + 1][SPLIT_MAX + 1], gz[SPLIT_MAX + 1][SPLIT_MAX + 1];
+    static int16_t px[SPLIT_MAX + 1][SPLIT_MAX + 1], py[SPLIT_MAX + 1][SPLIT_MAX + 1];
+    static uint8_t gs[SPLIT_MAX + 1][SPLIT_MAX + 1][3];
+    uint32_t rows[SPLIT_MAX + 1];
+    for (uint32_t j = 0; j <= nb; j++) rows[j] = textured ? (H * j) / nb : j;
+    for (uint32_t j = 0; j <= nb; j++) {
+        const int32_t v = textured ? (int32_t)((rows[j] * 256) / H) : (int32_t)((j * 256) / nb);   /* Q8 */
+        for (uint32_t i = 0; i <= nc; i++) {
+            const int32_t u = (int32_t)((i * 256) / nc);
+            for (uint32_t k = 0; k < 3; k++) {
+                /* planar quad: P = A + (B - A) u + (D - A) v */
+                const int32_t val = cv[0][k] + (((cv[1][k] - cv[0][k]) * u + (cv[3][k] - cv[0][k]) * v) / 256);
+                if (k == 0) gx[j][i] = val; else if (k == 1) gy[j][i] = val; else gz[j][i] = val;
+            }
+            const int32_t z = gz[j][i];
+            if (z >= NEAR_Z) {
+                cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+                const int32_t inv = (int32_t)cpu_divu_quotient_get();
+                px[j][i] = _clampc((gx[j][i] * inv) >> 16);
+                py[j][i] = _clampc(-((gy[j][i] * inv) >> 16));
+            }
+            for (uint32_t k = 0; k < 3; k++) {
+                const int32_t top = s0[k] + (((int32_t)s1[k] - s0[k]) * u) / 256;
+                const int32_t bot = s3[k] + (((int32_t)s2[k] - s3[k]) * u) / 256;
+                gs[j][i][k] = (uint8_t)(top + ((bot - top) * v) / 256);
+            }
+        }
+    }
+    for (uint32_t j = 0; j < nb; j++) {
+        for (uint32_t i = 0; i < nc && ns < MAXQ_DRAW; i++) {
+            const uint32_t ci[4] = { i, i + 1, i + 1, i }, cj[4] = { j, j, j + 1, j + 1 };
+            uint32_t behind = 0;
+            for (uint32_t k = 0; k < 4; k++) behind += gz[cj[k]][ci[k]] < NEAR_Z;
+            if (behind == 4) continue;
+            int16_t sx[4], sy[4];
+            uint8_t sc[4][3];
+            int32_t zsum = 0;
+            for (uint32_t k = 0; k < 4; k++) {
+                const uint32_t a = cj[k], b = ci[k];
+                if (gz[a][b] >= NEAR_Z) {
+                    sx[k] = px[a][b];
+                    sy[k] = py[a][b];
+                    sc[k][0] = gs[a][b][0]; sc[k][1] = gs[a][b][1]; sc[k][2] = gs[a][b][2];
+                    zsum += gz[a][b];
                 } else {
-                    uint32_t wi = qv[(i + 1) & 3];
-                    if (_v[wi].z < NEAR_Z) wi = qv[(i + 3) & 3];
-                    if (_v[wi].z < NEAR_Z) wi = qv[(i + 2) & 3];
-                    const vtx_t *w = &_v[wi];
-                    int32_t tx, ty, wx, wy;
-                    _view_xy(qv[i], &tx, &ty);
-                    _view_xy(wi, &wx, &wy);
-                    const int32_t tq = ((NEAR_Z - t->z) * 4096) / (w->z - t->z);
-                    const int32_t x = tx + ((wx - tx) * tq) / 4096;
-                    const int32_t y = ty + ((wy - ty) * tq) / 4096;
-                    pts[i * 2] = _clampc((x * FOCAL) / NEAR_Z);
-                    pts[i * 2 + 1] = _clampc(-(y * FOCAL) / NEAR_Z);
-                    uint8_t s3[3];
-                    for (uint32_t k = 0; k < 3; k++)
-                        s3[k] = (uint8_t)(t->scale[k] + (((int32_t)w->scale[k] - t->scale[k]) * tq) / 4096);
-                    g[i] = _gouraud_colour(s3, m);
+                    /* behind the near plane: slide along a piece edge towards a corner in front */
+                    uint32_t w = (k + 1) & 3;
+                    if (gz[cj[w]][ci[w]] < NEAR_Z) w = (k + 3) & 3;
+                    if (gz[cj[w]][ci[w]] < NEAR_Z) w = (k + 2) & 3;
+                    const uint32_t wa = cj[w], wb = ci[w];
+                    const int32_t tq = ((NEAR_Z - gz[a][b]) * 4096) / (gz[wa][wb] - gz[a][b]);
+                    const int32_t x = gx[a][b] + ((gx[wa][wb] - gx[a][b]) * tq) / 4096;
+                    const int32_t y = gy[a][b] + ((gy[wa][wb] - gy[a][b]) * tq) / 4096;
+                    sx[k] = _clampc((x * FOCAL) / NEAR_Z);
+                    sy[k] = _clampc(-(y * FOCAL) / NEAR_Z);
+                    for (uint32_t t = 0; t < 3; t++)
+                        sc[k][t] = (uint8_t)(gs[a][b][t] + (((int32_t)gs[wa][wb][t] - gs[a][b][t]) * tq) / 4096);
                     zsum += NEAR_Z;
                 }
             }
-            gw[0] = ((uint32_t)g[0] << 16) | g[1];
-            gw[1] = ((uint32_t)g[2] << 16) | g[3];
+            if ((sx[0] < -SCREEN_W / 2 && sx[1] < -SCREEN_W / 2 && sx[2] < -SCREEN_W / 2 && sx[3] < -SCREEN_W / 2) ||
+                (sx[0] > SCREEN_W / 2 && sx[1] > SCREEN_W / 2 && sx[2] > SCREEN_W / 2 && sx[3] > SCREEN_W / 2) ||
+                (sy[0] < -SCREEN_H / 2 && sy[1] < -SCREEN_H / 2 && sy[2] < -SCREEN_H / 2 && sy[3] < -SCREEN_H / 2) ||
+                (sy[0] > SCREEN_H / 2 && sy[1] > SCREEN_H / 2 && sy[2] > SCREEN_H / 2 && sy[3] > SCREEN_H / 2))
+                continue;
+            uint32_t *cw = (uint32_t *)&_cmdt_list->cmdts[ORDER_FIRST_QUAD + ns];
+            uint32_t *gw = (uint32_t *)&_gouraud[ns];
+            if (textured) {
+                const uint32_t r0 = rows[j], r1 = rows[j + 1];
+                cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
+                cw[1] = (_w_tex_pmod << 16) | 0x8000u;
+                if (cwd) {
+                    /* column i of the column copies: (i x strip rows + start row + r0) rows of 8 texels */
+                    const uint32_t srca = (cwd >> 16) + 2 * (i * ((cwd >> 8) & 0xFF) + (cwd & 0xFF) + r0);
+                    cw[2] = ((srca + _tex_srca0) << 16) | (1u << 8) | (r1 - r0);
+                } else {
+                    const uint32_t srca = (tw >> 16) + (r0 * W * 2) / 8;
+                    cw[2] = ((srca + _tex_srca0) << 16) | (tw & 0x3F00u) | (r1 - r0);
+                }
+            } else {
+                cw[0] = (_w_poly_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
+                cw[1] = (_w_poly_pmod << 16) | 0x8000u | ((uint32_t)m[2] << 10) | ((uint32_t)m[1] << 5) | m[0];
+                cw[2] = 0;
+            }
+            cw[3] = ((uint32_t)(uint16_t)sx[0] << 16) | (uint16_t)sy[0];
+            cw[4] = ((uint32_t)(uint16_t)sx[1] << 16) | (uint16_t)sy[1];
+            cw[5] = ((uint32_t)(uint16_t)sx[2] << 16) | (uint16_t)sy[2];
+            cw[6] = ((uint32_t)(uint16_t)sx[3] << 16) | (uint16_t)sy[3];
+            cw[7] = (_grda0 + ns) << 16;
+            gw[0] = ((uint32_t)_gouraud_colour(sc[0], m) << 16) | _gouraud_colour(sc[1], m);
+            gw[1] = ((uint32_t)_gouraud_colour(sc[2], m) << 16) | _gouraud_colour(sc[3], m);
+            uint32_t zs = (uint32_t)zsum;
+            if (level_quad_trim[q]) zs = zs > TRIM_BIAS ? zs - TRIM_BIAS : 0;
+            uint32_t bk = zs >> (2 + BUCKET_SHIFT);
+            if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+            _qnext[ns] = _bucket_head[bk];
+            _bucket_head[bk] = (uint16_t)ns;
+            ns++;
         }
-        uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
-        if (bk >= NBUCKETS) bk = NBUCKETS - 1;
-        _qnext[n] = _bucket_head[bk];
-        _bucket_head[bk] = (uint16_t)n;
     }
-    return nq;
+    return ns;
+
 }
 
 /* ---------------------------------------------------------------- main */
@@ -703,11 +877,11 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu  candle %s (hold C)\n",
+                         "walk poly %lu level %lu  candle %s (hold C)\nsplit %lu (near %lu) pieces %lu\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp],
-                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"));
+                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _n_split, _n_splitnear, _n_pieces);
             dbgio_flush();
         }
 
@@ -1082,11 +1256,27 @@ _init_vdp1(void)
     vdp1_vram_partitions_get(&_vram);
 
     /* upload every quad's texture once; they never change */
-    _Static_assert(LEVEL_TEX_BYTES <= LEVEL_TEX_AREA, "textures exceed the VDP1 texture area");
+    _Static_assert(LEVEL_TEX_TOTAL <= LEVEL_TEX_AREA, "textures exceed the VDP1 texture area");
     memcpy(_vram.texture_base, level_tex, LEVEL_TEX_BYTES);
+    /* column copies of the strips (8 texels wide, one after another), for splitting near quads */
+    for (uint32_t k = 0; k < LEVEL_NUM_COLSTRIPS; k++) {
+        const uint32_t *cs = &level_colstrip[k * 4];
+        const uint16_t *src = &level_tex[cs[0]];
+        const uint32_t w = cs[1], rows = cs[2];
+        volatile uint16_t *dst = (volatile uint16_t *)_vram.texture_base + cs[3];
+        for (uint32_t c = 0; c < w / 8; c++)
+            for (uint32_t r = 0; r < rows; r++)
+                for (uint32_t x = 0; x < 8; x++)
+                    *dst++ = src[r * w + c * 8 + x];
+    }
     _tex_srca0 = (((uintptr_t)_vram.texture_base) >> 3) & 0xFFFF;
 
-    _cmdt_list = vdp1_cmdt_list_alloc(CMDT_COUNT);
+    /* our own list: libyaul's allocator draws from a small fixed pool */
+    static vdp1_cmdt_t cmdt_buf[CMDT_COUNT] __aligned(32);
+    static vdp1_cmdt_list_t cmdt_list;
+    cmdt_list.cmdts = cmdt_buf;
+    cmdt_list.count = 0;
+    _cmdt_list = &cmdt_list;
     memset(&_cmdt_list->cmdts[0], 0, sizeof(vdp1_cmdt_t) * CMDT_COUNT);
     vdp1_cmdt_t *cmdts = &_cmdt_list->cmdts[0];
     vdp1_cmdt_system_clip_coord_set(&cmdts[ORDER_SYSTEM_CLIP]);

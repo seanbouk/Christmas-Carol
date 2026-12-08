@@ -29,6 +29,7 @@ os.makedirs(OUT, exist_ok=True)
 CFG = json.load(open(os.path.join(HERE, "level.json")))
 DENSITY = float(CFG["density"])
 FLAT = set(CFG["flat"])
+MIN_MEAN = float(CFG.get("min_mean", 0.12))   # darkest a textured material's mean albedo may be
 TEX_K = 22.0                     # texel5 = albedo * TEX_K, as the room (tools/lightproto/run.py)
 Q = 1024                         # positions Q10
 GRID = 0.8
@@ -114,7 +115,11 @@ def mat_image(name, period):
         px = max(8, int(round(period * DENSITY * 4)))
         im = im.resize((px, px), Image.LANCZOS)
         a = (np.asarray(im, np.float64) / 255.0) ** 2.2
-        img_cache[key] = a[::-1]           # row 0 = v 0 (Blender's v runs up)
+        # 5-bit texels can't show detail in very dark materials (door paint averages ~1/31), so
+        # lift them to a minimum mean brightness; per-material gains in level.json override this
+        luma = float((a.reshape(-1, 3) @ np.array([0.3, 0.59, 0.11])).mean())
+        gain = CFG.get("gain", {}).get(name, min(4.0, max(1.0, MIN_MEAN / max(luma, 1e-4))))
+        img_cache[key] = (a * gain)[::-1]  # row 0 = v 0 (Blender's v runs up)
     return img_cache[key]
 
 
@@ -137,6 +142,26 @@ def sample(img, period, u, v):
             + img[y1, x0] * (1 - fx) * fy + img[y1, x1] * fx * fy)
 
 
+def door_shade(across, up, w, h, heavy):
+    """Six-panel door (as build_map.door_leaf): brightness factor at (across, up) metres on a leaf
+    w x h. Recessed panels a little darker, a lit bevel on their top/left edges, a shadow line on
+    their bottom/right edges."""
+    rail = 0.13 if heavy else 0.11
+    cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
+    rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
+    f = np.ones_like(across)
+    bev = 0.025
+    for (u0, u1) in cols:
+        for (v0, v1) in rows:
+            inside = (across > u0) & (across < u1) & (up > v0) & (up < v1)
+            f = np.where(inside, 0.82, f)
+            edge_lit = inside & ((up > v1 - bev) | (across < u0 + bev))
+            edge_dark = inside & ((up < v0 + bev) | (across > u1 - bev))
+            f = np.where(edge_lit, 1.25, f)
+            f = np.where(edge_dark, 0.55, f)
+    return f
+
+
 def to_t5(alb):
     return np.clip(np.round(alb * TEX_K * 2), 0, 31).astype(np.uint16)    # doubled (x2/VDP2)
 
@@ -144,6 +169,7 @@ def to_t5(alb):
 strips = {}                      # key -> dict(data (rows, W) uint16, rows)
 quad_tex = [None] * NQ           # (strip key, start row, rows) | None
 quad_col = np.zeros((NQ, 3), np.uint8)
+quad_bias = np.array([1 if faces[order[q[0]]].get("trim") else 0 for q in quads], np.uint8)
 unique = []                      # per-quad textures for non-axis faces
 
 
@@ -164,13 +190,14 @@ for qi, (nf, i, j, vq) in enumerate(quads):
     u0, u1 = r["cu"][i], r["cu"][i + 1]
     v0, v1 = r["cv"][j], r["cv"][j + 1]
     qu, qv = u1 - u0, v1 - v0
-    W = int(min(504, max(8, 8 * round(qu * COLS_PER_M / 8))))
-    H = int(min(255, max(2, round(qv * DENSITY))))
+    dens = DENSITY * (1.25 if r["kind"] == "door" else 1.0)      # doors a little finer, so the panels read
+    W = int(min(504, max(8, 8 * round(qu * COLS_PER_M * dens / DENSITY / 8))))
+    H = int(min(255, max(2, round(qv * dens))))
     nmap = np.array(r["n"])
     ax = int(np.argmax(np.abs(nmap)))
     a_, b_ = [(1, 2), (0, 2), (0, 1)][ax]          # Blender's world UV axes for this face
     q0 = o + Uh * u0 + Vh * v0
-    if r["axis"] >= 0:
+    if r["axis"] >= 0 and r["kind"] != "door":
         # axis-aligned: U and V are world axes, so the strip's columns depend only on where along
         # U the quad starts (mod the repeat) and its width; rows tile along V.
         ua = int(np.argmax(np.abs(Uh)))
@@ -183,26 +210,47 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         lone = len(r["cu"]) == 2 and len(r["cv"]) == 2    # a one-quad face: nothing to line up with
         phase = 0 if lone else int(round((us * ustart) / du)) % pcols
         key = (r["mat"], ax, ua, us, va, W, phase)
-        if key not in strips:
-            R = strip_rows_needed(period)
-            ustart = us * phase * du
+        def gen(R, ua=ua, us=us, va=va, W=W, phase=phase, du=du, q0=q0, img=img, period=period, a_=a_, b_=b_):
             cols = (np.arange(W) + 0.5) * du
-            rows = (np.arange(R) + 0.5) / DENSITY
             P = np.zeros((R, W, 3))
-            for ri, vv in enumerate(rows):
+            for ri in range(R):
                 pts = np.tile(q0, (W, 1))
-                pts[:, ua] = ustart + us * cols
-                pts[:, va] = vv
+                pts[:, ua] = us * phase * du + us * cols
+                pts[:, va] = (ri + 0.5) / DENSITY
                 P[ri] = sample(img, period, pts[:, a_], pts[:, b_])
-            strips[key] = dict(data=to_t5(P), rows=R, period=period)
-        st = strips[key]
+            return to_t5(P)
         prow = period * DENSITY
         start = 0 if lone else int(round((q0[va] % period) * DENSITY)) % max(1, int(round(prow)))
-        start = min(start, st["rows"] - H)
+        if key not in strips:
+            R = max(strip_rows_needed(period), start + H)
+            strips[key] = dict(data=gen(R), rows=R, period=period, gen=gen)
+        st = strips[key]
+        if start + H > st["rows"]:                  # a taller quad than the strip so far: make it longer
+            st["rows"] = start + H
+            st["data"] = st["gen"](st["rows"])
         st["used"] = max(st.get("used", 0), start + H)
         quad_tex[qi] = (key, start, H)
         win = st["data"][start:start + H]
-    else:
+    if r["kind"] == "door":
+        # door leaves: one quad each side, painted panels drawn in
+        ii, jj = np.meshgrid((np.arange(W) + 0.5) / W, (np.arange(H) + 0.5) / H)
+        pts = q0 + Uh * (ii[..., None] * qu) + Vh * (jj[..., None] * qv)
+        alb = sample(img, period, pts[..., a_], pts[..., b_])
+        if abs(Uh[2]) > 0.7:                        # U runs up the door (turned leaves)
+            up, across, hgt, wid = ii * qu, jj * qv, qu, qv
+            if Uh[2] < 0:
+                up = hgt - up
+        else:
+            up, across, hgt, wid = jj * qv, ii * qu, qv, qu
+            if Vh[2] < 0:
+                up = hgt - up
+        heavy = "heavy" in r["obj"] or r["obj"] == "Front door"
+        data = to_t5(alb * door_shade(across, up, wid, hgt, heavy)[..., None])
+        key = ("unique", qi)
+        strips[key] = dict(data=data, rows=H, period=period)
+        quad_tex[qi] = (key, 0, H)
+        win = data
+    elif r["axis"] < 0:
         # sloped or turned faces (soffits, strings, open doors): a texture of its own
         ii, jj = np.meshgrid((np.arange(W) + 0.5) / W, (np.arange(H) + 0.5) / H)
         pts = q0 + Uh * (ii[..., None] * qu) + Vh * (jj[..., None] * qv)
@@ -218,6 +266,13 @@ for key, st in strips.items():
     if "used" in st:
         st["data"] = st["data"][:st["used"]]
 
+if os.environ.get("COLREPORT"):
+    tot = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values())
+    w16 = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values() if st["data"].shape[1] >= 16)
+    doors = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for k, st in strips.items()
+                if k[0] == "unique" and faces[order[quads[k[1]][0]]]["kind"] == "door")
+    wide = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values() if st["data"].shape[1] > 32)
+    print(f"COL: total {tot//1024} KiB, W>=16 {w16//1024} KiB, doors {doors//1024} KiB, W>32 {wide//1024} KiB")
 # pack strips: RGB1555 words, MSB set (no transparency)
 tex_words, strip_off = [], {}
 off = 0
@@ -227,8 +282,23 @@ for key, st in strips.items():
     strip_off[key] = off
     tex_words.append(w.ravel())
     off += w.size
+# Column copies: the same strip as 8-texel-wide columns, one after another, so the game can split
+# a quad that's close to the camera into pieces (columns x bands of rows) and still map the
+# texture exactly (a VDP1 sprite can start at any row, but not at a column).
+# The game builds the column copies itself, in VDP1 VRAM after the strips (no copy in work RAM):
+# level_colstrip lists (strip offset, width, rows, copy offset) in texels.
+col_off = {}
+colstrip = []
 tex = np.concatenate(tex_words) if tex_words else np.zeros(0, np.uint16)
+for key, st in strips.items():
+    d = st["data"]
+    if 16 <= d.shape[1] <= 48:
+        col_off[key] = off
+        colstrip += [strip_off[key], d.shape[1], d.shape[0], off]
+        off += d.shape[0] * d.shape[1]
+tex_total = off
 quad_tex_word = np.full(NQ, 0xFFFFFFFF, np.uint64)
+quad_col_word = np.zeros(NQ, np.uint64)       # column copies: srca << 16 | strip rows << 8 | start row
 for qi, t in enumerate(quad_tex):
     if t is None:
         continue
@@ -242,6 +312,10 @@ for qi, t in enumerate(quad_tex):
         # strips start aligned, so this never happens
         raise SystemExit("unaligned texture start")
     quad_tex_word[qi] = (srca << 16) | ((W >> 3) << 8) | H
+    if key in col_off:
+        R_ = strips[key]["data"].shape[0]
+        assert R_ < 256 and start < 256
+        quad_col_word[qi] = ((col_off[key] * 2 // 8) << 16) | (R_ << 8) | start
 n_strips = sum(1 for k in strips if k[0] != "unique")
 if os.environ.get("TEXREPORT"):
     by = {}
@@ -254,7 +328,7 @@ if os.environ.get("TEXREPORT"):
     for (m, kind), (n, b) in sorted(by.items(), key=lambda t: -t[1][1]):
         print(f"  {b // 1024:4d} KiB  {n:3d} {kind:6s}  {m}")
 print(f"textures: {n_strips} strips + {len(strips) - n_strips} unique, {tex.size * 2 // 1024} KiB "
-      f"at {DENSITY:g} texels/m")
+      f"at {DENSITY:g} texels/m; {tex_total * 2 // 1024} KiB in VDP1 VRAM with column copies of {len(col_off)} strips")
 
 # ------------------------------------------------------------------ walk mesh, PVS
 wm = walk["walk"]
@@ -374,7 +448,10 @@ arrays = [
     ("uint16_t", "level_quad_verts", np.array([q[3] for q in quads]).ravel()),
     ("uint8_t", "level_quad_colour", quad_col.ravel()),
     ("uint32_t", "level_quad_tex", quad_tex_word.astype(np.uint64)),
+    ("uint8_t", "level_quad_trim", quad_bias),
+    ("uint32_t", "level_quad_col", quad_col_word),
     ("uint16_t", "level_tex", tex),
+    ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
     ("uint32_t", "level_pvs", pvs_words.ravel()),
     ("uint16_t", "level_wp_vstart", np.array(wp_vstart)),
     ("int16_t", "level_wp_xz", np.round(np.array(wp_xz) * Q).astype(np.int32)),
@@ -402,7 +479,8 @@ def carray(ctype, name, arr, per_line=16):
 
 defs = dict(LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
-            LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_FALLOFF_SIZE=LUT_SIZE,
+            LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
+            LEVEL_FALLOFF_SIZE=LUT_SIZE,
             LEVEL_MAX_GRID=int(max(max(fnu), max(fnv)) + 1), LEVEL_CL_STEP=round(0.5 * Q),
             LEVEL_CL_CHUNKS=NCH, LEVEL_CL_PRES_WORDS=NCHW)
 with open(os.path.join(OUT, "level_data.h"), "w") as f:

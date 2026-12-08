@@ -33,7 +33,11 @@ G0, G1 = 0.0, 3.05          # ground floor: floor, ceiling
 F0, F1 = 3.30, 6.50         # first floor
 S0, S1 = 6.80, 9.60         # second floor (stair hall only)
 HALF1, HALF2 = 1.65, 4.95   # half-landing levels
-LAND_Y = 5.90               # front edge of the stair flights (landings run 4.975..5.9)
+DEEPER = 0.60               # the house was made 0.6 m deeper (2026-12-08) for a usable first-floor landing
+BACK = 10.0 + DEEPER        # back wall centre line
+BACK_IN = BACK - 0.225      # inner face of the back wall
+LAND_Y = 5.90 + DEEPER      # front edge of the stair flights (landings run 4.975..LAND_Y)
+HALF_Y = 8.50 + DEEPER      # front edge of the half-landings
 WELL_X0, WELL_X1 = 1.925, 2.275
 BAYS = [1.20, 3.07, 4.93, 6.80]
 
@@ -325,39 +329,39 @@ ARCH = (0.40, 2.80, G0, 2.70)
 HEAVY_DOOR = (0.60, 1.60, F0, F0 + 2.30)
 OFFICE2_DOOR = (0.60, 1.60, S0, S0 + 2.25)
 HALL_OFFICE_DOOR = (1.80, 2.80, G0, G0 + 2.25)
-CELLAR_DOOR = (5.40, 6.20, G0, G0 + 2.05)
-BACK_OFFICE_DOOR = (7.60, 8.50, G0, G0 + 2.25)
+CELLAR_DOOR = (5.40 + DEEPER, 6.20 + DEEPER, G0, G0 + 2.05)
+BACK_OFFICE_DOOR = (7.60 + DEEPER, 8.50 + DEEPER, G0, G0 + 2.25)
 LUMBER_DOOR = (0.70, 1.50, F0, F0 + 2.10)
 SIT_DOOR = (3.40, 4.30, F0, F0 + 2.25)
 BED_DOOR = (5.40, 6.30, F0, F0 + 2.25)
 
 # party walls, front and back
-wall("Left party wall", "y", 0.0, -0.225, 10.225, -0.3, S1 + 0.3, 0.45)
-wall("Right party wall", "y", 8.0, -0.225, 10.225, -0.3, F1 + 0.3, 0.45)
+wall("Left party wall", "y", 0.0, -0.225, BACK + 0.225, -0.3, S1 + 0.3, 0.45)
+wall("Right party wall", "y", 8.0, -0.225, BACK + 0.225, -0.3, F1 + 0.3, 0.45)
 wall("Front wall", "x", 0.0, 0.0, 8.0, -0.3, F1 + 0.3, 0.45,
      [FRONT_DOOR, FANLIGHT] + [WIN_F(b) for b in BAYS])
-wall("Back wall", "x", 10.0, 0.0, 8.0, -0.3, S1 + 0.3, 0.45,
+wall("Back wall", "x", BACK, 0.0, 8.0, -0.3, S1 + 0.3, 0.45,
      [STAIR_WIN(HALF1), STAIR_WIN(HALF2), BED_WIN])
 # partitions (0.15 thick)
 wall("Hall / front office", "y", 3.0, 0.225, 4.9, G0, F0, 0.15, [HALL_OFFICE_DOOR])
 wall("Hall / stair hall", "x", 4.9, 0.225, 4.0, G0, F0, 0.15, [ARCH])
-wall("Stair hall / back office", "y", 4.0, 4.9, 9.775, G0, F0, 0.15, [CELLAR_DOOR, BACK_OFFICE_DOOR])
+wall("Stair hall / back office", "y", 4.0, 4.9, BACK_IN, G0, F0, 0.15, [CELLAR_DOOR, BACK_OFFICE_DOOR])
 wall("Landing / lobby", "x", 4.9, 0.225, 4.0, F0, S0, 0.15, [HEAVY_DOOR])
 wall("Sitting-room / bedroom", "x", 4.9, 4.0, 7.775, F0, F1, 0.15, [BED_DOOR])
-wall("Stair hall / bedroom", "y", 4.0, 4.9, 9.775, F0, S1, 0.15)
+wall("Stair hall / bedroom", "y", 4.0, 4.9, BACK_IN, F0, S1, 0.15)
 wall("Lobby / lumber-room", "x", 2.9, 0.225, 2.4, F0, F1, 0.15, [LUMBER_DOOR])
 wall("Lobby, lumber / sitting-room", "y", 2.4, 0.225, 4.9, F0, F1, 0.15, [SIT_DOOR])
 wall("Second floor landing / office", "x", 4.9, 0.225, 4.0, S0, S1, 0.15, [OFFICE2_DOOR])
 # floors (with the stair well cut out above ground)
-box("Ground slab", -0.225, -0.225, -0.3, 8.225, 10.225, G0, M["structure"], C_STRUCT)
-well = (0.225, LAND_Y, 3.925, 9.775)
+box("Ground slab", -0.225, -0.225, -0.3, 8.225, BACK + 0.225, G0, M["structure"], C_STRUCT)
+well = (0.225, LAND_Y, 3.925, BACK_IN)
 # slabs stop at the inner wall faces: running them into the walls put a band across any window
 # that rises past a floor level (the half-landing windows)
-for i, (a, b, c, d) in enumerate(cut([(0.225, 0.225, 7.775, 9.775)], [(well[0], well[2], well[1], well[3])])):
+for i, (a, b, c, d) in enumerate(cut([(0.225, 0.225, 7.775, BACK_IN)], [(well[0], well[2], well[1], well[3])])):
     box(f"First floor slab {i}", a, b, G1, c, d, F0, M["structure"], C_STRUCT)
-for i, (a, b, c, d) in enumerate(cut([(0.225, 4.9, 4.0, 9.775)], [(well[0], well[2], well[1], well[3])])):
+for i, (a, b, c, d) in enumerate(cut([(0.225, 4.9, 4.0, BACK_IN)], [(well[0], well[2], well[1], well[3])])):
     box(f"Second floor slab (stair hall) {i}", a, b, F1 + 0.0, c, d, S0, M["structure"], C_STRUCT)
-box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, 10.0, S1 + 0.3, M["structure"], C_STRUCT)
+box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, BACK, S1 + 0.3, M["structure"], C_STRUCT)
 
 # ------------------------------------------------------------------ room finishes
 
@@ -401,7 +405,7 @@ room_finish("Hall", 0.225, 0.225, 2.925, 4.825, G0, G1, M["wp_hall"], C_HALL, M[
             panel_mat=M["panel"],
             openings={"S": [FRONT_DOOR, FANLIGHT], "E": [HALL_OFFICE_DOOR], "N": [ARCH]})
 # stair hall: one tall space, wallpaper above a dado at ground level only (stair walls plain papered)
-room_finish("Stair hall", 0.225, 4.975, 3.925, 9.775, G0, S1, M["wp_hall"], C_STAIR, M["flags"], C_CEIL_S,
+room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_STAIR, M["flags"], C_CEIL_S,
             panel_mat=None, dado=0, cornice=0.14,
             # floor slabs only meet the walls along the landings (y < LAND_Y); the back wall and the
             # well run uninterrupted, so nothing crosses the half-landing windows
@@ -423,7 +427,7 @@ room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMB
 room_finish("Sitting-room", 2.475, 0.225, 7.775, 4.825, F0, F1, M["wp_sitting"], C_SIT, M["boards"], C_CEIL_F,
             panel_mat=M["panel"],
             openings={"S": [WIN_F(b) for b in BAYS[1:]], "W": [SIT_DOOR], "N": [BED_DOOR]})
-room_finish("Bedroom", 4.075, 4.975, 7.775, 9.775, F0, F1, M["wp_bed"], C_BED, M["boards"], C_CEIL_F,
+room_finish("Bedroom", 4.075, 4.975, 7.775, BACK_IN, F0, F1, M["wp_bed"], C_BED, M["boards"], C_CEIL_F,
             panel_mat=None, openings={"S": [BED_DOOR], "N": [BED_WIN]})
 
 # ------------------------------------------------------------------ doors and windows
@@ -544,8 +548,9 @@ place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_H
 place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
 place_door("Back office door", "y", 4.0, BACK_OFFICE_DOOR, 0.15, collection=C_STAIR)
 place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
-# Scrooge's heavy door: closed, double-locked, bolted
-place_door("Scrooge's heavy door", "x", 4.9, HEAVY_DOOR, 0.15, heavy=True, collection=C_LOBBY, bolts=2)
+# Scrooge's heavy door: standing open into the lobby (every door you can walk through is open)
+place_door("Scrooge's heavy door (open)", "x", 4.9, HEAVY_DOOR, 0.15, open_angle=-math.radians(100), heavy=True,
+           collection=C_LOBBY)
 # inside his chambers the doors stand open so the rooms read together
 place_door("Lumber-room door (open)", "x", 2.9, LUMBER_DOOR, 0.15, open_angle=-math.radians(95), collection=C_LOBBY)
 place_door("Sitting-room door (open)", "y", 2.4, SIT_DOOR, 0.15, open_angle=math.radians(100), hinge_end=1, collection=C_SIT)
@@ -554,9 +559,9 @@ place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radi
 for b in BAYS[1:]:
     place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)
 place_window("Lumber-room window", WIN_F(BAYS[0]), 0.0, +1, C_LUMBER, shutters_closed=True)
-place_window("Bedroom window", BED_WIN, 10.0, -1, C_BED)
-place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), 10.0, -1, C_STAIR)
-place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), 10.0, -1, C_STAIR)
+place_window("Bedroom window", BED_WIN, BACK, -1, C_BED)
+place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), BACK, -1, C_STAIR)
+place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), BACK, -1, C_STAIR)
 
 # ------------------------------------------------------------------ staircase
 RISE_N = 10
@@ -615,24 +620,24 @@ def newel(name, x, y, z, collection):
 for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
     c = C_STAIR
     # the stair above Scrooge's floor has rotted through: steps 6-8 are gone (impassable)
-    flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, 8.50, lo, zm, c,
+    flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, HALF_Y, lo, zm, c,
            broken=(5, 6, 7) if label_ == "first" else ())
-    box(f"Half landing {label_}", 0.225, 8.50, zm - 0.20, 3.925, 9.775, zm, M["structure"], c)
-    plane(f"Half landing {label_} boards", "z", zm + 0.002, 0.225, 3.925, 8.50, 9.775, +1, M["boards"], c)
-    flight(f"Flight {label_} B", WELL_X1, 3.925, 8.50, LAND_Y, zm, hi, c)
+    box(f"Half landing {label_}", 0.225, HALF_Y, zm - 0.20, 3.925, BACK_IN, zm, M["structure"], c)
+    plane(f"Half landing {label_} boards", "z", zm + 0.002, 0.225, 3.925, HALF_Y, BACK_IN, +1, M["boards"], c)
+    flight(f"Flight {label_} B", WELL_X1, 3.925, HALF_Y, LAND_Y, zm, hi, c)
     newel(f"Newel {label_} foot", WELL_X0 - 0.05, LAND_Y - 0.05, lo, c)
-    newel(f"Newel {label_} turn A", WELL_X0 - 0.05, 8.50, zm, c)
-    newel(f"Newel {label_} turn B", WELL_X1 + 0.05, 8.50, zm, c)
+    newel(f"Newel {label_} turn A", WELL_X0 - 0.05, HALF_Y, zm, c)
+    newel(f"Newel {label_} turn B", WELL_X1 + 0.05, HALF_Y, zm, c)
     newel(f"Newel {label_} head", WELL_X1 + 0.05, LAND_Y - 0.05, hi, c)
     # balustrade along the half-landing's well edge
     for k in range(4):
-        lathe(f"Half landing {label_} baluster {k}", WELL_X0 + 0.06 + k * 0.08, 8.52, zm,
+        lathe(f"Half landing {label_} baluster {k}", WELL_X0 + 0.06 + k * 0.08, HALF_Y + 0.02, zm,
               [(0.0, 0.016), (0.40, 0.024), (0.85, 0.014), (0.90, 0.018)], M["mahog"], c)
-    box(f"Half landing {label_} rail", WELL_X0, 8.48, zm + 0.90, WELL_X1, 8.56, zm + 0.965, M["mahog"], c)
+    box(f"Half landing {label_} rail", WELL_X0, HALF_Y - 0.02, zm + 0.90, WELL_X1, HALF_Y + 0.06, zm + 0.965, M["mahog"], c)
 
 # disrepair on the upper flight: one tread still hangs by its wall end into the hole; jagged stubs
 # of two others stay on the wall string
-_run, _rise = (8.50 - LAND_Y) / RISE_N, (HALF2 - F0) / RISE_N
+_run, _rise = (HALF_Y - LAND_Y) / RISE_N, (HALF2 - F0) / RISE_N
 _y5, _z5 = LAND_Y + _run * 5, F0 + _rise * 6
 hexa("Flight first A broken tread (hanging)",
      [(0.225, _y5, _z5 - 0.03), (0.225, _y5 + _run, _z5 - 0.03), (1.30, _y5 + _run + 0.05, _z5 - 0.55),
@@ -856,7 +861,7 @@ cyl("Top hat crown", 0.40, 4.05, F0 + 1.80, F0 + 1.98, 0.09, M["ink"], C_LOBBY)
 cyl("Top hat brim", 0.40, 4.05, F0 + 1.78, F0 + 1.80, 0.16, M["ink"], C_LOBBY, seg=20)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
-bx0, bx1, by0, by1 = 5.70, 7.72, 7.30, 8.90
+bx0, bx1, by0, by1 = 5.70, 7.72, 7.30 + DEEPER, 8.90 + DEEPER
 box("Bed frame", bx0, by0, F0 + 0.25, bx1, by1, F0 + 0.50, M["mahog"], C_BED)
 box("Mattress and coverlet", bx0 + 0.03, by0 + 0.03, F0 + 0.50, bx1 - 0.03, by1 - 0.03, F0 + 0.72, M["greenwool"], C_BED)
 box("Bolster", bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0.86, M["ceiling"], C_BED)
@@ -912,8 +917,8 @@ for (ax, a0, a1, fixed, out) in (("y", bx0, bx1, by0 - 0.07, -1), ("y", bx0, bx1
             row.append((t, fixed + o, zz) if ax == "y" else (fixed + o, t, zz))
         rows.append(row)
     sheet("Bed valance", rows, M["greenwool"], C_BED)
-box("Closet", 4.10, 8.95, F0, 4.85, 9.75, F0 + 2.40, M["door"], C_BED)
-box("Closet door panel", 4.85, 9.05, F0 + 0.15, 4.865, 9.65, F0 + 2.25, M["door"], C_BED)
+box("Closet", 4.10, 8.95 + DEEPER, F0, 4.85, 9.75 + DEEPER, F0 + 2.40, M["door"], C_BED)
+box("Closet door panel", 4.85, 9.05 + DEEPER, F0 + 0.15, 4.865, 9.65 + DEEPER, F0 + 2.25, M["door"], C_BED)
 gown = [(0.0, 0.0), (0.16, 0.05), (0.26, 0.32), (0.30, 1.30), (-0.30, 1.30), (-0.26, 0.32), (-0.16, 0.05)]
 prism("Dressing-gown (on its hook)", [(5.75 + u, F0 + 1.95 - v) for (u, v) in gown], "x", 4.09, 4.24, M["gown"], C_BED)
 for sgn in (-1, 1):
@@ -989,10 +994,10 @@ def label(text, x, y, z, size, rot=0.0):
 
 label("HALL\n(stone flags)", 1.6, 3.2, G0, 0.22)
 label("FRONT DOOR", 1.25, 0.55, G0, 0.13)
-label("STAIRS UP", 1.1, 7.2, G0, 0.16, math.pi / 2)
-label("cellar door", 3.70, 5.8, G0, 0.10, math.pi / 2)
+label("STAIRS UP", 1.1, 7.2 + DEEPER, G0, 0.16, math.pi / 2)
+label("cellar door", 3.70, 5.8 + DEEPER, G0, 0.10, math.pi / 2)
 label("office (closed)", 3.55, 2.3, G0, 0.10, math.pi / 2)
-label("office (closed)", 3.70, 8.05, G0, 0.10, math.pi / 2)
+label("office (closed)", 3.70, 8.05 + DEEPER, G0, 0.10, math.pi / 2)
 label("LANDING", 2.0, 5.4, F0, 0.16)
 label("LOBBY", 1.2, 3.75, F0, 0.18)
 label("LUMBER-ROOM", 1.25, 1.8, F0, 0.16)
@@ -1037,14 +1042,14 @@ for i, b in enumerate(BAYS[1:]):
 ROUTE = [  # name, eye position, look-at target
     ("01 inside the front door", (1.25, 0.75, 1.60), (1.55, 6.5, 1.35)),
     ("02 back of the front door", (1.70, 3.60, 1.60), (1.22, 0.25, 1.45)),
-    ("03 foot of the stairs", (1.15, 5.15, 1.60), (1.05, 9.0, 2.6)),
-    ("04 half-landing", (1.10, 9.30, HALF1 + 1.60), (3.0, 6.0, F0 + 1.0)),
+    ("03 foot of the stairs", (1.15, 5.15, 1.60), (1.05, 9.0 + DEEPER, 2.6)),
+    ("04 half-landing", (1.10, 9.30 + DEEPER, HALF1 + 1.60), (3.0, 6.0 + DEEPER, F0 + 1.0)),
     ("05 landing, Scrooge's door", (3.20, 5.60, F0 + 1.60), (1.10, 4.90, F0 + 1.15)),
-    ("05b the rotten stair up", (1.15, 6.55, F0 + 0.66 + 1.60), (1.00, 8.6, F0 + 1.0)),
+    ("05b the rotten stair up", (1.15, 6.55 + DEEPER, F0 + 0.66 + 1.60), (1.00, 8.6 + DEEPER, F0 + 1.0)),
     ("06 lobby", (1.10, 4.55, F0 + 1.60), (2.40, 3.50, F0 + 1.10)),
     ("07 sitting-room from the door", (2.80, 4.10, F0 + 1.60), (7.60, 2.50, F0 + 0.80)),
     ("08 by the fire", (5.40, 1.00, F0 + 1.50), (7.20, 3.40, F0 + 0.80)),
-    ("09 into the bedroom", (5.95, 5.25, F0 + 1.60), (6.70, 8.60, F0 + 0.90)),
+    ("09 into the bedroom", (5.95, 5.25, F0 + 1.60), (6.70, 8.60 + DEEPER, F0 + 0.90)),
     ("10 lumber-room", (1.10, 2.75, F0 + 1.60), (1.35, 0.50, F0 + 0.50)),
     ("11 the fireside chairs", (4.70, 2.55, F0 + 1.35), (7.00, 2.40, F0 + 0.55)),
     ("12 Scrooge's chair, side", (5.85, 0.45, F0 + 1.10), (5.90, 1.80, F0 + 0.55)),

@@ -1,10 +1,12 @@
 {
-  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture.",
+  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead.",
   "density": 24,
   "flat": [
     "Ceiling plaster (smoke-stained)",
     "Window glass (night)",
     "Night beyond the window",
     "Wall structure (brick/plaster core)"
-  ]
+  ],
+  "min_mean": 0.12,
+  "gain": {}
 }

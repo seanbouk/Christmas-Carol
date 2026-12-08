@@ -45,7 +45,10 @@ EPS = 1e-6
 # ---------------------------------------------------------------- the plan (from build_map.py)
 G0, F0, S0 = 0.0, 3.30, 6.80
 HALF1, HALF2 = 1.65, 4.95
-LAND_Y = 5.90
+DEEPER = 0.60                # the house is 0.6 m deeper (build_map.py)
+LAND_Y = 5.90 + DEEPER
+HALF_Y = 8.50 + DEEPER
+BACK_IN = 9.775 + DEEPER
 WELL_X0, WELL_X1 = 1.925, 2.275
 FLOOR_LEVELS = {"ground": G0, "half1": HALF1, "first": F0, "half2": HALF2, "second": S0}
 
@@ -53,40 +56,41 @@ FLAT = {   # level -> list of free rectangles (x0, y0, x1, y1): rooms + door thr
     "ground": [(0.225, 0.225, 2.925, 4.825),            # hall
                (0.40, 4.80, 2.80, 5.00),                # arch threshold
                (0.225, 4.975, 3.925, LAND_Y),           # stair hall, foot of the stairs
-               (WELL_X0, LAND_Y - 0.01, 3.925, 7.60)],  # under flight B while there's headroom
-    "half1": [(0.225, 8.50, 3.925, 9.775)],
-    "first": [(0.225, 4.975, 3.925, LAND_Y),            # landing (Scrooge's door is a door link)
+               (WELL_X0, LAND_Y - 0.01, 3.925, 7.60 + DEEPER)],  # under flight B while there's headroom
+    "half1": [(0.225, HALF_Y, 3.925, BACK_IN)],
+    "first": [(0.225, 4.975, 3.925, LAND_Y),            # landing
+              (0.60, 4.80, 1.60, 5.00),                 # Scrooge's door (open)
               (0.225, 2.975, 2.325, 4.825),             # lobby
               (0.225, 0.225, 2.325, 2.825),             # lumber-room
               (0.70, 2.80, 1.50, 3.00),                 # lumber door
               (2.475, 0.225, 7.775, 4.825),             # sitting-room
               (2.30, 3.40, 2.50, 4.30),                 # sitting-room door
-              (4.075, 4.975, 7.775, 9.775),             # bedroom
+              (4.075, 4.975, 7.775, BACK_IN),           # bedroom
               (5.40, 4.80, 6.30, 5.00)],                # bedroom door
 }
 FLIGHTS = [  # name, x0, x1, y at bottom, y at top, level at bottom, level at top
-    ("ground A", 0.225, WELL_X0, LAND_Y, 8.50, "ground", "half1"),
-    ("ground B", WELL_X1, 3.925, 8.50, LAND_Y, "half1", "first"),
-    ("first A", 0.225, WELL_X0, LAND_Y, 8.50, "first", "half2"),
+    ("ground A", 0.225, WELL_X0, LAND_Y, HALF_Y, "ground", "half1"),
+    ("ground B", WELL_X1, 3.925, HALF_Y, LAND_Y, "half1", "first"),
+    ("first A", 0.225, WELL_X0, LAND_Y, HALF_Y, "first", "half2"),
 ]
 # The stair above Scrooge's floor is walkable only part way: you stop on the 5th tread and look up
 # into the rest of the stair hall (half-landing, second floor), beyond the candle's reach.
 FLIGHT_STOP = {"first A": 5}
 RISERS = 10
 DOOR_LINKS = [  # closed doors you pass with a fade: (name, side A point, side B point, level)
-    ("Scrooge's heavy door", (1.10, 5.25), (1.10, 4.55), "first"),
+    # none: every door you can walk through stands open (2026-12-08)
 ]
 START = ((1.25, 0.75), "ground")           # just inside the front door
 
 CELLS = [  # name, x0, y0, x1, y1, z0, z1 (the game's cells; quads and samples are binned by these)
     ("hall", -0.3, -0.3, 3.0, 4.9, -0.5, 3.3),
-    ("stair (ground)", -0.3, 4.9, 4.0, 10.3, -0.5, 3.29),
-    ("stair (first)", -0.3, 4.9, 4.0, 10.3, 3.29, 6.79),
-    ("stair (second)", -0.3, 4.9, 4.0, 10.3, 6.79, 10.0),
+    ("stair (ground)", -0.3, 4.9, 4.0, 10.3 + DEEPER, -0.5, 3.29),
+    ("stair (first)", -0.3, 4.9, 4.0, 10.3 + DEEPER, 3.29, 6.79),
+    ("stair (second)", -0.3, 4.9, 4.0, 10.3 + DEEPER, 6.79, 10.0),
     ("lobby", -0.3, 2.9, 2.4, 4.9, 3.29, 6.79),
     ("lumber-room", -0.3, -0.3, 2.4, 2.9, 3.29, 6.79),
     ("sitting-room", 2.4, -0.3, 8.3, 4.9, 3.29, 6.79),
-    ("bedroom", 4.0, 4.9, 8.3, 10.3, 3.29, 6.79),
+    ("bedroom", 4.0, 4.9, 8.3, 10.3 + DEEPER, 3.29, 6.79),
 ]
 
 
@@ -446,11 +450,10 @@ def main():
         ((1.25, 0.75), "ground", "start: inside the front door"),
         ((1.60, 4.20), "ground", "hall"),
         ((1.10, 5.45), "ground", "foot of the stairs"),
-        ((1.10, 9.20), "half1", "half-landing"),
-        ((3.10, 5.50), "first", "landing"),
-        ((1.00, 6.80), "flight first A", "up the next stair until it's blocked"),
-        (DOOR_LINKS[0][1], "first", "at Scrooge's door"),
-        ("door", None, "through the heavy door (fade)"),
+        ((1.10, 9.20 + DEEPER), "half1", "half-landing"),
+        ((3.10, 5.80), "first", "landing"),
+        ((1.00, 6.80 + DEEPER), "flight first A", "up the next stair until it's blocked"),
+        ((1.10, 5.40), "first", "at Scrooge's door"),
         ((1.10, 3.50), "first", "lobby"),
         ((4.50, 2.50), "first", "sitting-room"),
         ((4.40, 1.90), "first", "by the fire"),
@@ -589,12 +592,16 @@ def main():
     for k in range(wm.n):
         poly = Polygon(wm.polys[k])
         x0, y0, x1, y1 = poly.bounds
-        for gx in np.arange(math.floor(x0 / 0.5) * 0.5 + 0.25, x1, 0.5):
-            for gy in np.arange(math.floor(y0 / 0.5) * 0.5 + 0.25, y1, 0.5):
-                if wm.contains(k, (gx, gy), 0.0):
-                    z = wm.z(k, gx, gy)
-                    eye_samples.append([gx, gy, z + EYE])
-                    eye_meta.append(dict(poly=k, cell=cell_of(gx, gy, z + 1.0)))
+        # a 0.25 m grid plus the polygon's centre, so even small polygons get their own samples
+        cands = [tuple(np.array(poly.centroid.coords[0]))]
+        for gx in np.arange(math.floor(x0 / 0.25) * 0.25 + 0.125, x1, 0.25):
+            for gy in np.arange(math.floor(y0 / 0.25) * 0.25 + 0.125, y1, 0.25):
+                cands.append((gx, gy))
+        for (gx, gy) in cands:
+            if wm.contains(k, (gx, gy), 0.0):
+                z = wm.z(k, gx, gy)
+                eye_samples.append([gx, gy, z + EYE])
+                eye_meta.append(dict(poly=k, cell=cell_of(gx, gy, z + 1.0)))
     # candle positions: anywhere the flame can be, i.e. the walk area grown by the arm's reach
     reach = math.hypot(CANDLE_FWD_HIGH, CANDLE_RIGHT)
     by_level = {}

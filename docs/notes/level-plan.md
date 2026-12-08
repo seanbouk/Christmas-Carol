@@ -22,7 +22,14 @@ The prototype's export becomes the real one.
   - **PVS** per walk polygon (faces, plus the neighbours' sets); **candle shadows** per walk level on the 0.5 m grid, two heights, 1 bit per vertex stored in 32-vertex chunks: 135 KiB. All level data ~450 KiB.
   - Candle + ambient only (no bounce until step 5); the arm is held still in view so it never swings into the camera on the stairs.
   - Mostly 27-30 fps along the route; one view near the heavy door dips to ~19 (VDP1-bound).
-  - Still to do in this step: adaptive quads, hidden-face cutting, door links (the heavy door), balustrade cut-outs, the production map.
+- **First play-through fixes (2026-12-08):**
+  - House 0.6 m deeper (a ~1.5 m first-floor landing); every door you can walk through stands open, Scrooge's included (no door links). Open door leaves block the walk mesh.
+  - Doors: one quad per side with a six-panel texture; architraves drawn; very dark materials (door paint, mahogany) lifted to a minimum brightness (`min_mean` in level.json) so 5-bit texels keep detail. Fixed inside-out door boxes (they were culled and missing from the PVS: the black doorways).
+  - Trim (skirting, rails, cornices, window frames, sills, shutters, architraves) sits 1 cm proud and sorts 0.3 m nearer: no z-fighting with the wall behind.
+  - Sloped parts (handrails, strings, soffits) exported as exact parallelograms (they were bounding rectangles, so ends didn't meet the newels).
+  - PVS from a 0.25 m grid of eye samples plus every walk polygon's centre.
+  - **Near walls were VDP1-bound (9 fps):** quads close to the camera project far off screen and the VDP1 pays for every pixel. Quads over 300 px, or across the near plane, are now drawn as pieces (8-texel columns x bands of rows, using column copies of the strips built in VRAM at boot), off-screen pieces dropped; near-plane quads wholly out of view are rejected first. 24-30 fps along the route, 30 in the views that were worst.
+  - Still to do in this step: adaptive quads, hidden-face cutting, balustrade cut-outs, the production map.
 - **Simplify** for the game: one quad per tread and per riser; architraves, door panels and mouldings baked into textures; props as simple hulls (the chairs, bed and curtains baked onto simple shapes, as discussed).
 - **Adaptive quads:** 0.8 m where the candle can come within ~1.5 m, 1.6 m elsewhere, on one shared world grid (this also fixes the misaligned cut strips noted in `todo.md`). Hidden quads are cut using the visibility pass.
 - **Outputs:** cells, walk mesh (with door links), a PVS bitset per walk polygon, and candle visibility per cell.

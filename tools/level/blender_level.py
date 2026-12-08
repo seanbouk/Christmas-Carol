@@ -36,8 +36,13 @@ LEVELS = [0.0, 1.65, 3.30, 4.95, 6.80]
 CANDLE_RANGE = 5.0          # beyond this the candle's falloff is below one gouraud step
 
 CLOSED_DOORS = {"Front door", "Front office door", "Cellar door", "Back office door",
-                "Second floor office door", "Scrooge's heavy door"}
-OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom door (open)"}
+                "Second floor office door"}
+OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom door (open)",
+              "Scrooge's heavy door (open)"}
+# trim: thin things fixed to a wall (drawn 1 cm proud and after the wall behind them, so they
+# never z-fight with it)
+TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
+              " architrave", " transom", "Fanlight bar")
 SKIP_COLL = {"Labels (plans)"}
 FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
                 "Dutch tiles", "Firebox throat", "limewash")
@@ -45,7 +50,7 @@ FURNITURE = ["Scrooge's chair", "Chair opposite", "Elbow table", "Writing table"
              "Mattress", "Bolster", "Tester", "Closet", "Washing-stand", "Old shoe", "Fish-basket",
              "Old fire-guard", "Fire-guard", "Lumber-room chimney breast", "Chimney breast (",
              "Surround jamb", "Hob ", "Newel", "Dressing-gown", "Plain stone surround",
-             "Cold hearth"]
+             "Cold hearth"] + sorted(OPEN_DOORS)      # open door leaves block the way too
 
 
 def base(name):
@@ -175,8 +180,8 @@ def classify(ob):
         return "door"
     if " tread " in n or " riser " in n or n.endswith(" soffit") or " string" in n:
         return "stair"
-    if " architrave" in n or n.endswith(" cap"):
-        return "skip"                       # baked into the wall / door / newel texture
+    if n.endswith(" cap"):
+        return "skip"                       # baked into the newel texture
     if n.startswith("Chimney breast (") or "firebox back" in n.lower():
         return "skip"                       # covered by paper / panelling / tiles planes
     if any(w in n for w in FINISH_WORDS) or n.endswith(" glass"):
@@ -195,6 +200,12 @@ def kept_polys():
         polys, vs = world_polys(ob)
         n = base(ob.name)
         lo, hi = dims(vs)
+        if kind in ("hull", "door", "stair"):
+            # solids: face normals point away from the middle (some of the map's transformed boxes,
+            # the door leaves in walls along y, come out inside-out)
+            mid = (lo + hi) / 2
+            polys = [(pts, nn if (sum(pts, Vector()) / len(pts) - mid).dot(nn) >= 0 else -nn, area)
+                     for (pts, nn, area) in polys]
         keep = []
         if kind in ("finish", "slab"):
             for (pts, nn, area) in polys:
@@ -232,7 +243,7 @@ def kept_polys():
                 keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9]
         grid = GRID_CEIL if "ceiling" in n.lower() else GRID
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
-        whole = kind == "hull" or " tread " in n or " riser " in n
+        whole = kind in ("hull", "door") or " tread " in n or " riser " in n
         for (pts, nn) in keep:
             yield pts, nn, n, kind, mat, coll_of(ob), whole, grid
 
@@ -246,7 +257,7 @@ def export():
         n = base(ob.name)
         # furniture footprints, grouped (before the skip: the chimney breast blocks but isn't drawn)
         g = next((f for f in FURNITURE if n.startswith(f)), None)
-        if g:
+        if g and " architrave" not in n:
             vs = [ob.matrix_world @ v.co for v in ob.data.vertices]
             lo, hi = dims(vs)
             lvl = max(L for L in LEVELS if L <= lo.z + 0.05)
@@ -311,6 +322,21 @@ def face_record(pts, n, whole, grid):
             d = [x - lo[axis] for x in c] if sign > 0 else [hi[axis] - x for x in reversed(c)]
             return [round(x, 4) for x in d]
         return dict(o=o, U=U, V=V, cu=cuts(ua, us, grid), cv=cuts(va, vs, grid), axis=a)
+    # a parallelogram (sloped strings, soffits, handrails, turned doors): exactly, U along its
+    # longest sides
+    if len(pts) == 4 and (pts[0] + pts[2] - pts[1] - pts[3]).length < 1e-3:
+        e01, e03 = pts[1] - pts[0], pts[3] - pts[0]
+        o, U, V = pts[0], e01, e03
+        if e03.length > e01.length:
+            U, V = e03, e01
+        if U.cross(V).dot(n) < 0:                    # keep U x V along the normal
+            o, U = o + U, -U
+        lu, lv = U.length, V.length
+        nu = 1 if whole else max(1, math.ceil(lu / grid - 0.06))
+        nv = 1 if whole else max(1, math.ceil(lv / grid - 0.06))
+        return dict(o=list(o), U=list(U), V=list(V),
+                    cu=[round(lu * i / nu, 4) for i in range(nu + 1)],
+                    cv=[round(lv * j / nv, 4) for j in range(nv + 1)], axis=-1)
     # general plane: in-plane basis from the longest edge
     e = max(((pts[(i + 1) % len(pts)] - pts[i]) for i in range(len(pts))), key=lambda w: w.length)
     bu = e.normalized()
@@ -333,7 +359,10 @@ def faces():
     out = []
     for (pts, nn, n, kind, mat, c, whole, grid) in kept_polys():
         r = face_record(pts, nn, whole, grid)
-        r.update(n=[round(x, 5) for x in nn], obj=n, kind=kind, mat=mat, coll=c)
+        trim = any(w in " " + n for w in TRIM_WORDS)
+        if trim:
+            r["o"] = list(Vector(r["o"]) + nn.normalized() * 0.01)
+        r.update(n=[round(x, 5) for x in nn], obj=n, kind=kind, mat=mat, coll=c, trim=trim)
         r["o"] = [round(x, 5) for x in r["o"]]
         r["U"] = [round(x, 5) for x in r["U"]]
         r["V"] = [round(x, 5) for x in r["V"]]
