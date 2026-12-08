@@ -6,7 +6,7 @@ This follows the walk-mesh / cells prototype (`docs/experiments/walkmesh`). The 
 - **Heights:** the flame is held lower by default, at **1.35 m** (now 1.50 m). **Hold C** to raise it (decided 2026-12-08) to **1.65 m**, just above the eye, a little further forward (0.42 → 0.50 m) and out to the right (0.17 → 0.24 m). It eases up and down over ~0.25 s (smoothstep).
 - **Arm:** the forearm pivots at the elbow, and the hand, candle and flame lerp between two poses. Arm faces are culled each frame rather than once at init (16 faces, so it's cheap).
 - **Light:** the candle position follows the raise. The visibility grid gets two layers (low, raised), blended by the raise amount, so shadows move as you lift it. A raised candle throws light up the walls and casts longer shadows from furniture across the floor.
-- **Test at the same time:** grid spacing 0.5 m vs 0.25 m, side by side (a build flag). The whole route can only afford 0.5 m (185 KiB for both heights), so we need to see whether the shadows still read.
+- **Grid spacing A/B (0.5 m vs 0.25 m):** no visible difference in the room (only ~5% of vertices change by more than a quarter, all at soft shadow edges), so **0.5 m it is** (decided 2026-12-08). The room's grid drops from 176 KiB to 48 KiB, and the whole route fits at ~185 KiB.
 
 ## 2. Performance pass (before the level grows)
 - **Target:** ~450 quads in a 33 ms frame. The worst views in the route are 300–435 quads; today 350 takes ~33 ms.
@@ -56,4 +56,5 @@ The prototype's export becomes the real one.
 - Stairs are smooth, like a ramp: no step bob.
 - 24 texels/m for now, exposed as a build setting in step 3.
 - The stair above Scrooge's floor is walkable part way, then blocked, leaving a dark stretch beyond the candle.
+- Candle shadow grid: 0.5 m (the A/B showed no visible difference).
 - What blocks it: a hole in the stair itself (impassable disrepair, decided 2026-12-08). Steps 6–8 of that flight have rotted away in the map, and the walk mesh stops on the 5th tread.

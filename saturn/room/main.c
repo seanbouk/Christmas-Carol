@@ -17,8 +17,7 @@
  * (swap + sign extend), and the high word of a 32x32->64 multiply. Hot code sticks to those.
  *
  * Controls: D-pad up/down walk, left/right turn, L/R strafe. Hold C to raise the candle.
- * Z: candle shadows from the full 0.25 m grid or every other sample (0.5 m, what the whole house
- * can afford). X/Y: debug views. START: back to the demo walk (or toggle the HUD while in it).
+ * X/Y: debug views. START: back to the demo walk (or toggle the HUD while in it).
  * With no input it walks a loop by itself.
  */
 #include <yaul.h>
@@ -129,7 +128,6 @@ static int32_t _candle[3];
 static int32_t _candle_i8 = CANDLE_I8;
 static int32_t _raise;             /* 0 = held low .. 256 = raised (C held), linear */
 static int32_t _rs;                /* the same, eased (smoothstep), Q8: drives pose, height, shadows */
-static bool _grid_half;            /* Z: sample the visibility grid at 0.5 m instead of 0.25 m */
 
 /* candle visibility: grid cells (x2 layers while the candle moves between heights) + weights */
 static const uint8_t *_vis_cell[8];
@@ -203,9 +201,6 @@ main(void)
 #ifdef VIEW_AT_START
     _view = VIEW_AT_START;
 #endif
-#ifdef GRID_HALF_AT_START
-    _grid_half = true;
-#endif
     _set_double(true);   /* double brightness on VDP1, halved by VDP2: more gouraud steps */
 
     while (true) {
@@ -220,7 +215,6 @@ main(void)
         bool hud_dirty = false;
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_X) != 0) { _view = (_view + 1) % VIEW_COUNT; hud_dirty = true; }
         if ((_digital.held.raw & PERIPHERAL_DIGITAL_Y) != 0) { _view = (_view + VIEW_COUNT - 1) % VIEW_COUNT; hud_dirty = true; }
-        if ((_digital.held.raw & PERIPHERAL_DIGITAL_Z) != 0) { _grid_half = !_grid_half; hud_dirty = true; }
 
         static uint32_t last_vb = 0;
         const uint32_t vb_now = _vb_total;
@@ -264,12 +258,11 @@ main(void)
                 dbgio_printf("fps %lu bounce/s %lu quads %lu%s\n"
                              "ms: light %lu xform %lu quads %lu emit %lu wait %lu\n"
                              "view: %s  (X next, Y back)\n"
-                             "candle %s (hold C)  shadows %s (Z)\n",
+                             "candle %s (hold C)\n",
                     fps, sweep_rate, quads, manual ? "" : " demo",
                     _t_light * 447 / 100000, _t_xform * 447 / 100000, _t_build * 447 / 100000,
                     _t_emit * 447 / 100000, _t_wait * 447 / 100000,
-                    _view_names[_view], _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"),
-                    _grid_half ? "0.5 m" : "0.25 m");
+                    _view_names[_view], _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"));
             }
             dbgio_flush();
         }
@@ -406,10 +399,8 @@ _update_camera(bool *manual, uint32_t dt, uint32_t vb_total)
 static void
 _prepare_candle(void)
 {
-    /* Z test: every other grid sample (0.5 m) instead of all of them (0.25 m) */
-    const int32_t k = _grid_half ? 2 : 1;
-    const int32_t step = ROOM_GRID_STEP * k;
-    const int32_t nx = (ROOM_GRID_NX - 1) / k + 1, nz = (ROOM_GRID_NZ - 1) / k + 1;
+    const int32_t step = ROOM_GRID_STEP;
+    const int32_t nx = ROOM_GRID_NX, nz = ROOM_GRID_NZ;
     int32_t gx = _candle[0] - ROOM_GRID_X0, gz = _candle[2] - ROOM_GRID_Z0;
     if (gx < 0) gx = 0;
     if (gz < 0) gz = 0;
@@ -423,9 +414,9 @@ _prepare_candle(void)
     const uint32_t w[4] = {
         (uint32_t)((256 - fx) * (256 - fz)) >> 8, (uint32_t)(fx * (256 - fz)) >> 8,
         (uint32_t)((256 - fx) * fz) >> 8, (uint32_t)(fx * fz) >> 8 };
-    const uint8_t *c0 = &room_candle_vis[(iz * k * ROOM_GRID_NX + ix * k) * ROOM_VIS_STRIDE];
-    const uint8_t *cell[4] = { c0, c0 + k * ROOM_VIS_STRIDE, c0 + k * ROOM_GRID_NX * ROOM_VIS_STRIDE,
-                               c0 + k * ROOM_GRID_NX * ROOM_VIS_STRIDE + k * ROOM_VIS_STRIDE };
+    const uint8_t *c0 = &room_candle_vis[(iz * ROOM_GRID_NX + ix) * ROOM_VIS_STRIDE];
+    const uint8_t *cell[4] = { c0, c0 + ROOM_VIS_STRIDE, c0 + ROOM_GRID_NX * ROOM_VIS_STRIDE,
+                               c0 + ROOM_GRID_NX * ROOM_VIS_STRIDE + ROOM_VIS_STRIDE };
     /* layers: low, raised. Blend them by the eased raise; only one when the candle is still */
     const uint32_t layer = ROOM_GRID_NX * ROOM_GRID_NZ * ROOM_VIS_STRIDE;
     const uint32_t wh = (uint32_t)_rs, wl = 256 - wh;
