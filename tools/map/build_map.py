@@ -674,19 +674,32 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
     c = collection or C_DOORS
     u0, u1, z0, z1 = opening
     w, h = u1 - u0, z1 - z0
-    t = 0.05 if heavy else 0.04                       # the slab; raised boards add 1.5-2 cm a side
+    t = 0.05 if heavy else 0.04                       # the slab; raised boards add 2.5-3 cm a side
+    hb = t / 2 + (0.03 if heavy else 0.025)           # half the leaf's thickness, boards included
     hu = u0 if hinge_end == 0 else u1
     sgn = 1 if hinge_end == 0 else -1
+    a = open_angle
+    # the leaf turns as a solid (width W, thickness T, perpendicular). A closed leaf sits in the
+    # middle of the wall; an open one is hung at the wall face on the side it opens to, set into
+    # the opening just enough that its back clears the lining and architrave as it swings past
+    # 90 degrees (it used to turn about the middle of the wall, half buried in the jamb)
+    W = (sgn * math.cos(a), math.sin(a))
+    T = (-sgn * math.sin(a), math.cos(a))
+    if a == 0.0:
+        pu, pn = hu, at
+    else:
+        side = 1 if math.sin(a) > 0 else -1
+        past = abs(a) - math.pi / 2                   # how far it swings past square to the wall
+        inset = hb if past <= 0 else (hb * math.cos(past) + (E + GAP + ARCHI_D + hb * math.sin(past)) * math.tan(past))
+        pu, pn = hu + sgn * inset, at + side * wall_t / 2
 
     def xf(p):
         lu, lt, lv = p[0], p[1], p[2]
-        a = open_angle
-        uu = sgn * (lu * math.cos(a)) - lt * math.sin(a) * 0
-        du = sgn * lu * math.cos(a)
-        dn = lu * math.sin(a) + lt
+        du = lu * W[0] + lt * T[0]
+        dn = lu * W[1] + lt * T[1]
         if axis == "x":
-            return (hu + du, at + dn, z0 + lv)
-        return (at + dn, hu + du, z0 + lv)
+            return (pu + du, pn + dn, z0 + lv)
+        return (pn + dn, pu + du, z0 + lv)
     door_leaf(name, w, h, t, xf, M["door"], c, heavy)
     linings(f"{name} lining", axis, at, opening, wall_t, c, head_z)
     architraves(name, axis, at, opening, wall_t, c, z1 if head_z is None else head_z)
@@ -694,22 +707,22 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
         # rim lock and knob on the +normal face
         lu = u1 - 0.12 if hinge_end == 0 else u0 + 0.12
         if axis == "x":
-            box(f"{name} rim lock", lu - 0.10, at + t / 2, z0 + 0.95, lu + 0.04, at + t / 2 + 0.03, z0 + 1.10, M["iron"], c)
+            box(f"{name} rim lock", lu - 0.10, at + hb, z0 + 0.95, lu + 0.04, at + hb + 0.03, z0 + 1.10, M["iron"], c)
         else:
-            box(f"{name} rim lock", at + t / 2, lu - 0.10, z0 + 0.95, at + t / 2 + 0.03, lu + 0.04, z0 + 1.10, M["iron"], c)
+            box(f"{name} rim lock", at + hb, lu - 0.10, z0 + 0.95, at + hb + 0.03, lu + 0.04, z0 + 1.10, M["iron"], c)
         for b in range(bolts):
             zb = z0 + (h - 0.25 if b == 0 else 0.25)
             if axis == "x":
-                box(f"{name} bolt {b}", lu - 0.05, at + t / 2, zb - 0.02, lu + 0.10, at + t / 2 + 0.02, zb + 0.02, M["iron"], c)
+                box(f"{name} bolt {b}", lu - 0.05, at + hb, zb - 0.02, lu + 0.10, at + hb + 0.02, zb + 0.02, M["iron"], c)
             else:
-                box(f"{name} bolt {b}", at + t / 2, lu - 0.05, zb - 0.02, at + t / 2 + 0.02, lu + 0.10, zb + 0.02, M["iron"], c)
+                box(f"{name} bolt {b}", at + hb, lu - 0.05, zb - 0.02, at + hb + 0.02, lu + 0.10, zb + 0.02, M["iron"], c)
         if knocker:
             # the back of the knocker: a plate with its screws and nuts (the book: "nothing on the
             # back of the door, except the screws and nuts that held the knocker on")
             cu = (u0 + u1) / 2
-            box(f"{name} knocker backplate", cu - 0.07, at + t / 2, z0 + 1.45, cu + 0.07, at + t / 2 + 0.006, z0 + 1.65, M["iron"], c)
+            box(f"{name} knocker backplate", cu - 0.07, at + hb, z0 + 1.45, cu + 0.07, at + hb + 0.006, z0 + 1.65, M["iron"], c)
             for k, (du, dz) in enumerate(((-0.045, 0.06), (0.045, 0.06), (-0.045, -0.06), (0.045, -0.06))):
-                cyl(f"{name} knocker nut {k}", cu + du, z0 + 1.55 + dz, at + t / 2 + 0.006, at + t / 2 + 0.024, 0.014,
+                cyl(f"{name} knocker nut {k}", cu + du, z0 + 1.55 + dz, at + hb + 0.006, at + hb + 0.024, 0.014,
                     M["iron"], c, seg=6, axis="y")
 
 
@@ -1090,7 +1103,7 @@ chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)     
 chair_wing_game("Scrooge's chair (game)", BX - 1.45, OY0 - 0.40, math.radians(122))
 # against the wall, just left of the chimney breast, facing into the room (it used to stand in
 # the way between the fire and the bedroom door)
-chair_side("Chair opposite (Marley sits here)", FX - 0.27, FY1 + 0.36, math.radians(-90), cs)
+chair_side("Chair opposite (Marley sits here)", FX - 0.40, FY1 + 0.36, math.radians(-90), cs)
 # small table at his elbow (on the side away from the fire): basin and spoon, bread and cheese
 tx, ty = BX - 2.05, OY0 - 0.95
 cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
@@ -1131,13 +1144,25 @@ for py in (3.55, 4.05):
     cyl("Peg", 0.25, F0 + 1.75, py - 0.0, py + 0.0, 0.015, M["mahog"], C_LOBBY, axis="x") if False else \
         box("Peg", 0.25, py - 0.015, F0 + 1.73, 0.33, py + 0.015, F0 + 1.77, M["mahog"], C_LOBBY)
 # his top hat on the first peg (the great-coat went; the second peg is where his open door swings)
-_hx, _hy, _hz = 0.25 + 0.15, 3.55, F0 + 1.77     # brim centre: resting on the peg, its back near the wall
-box("Top hat brim", _hx - 0.15, _hy - 0.17, _hz, _hx + 0.15, _hy + 0.17, _hz + 0.02, M["charcoal"], C_LOBBY)
-hexa("Top hat crown", [(_hx - 0.09, _hy - 0.10, _hz + 0.02), (_hx + 0.09, _hy - 0.10, _hz + 0.02),
-                       (_hx + 0.09, _hy + 0.10, _hz + 0.02), (_hx - 0.09, _hy + 0.10, _hz + 0.02),
-                       (_hx - 0.10, _hy - 0.11, _hz + 0.18), (_hx + 0.10, _hy - 0.11, _hz + 0.18),
-                       (_hx + 0.10, _hy + 0.11, _hz + 0.18), (_hx - 0.10, _hy + 0.11, _hz + 0.18)],
-     M["charcoal"], C_LOBBY)
+# hung by its brim on the peg, crown out into the room and tipped a little down; six-sided
+_tip = math.radians(12)
+_d = (math.cos(_tip), 0.0, -math.sin(_tip))          # the hat's axis, brim to crown
+_e1, _e2 = (0.0, 1.0, 0.0), (math.sin(_tip), 0.0, math.cos(_tip))
+_hc = (0.25 + 0.012, 3.55, F0 + 1.70)                # brim centre, against the peg's end
+
+
+def hat_part(name, h0, h1, r0, r1):
+    """a six-sided frustum along the hat's axis, faces as quads (caps in two halves)"""
+    P = lambda u, v, h: tuple(_hc[i] + u * _e1[i] + v * _e2[i] + h * _d[i] for i in range(3))
+    ring = lambda h, r: [P(r * math.cos(k * math.pi / 3), r * math.sin(k * math.pi / 3), h) for k in range(6)]
+    v = ring(h0, r0) + ring(h1, r1)
+    f = [(3, 2, 1, 0), (0, 5, 4, 3), (6, 7, 8, 9), (9, 10, 11, 6)]
+    f += [(k, (k + 1) % 6, (k + 1) % 6 + 6, k + 6) for k in range(6)]
+    finish_mesh(name, v, f, M["charcoal"], C_LOBBY)
+
+
+hat_part("Top hat brim", 0.0, 0.02, 0.17, 0.17)
+hat_part("Top hat crown", 0.02, 0.18, 0.095, 0.105)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
 bx0, bx1, by0, by1 = 5.70, 7.72, 7.30 + DEEPER, 8.90 + DEEPER

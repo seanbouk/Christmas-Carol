@@ -52,6 +52,8 @@ route = json.load(open(os.path.join(SRC, "route.json")))
 
 
 def face_verts(r):
+    if "quad" in r:                  # a whole four-cornered face that isn't a parallelogram
+        return [np.array(q) for q in r["quad"]]
     o, U, V = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
     lu, lv_ = np.linalg.norm(U), np.linalg.norm(V)
     return [o + U * (cu / lu) + V * (cv / lv_) for cv in r["cv"] for cu in r["cu"]]

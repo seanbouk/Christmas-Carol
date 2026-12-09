@@ -45,6 +45,9 @@ TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window 
               " architrave", "Fanlight bar", " wall string", " raised board", " sprite")
 # meshes built face by face in the map (wound the right way, no box to orient)
 EXACT = (" raised board",)
+# convex solids made of quads in the map (more than a box's six faces): drawn as they are, not as
+# their bounding box
+WHOLE_SHAPES = ("Top hat",)
 # small parts the thin-thing filter would drop, but whose absence shows (floating seats, tables
 # with no legs)
 SMALL_PARTS = (" leg", " post", " back rail", "Elbow table foot", "Old fire-guard", "Bell spring bracket")
@@ -333,7 +336,7 @@ def _kept_raw():
                     continue
             elif not thin and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
                 continue
-            if len(polys) <= 6:
+            if len(polys) <= 6 or any(n.startswith(k) for k in WHOLE_SHAPES):
                 keep = [(p, nn) for (p, nn, area) in polys if area >= 0.0003]
             else:                            # complex shape: its bounding box
                 bx = [Vector((x, y, z)) for z in (lo.z, hi.z) for y in (lo.y, hi.y) for x in (lo.x, hi.x)]
@@ -452,6 +455,22 @@ def face_record(pts, n, whole, grid):
     e = max(((pts[(i + 1) % len(pts)] - pts[i]) for i in range(len(pts))), key=lambda w: w.length)
     bu = e.normalized()
     bv = n.normalized().cross(bu).normalized()
+    if whole and len(pts) == 4:
+        # a whole four-cornered face that isn't a parallelogram (a trapezium: a hat's cap, a splayed
+        # side): its own corners, in grid order (o, o+U, o+V, o+U+V); U, V span its box (texture)
+        p0 = pts[0]
+        uv = [((p - p0).dot(bu), (p - p0).dot(bv)) for p in pts]
+        u0, u1 = min(t[0] for t in uv), max(t[0] for t in uv)
+        v0, v1 = min(t[1] for t in uv), max(t[1] for t in uv)
+        o = p0 + bu * u0 + bv * v0
+        lu, lv = u1 - u0, v1 - v0
+        grid = [o, o + bu * lu, o + bv * lv, o + bu * lu + bv * lv]
+        # pts are wound round the normal: pick the start that best matches the grid's corner o
+        best = min(range(4), key=lambda k: (pts[k] - grid[0]).length + (pts[(k + 1) % 4] - grid[1]).length
+                   + (pts[(k + 3) % 4] - grid[2]).length + (pts[(k + 2) % 4] - grid[3]).length)
+        quad = [pts[best], pts[(best + 1) % 4], pts[(best + 3) % 4], pts[(best + 2) % 4]]
+        return dict(o=list(o), U=list(bu * lu), V=list(bv * lv), cu=[0.0, round(lu, 4)], cv=[0.0, round(lv, 4)],
+                    axis=-1, quad=[[round(c, 5) for c in q] for q in quad])
     p0 = pts[0]
     uv = [((p - p0).dot(bu), (p - p0).dot(bv)) for p in pts]
     u0, u1 = min(t[0] for t in uv), max(t[0] for t in uv)
@@ -546,6 +565,8 @@ def faces():
 
 def face_vertices(r):
     """A face's grid vertices, row by row (the order the game uses)."""
+    if "quad" in r:
+        return [Vector(q) for q in r["quad"]]
     o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
     lu, lv = U.length, V.length
     return [o + U * (cu / lu) + V * (cv / lv) for cv in r["cv"] for cu in r["cu"]]
