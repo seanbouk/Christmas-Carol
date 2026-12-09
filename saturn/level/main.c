@@ -310,7 +310,11 @@ _update_camera(uint32_t dt)
         _cam_y += (target - _cam_y) / 3;              /* smooth on the stairs */
         _pitch += (PITCH_MANUAL - _pitch) / 4;
     } else {
+#ifdef SURVEY
+        _route_f += 16;                                /* every route frame once, however slow */
+#else
         _route_f += dt * 8;                            /* Q4 frames at 30 fps: 2 vblanks per frame */
+#endif
         if ((_route_f >> 4) >= LEVEL_ROUTE_FRAMES) _route_f = 0;
         const int16_t *r = &level_route[(_route_f >> 4) * LEVEL_ROUTE_STRIDE];
         _cam_x = r[0];
@@ -521,6 +525,86 @@ _light_needed(void)
 
 /* ---------------------------------------------------------------- geometry */
 
+/* Portal culling: from the room you're in, follow the openings you can see; each room reached gets
+ * the part of the screen you see it through (the opening's box projected, cut by the way in), as
+ * four planes through the eye. A face outside your room is drawn only if it's in a room reached and
+ * inside that room's planes. */
+static uint32_t _rooms_reached;
+static int32_t _room_planes[LEVEL_NUM_ROOMS][4][6];
+static uint32_t _n_rooms;
+
+static void
+_room_planes_set(uint32_t room, const int32_t *rect, const int32_t *r, const int32_t *u, const int32_t *w)
+{
+    /* rect: x0, x1, y0, y1 in centred screen pixels (y down); planes as the frustum's, Q16 / 2048 */
+    int32_t (*pl)[6] = _room_planes[room];
+    for (uint32_t k = 0; k < 3; k++) {
+        pl[0][k] = (FOCAL * r[k] - rect[0] * w[k]) / 2048;      /* sx >= x0 */
+        pl[1][k] = (-FOCAL * r[k] + rect[1] * w[k]) / 2048;     /* sx <= x1 */
+        pl[2][k] = (-FOCAL * u[k] - rect[2] * w[k]) / 2048;     /* sy >= y0 */
+        pl[3][k] = (FOCAL * u[k] + rect[3] * w[k]) / 2048;      /* sy <= y1 */
+    }
+    for (uint32_t i = 0; i < 4; i++)
+        for (uint32_t k = 0; k < 3; k++) pl[i][3 + k] = pl[i][k] < 0 ? -pl[i][k] : pl[i][k];
+}
+
+static void
+_portals(const int32_t *r, const int32_t *u, const int32_t *w)
+{
+    int32_t rect[LEVEL_NUM_ROOMS][4];
+    uint32_t stack[LEVEL_NUM_ROOMS], from[LEVEL_NUM_ROOMS], sp = 0;
+    const uint32_t r0 = level_wp_room[_wp];
+    _rooms_reached = 1u << r0;
+    _n_rooms = 1;
+    rect[r0][0] = -SCREEN_W / 2; rect[r0][1] = SCREEN_W / 2; rect[r0][2] = -SCREEN_H / 2; rect[r0][3] = SCREEN_H / 2;
+    stack[sp] = r0; from[sp++] = 0xFF;
+    while (sp > 0) {
+        sp--;
+        const uint32_t room = stack[sp], via = from[sp];
+        for (uint32_t pi = 0; pi < LEVEL_NUM_PORTALS; pi++) {
+            const int16_t *p = &level_portal[pi * 8];
+            if (pi == via) continue;
+            uint32_t other;
+            if ((uint32_t)p[0] == room) other = (uint32_t)p[1];
+            else if ((uint32_t)p[1] == room) other = (uint32_t)p[0];
+            else continue;
+            if (_rooms_reached & (1u << other)) continue;      /* the rooms form a tree: once each */
+            /* the opening's box on the screen */
+            int32_t x0 = 32767, x1 = -32767, y0 = 32767, y1 = -32767;
+            bool behind = false;
+            for (uint32_t c = 0; c < 8; c++) {
+                const int32_t dx = p[2 + ((c & 1) ? 3 : 0)] - _cam_x;
+                const int32_t dy = p[3 + ((c & 2) ? 3 : 0)] - _cam_y;
+                const int32_t dz = p[4 + ((c & 4) ? 3 : 0)] - _cam_z;
+                const int32_t vx = (r[0] * dx + r[2] * dz) >> 16;
+                const int32_t vy = (u[0] * dx + u[1] * dy + u[2] * dz) >> 16;
+                const int32_t vz = (w[0] * dx + w[1] * dy + w[2] * dz) >> 16;
+                if (vz < NEAR_Z) { behind = true; break; }
+                const int32_t sx = (FOCAL * vx) / vz, sy = -(FOCAL * vy) / vz;
+                if (sx < x0) x0 = sx;
+                if (sx > x1) x1 = sx;
+                if (sy < y0) y0 = sy;
+                if (sy > y1) y1 = sy;
+            }
+            int32_t *rr = rect[other];
+            const int32_t *pr = rect[room];
+            if (behind) {                                      /* you're in or by the opening */
+                rr[0] = pr[0]; rr[1] = pr[1]; rr[2] = pr[2]; rr[3] = pr[3];
+            } else {
+                rr[0] = x0 > pr[0] ? x0 - 1 : pr[0];
+                rr[1] = x1 < pr[1] ? x1 + 1 : pr[1];
+                rr[2] = y0 > pr[2] ? y0 - 1 : pr[2];
+                rr[3] = y1 < pr[3] ? y1 + 1 : pr[3];
+                if (rr[0] >= rr[1] || rr[2] >= rr[3]) continue; /* not seen through this way */
+            }
+            _rooms_reached |= 1u << other;
+            _n_rooms++;
+            _room_planes_set(other, rr, r, u, w);
+            stack[sp] = other; from[sp++] = pi;
+        }
+    }
+}
+
 __attribute__((noinline)) static void
 _transform(void)
 {
@@ -546,7 +630,9 @@ _transform(void)
         }
         planes[0][6] = NEAR_Z * 1024;
         planes[0][7] = (NEAR_Z + 64) * 1024;
+        _portals(r, u, w);
     }
+    const uint32_t here = 1u << level_wp_room[_wp];
 
     const uint32_t *pvs = &level_pvs[_wp * LEVEL_PVS_WORDS];
     for (uint32_t f = 0; f < NF; f++) {
@@ -568,6 +654,26 @@ _transform(void)
             if (nd - nh < pl[7]) inside = false;
         }
         if (out) continue;
+        {   /* outside your room: only where it's seen through the openings */
+            const uint32_t fr = level_face_rooms[f];
+            if ((fr & here) == 0) {
+                uint32_t m = fr & _rooms_reached;
+                bool seen = false;
+                while (m != 0 && !seen) {
+                    const int32_t (*rp)[6] = _room_planes[__builtin_ctz(m)];
+                    m &= m - 1;
+                    seen = true;
+                    for (uint32_t k = 0; k < 4; k++) {
+                        const int32_t *pl = rp[k];
+                        if (pl[0] * dx + pl[1] * dy + pl[2] * dz + pl[3] * hx + pl[4] * hy + pl[5] * hz < 0) {
+                            seen = false;
+                            break;
+                        }
+                    }
+                }
+                if (!seen) continue;
+            }
+        }
         _face_front[f] = inside ? 2 : 1;
 
         /* the face's vertices are a grid, row by row: transform the first row and column only */
@@ -910,6 +1016,50 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
 
 /* ---------------------------------------------------------------- main */
 
+#ifdef SURVEY
+/* survey builds (saturn/survey.sh): the route once, every frame; per frame the vblanks it took,
+ * the master's time (transform + quads + emit, not waiting) and the VDP1 wait, and quads drawn */
+static uint8_t _sv_dt[LEVEL_ROUTE_FRAMES];
+static uint16_t _sv_cpu[LEVEL_ROUTE_FRAMES], _sv_vw[LEVEL_ROUTE_FRAMES], _sv_q[LEVEL_ROUTE_FRAMES];
+static uint8_t _sv_wp[LEVEL_ROUTE_FRAMES];
+
+static void
+_survey_report(void)
+{
+    uint32_t n[5] = { 0 }, cpu_sum = 0, q_sum = 0, vw_sum = 0;
+    for (uint32_t i = 1; i < LEVEL_ROUTE_FRAMES; i++) {
+        n[_sv_dt[i] > 4 ? 4 : _sv_dt[i]]++;
+        cpu_sum += _sv_cpu[i]; q_sum += _sv_q[i]; vw_sum += _sv_vw[i];
+    }
+    const uint32_t nf = LEVEL_ROUTE_FRAMES - 1;
+    dbgio_printf("\x1b[H\x1b[2Jsurvey: %lu route frames\n60fps %lu 30fps %lu 20fps %lu slower %lu\n"
+                 "mean: cpu %lu.%lu ms vdp1 wait %lu.%lu q %lu\nworst cpu (frame q wp cpu vw ms):\n",
+                 nf, n[1], n[2], n[3], n[4],
+                 cpu_sum / nf * 477 / 100000, cpu_sum / nf * 477 / 10000 % 10,
+                 vw_sum / nf * 477 / 100000, vw_sum / nf * 477 / 10000 % 10, q_sum / nf);
+    static uint8_t used[LEVEL_ROUTE_FRAMES];
+    for (uint32_t k = 0; k < 8; k++) {
+        uint32_t best = 0, bv = 0;
+        for (uint32_t i = 1; i < LEVEL_ROUTE_FRAMES; i++) {
+            const uint32_t v = (uint32_t)_sv_cpu[i] + _sv_vw[i];
+            if (!used[i] && v > bv) { bv = v; best = i; }
+        }
+        /* skip the neighbours of a pick (one slow spot, not eight frames of it) */
+        for (int32_t d = -15; d <= 15; d++) {
+            const int32_t j = (int32_t)best + d;
+            if (j >= 0 && j < LEVEL_ROUTE_FRAMES) used[j] = 1;
+        }
+        dbgio_printf("%4lu %3lu %2lu %2lu %2lu\n", best, (uint32_t)_sv_q[best], (uint32_t)_sv_wp[best],
+                     (uint32_t)_sv_cpu[best] * 477 / 100000, (uint32_t)_sv_vw[best] * 477 / 100000);
+    }
+    uint32_t over = 0;
+    for (uint32_t i = 1; i < LEVEL_ROUTE_FRAMES; i++)
+        if ((uint32_t)_sv_cpu[i] * 477 / 100000 > 30) over++;
+    dbgio_printf("cpu over 30 ms: %lu frames\n", over);
+    dbgio_flush();
+}
+#endif
+
 int
 main(void)
 {
@@ -999,16 +1149,33 @@ main(void)
 
         frame++;
         fps_frames++;
+#ifdef SURVEY
+        {
+            static uint32_t prev = 0xFFFFFFFF;
+            static bool done = false;
+            const uint32_t rf = _route_f >> 4;
+            if (prev < LEVEL_ROUTE_FRAMES) _sv_dt[prev] = (uint8_t)dt;   /* the previous frame's time */
+            if (!done && rf < LEVEL_ROUTE_FRAMES) {
+                _sv_cpu[rf] = (uint16_t)(_t_xform + _t_build + _t_emit);
+                _sv_vw[rf] = (uint16_t)_t_vwait;
+                _sv_q[rf] = (uint16_t)quads;
+                _sv_wp[rf] = (uint8_t)_wp;
+            }
+            if (!done && prev != 0xFFFFFFFF && rf < prev) { done = true; _survey_report(); }
+            prev = rf;
+            if (done) { vdp2_sync(); vdp2_sync_wait(); continue; }
+        }
+#endif
         if (_vblanks >= 60) {
             fps = fps_frames * 60 / _vblanks;
             fps_frames = 0;
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu  candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) pieces %lu\n",
+                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) pieces %lu\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
-                         _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp],
+                         _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
                          _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _n_split, _n_splitnear, _n_pieces);
             dbgio_flush();
         }

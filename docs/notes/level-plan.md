@@ -71,6 +71,16 @@ The prototype's export becomes the real one.
 - **Start:** just inside the front door, as the title screen (the VDP2 door) clears.
 - Cells are drawn far to near through the portal graph, then bucket-sorted within each cell.
 
+- **Portal culling: done 2026-12-09.** Rooms (the stair hall split by floor) and the openings between them (doorways, the arch, the stair well through each slab) are in `walkmesh.py` (`ROOMS`, `PORTALS`). Each frame the game follows the openings it can see from your room; a face outside your room is drawn only inside the screen rectangle of a room reached (four planes through the eye, the same test as the frustum). Faces in an opening belong to both rooms.
+- **Whole-route survey (2026-12-09, `saturn/survey.sh`):** plays the scripted route once, every frame, and reports the frame-rate split, mean times and the worst spots. Route of 1,119 frames, master CPU only (the slave is idle until the bounce returns):
+
+  | | 30 fps frames | 20 fps | slower | mean quads | mean CPU | worst |
+  |---|---|---|---|---|---|---|
+  | before portals | 556 | 455 | 98 | 282 | 35.0 ms | 677 quads, 68 ms |
+  | with portals | 577 | 475 | 67 | 251 | 32.4 ms | ~480 quads, ~55 ms |
+
+  The house is small and open: from the landing or the lobby you see through two or three doorways, so portals cut ~11% on average and the worst spots by about a third. Exact occlusion (ray casts, offline) would give a mean of ~199 quads and a worst of ~420, so there's little left to win by culling. The cost is ~0.1 ms per drawn quad on the master (transform ~45%, quads ~55%); the VDP1 isn't the limit (~1 ms wait).
+
 ## 5. Lighting at the scale of the house
 - **Bounce on a coarser grid than the visuals:** 1.6 m patches and 3.2 m clusters per cell. Visual vertices already map to lighting nodes, so this keeps link memory and sweep time near today's room.
 - **The slave sweeps only the active cells:** where you are, plus the cell holding the dominant light. Other cells keep their last values and fade towards ambient.

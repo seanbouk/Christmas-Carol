@@ -94,6 +94,37 @@ CELLS = [  # name, x0, y0, x1, y1, z0, z1 (the game's cells; quads and samples a
 ]
 
 
+# Portal culling (the game): rooms, the stair hall one room from the hall's arch to the top, and the
+# openings between them as boxes (map x0, y0, z0, x1, y1, z1: the hole through the wall, a little
+# grown). Each frame the game finds which rooms you can see through which openings, and where on
+# the screen; faces of other rooms are drawn only inside that part of the screen.
+ROOMS = ["hall", "stair (ground)", "stair (first)", "stair (second)", "lobby", "lumber-room", "sitting-room",
+         "bedroom"]
+CELL_ROOM = [0, 1, 2, 3, 4, 5, 6, 7]          # CELLS index -> ROOMS index
+_PM = 0.02
+_WELL = (0.225 - _PM, 6.50 - _PM, 3.925 + _PM, 10.375 + _PM)   # the stair well's opening in the slabs
+PORTALS = [  # room a, room b, box
+    (0, 1, (0.40 - _PM, 4.825 - _PM, 0.0 - _PM, 2.80 + _PM, 4.975 + _PM, 2.70 + _PM)),     # hall arch
+    (2, 4, (0.60 - _PM, 4.825 - _PM, 3.30 - _PM, 1.60 + _PM, 4.975 + _PM, 5.60 + _PM)),    # Scrooge's door
+    (4, 5, (0.70 - _PM, 2.825 - _PM, 3.30 - _PM, 1.50 + _PM, 2.975 + _PM, 5.40 + _PM)),    # lumber-room door
+    (4, 6, (2.325 - _PM, 3.40 - _PM, 3.30 - _PM, 2.475 + _PM, 4.30 + _PM, 5.55 + _PM)),    # sitting-room door
+    (6, 7, (5.40 - _PM, 4.825 - _PM, 3.30 - _PM, 6.30 + _PM, 4.975 + _PM, 5.55 + _PM)),    # bedroom door
+    # the stair well, through the first and second floors
+    (1, 2, (_WELL[0], _WELL[1], 3.05 - _PM, _WELL[2], _WELL[3], 3.30 + _PM)),
+    (2, 3, (_WELL[0], _WELL[1], 6.50 - _PM, _WELL[2], _WELL[3], 6.80 + _PM)),
+]
+
+
+def rooms_of_box(lo, hi, grow=0.01):
+    """bitmask of the rooms whose cells a box overlaps (faces in an opening belong to both sides)"""
+    m = 0
+    for i, (n, x0, y0, x1, y1, z0, z1) in enumerate(CELLS):
+        if (lo[0] < x1 + grow and hi[0] > x0 - grow and lo[1] < y1 + grow and hi[1] > y0 - grow
+                and lo[2] < z1 + grow and hi[2] > z0 - grow):
+            m |= 1 << CELL_ROOM[i]
+    return m
+
+
 def cell_of(x, y, z):
     for i, (n, x0, y0, x1, y1, z0, z1) in enumerate(CELLS):
         if x0 <= x < x1 and y0 <= y < y1 and z0 <= z < z1:

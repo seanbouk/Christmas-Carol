@@ -558,7 +558,33 @@ def carray(ctype, name, arr, per_line=16):
     return f"const {ctype} {name}[{max(len(arr), 1)}] __aligned(4) = {{\n{body}\n}};\n"
 
 
-defs = dict(LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
+# ------------------------------------------------------------------ portals (rooms and the openings between them)
+from walkmesh import ROOMS, PORTALS, rooms_of_box, CELL_ROOM   # noqa: E402
+face_rooms = []
+for nf, k in enumerate(order):
+    vs = np.array(face_verts(faces[k]))
+    m = rooms_of_box(vs.min(0), vs.max(0))
+    face_rooms.append(m if m else (1 << len(ROOMS)) - 1)
+wp_room = []
+for k in range(NWP):
+    xy = np.array(wm["polys"][k]).mean(0)
+    a, b, c = wm["plane"][k]
+    cl = cell_of(xy[0], xy[1], a * xy[0] + b * xy[1] + c + 1.0)
+    wp_room.append(CELL_ROOM[cl] if cl is not None and cl >= 0 else 0)
+portal_rows = []
+for (ra, rb, (x0, y0, z0, x1, y1, z1)) in PORTALS:
+    g0, g1 = to_game((x0, y0, z0)), to_game((x1, y1, z1))
+    lo, hi = np.minimum(g0, g1), np.maximum(g0, g1)
+    portal_rows += [ra, rb] + [int(round(v * Q)) for v in lo] + [int(round(v * Q)) for v in hi]
+print(f"portals: {len(PORTALS)} between {len(ROOMS)} rooms; faces in more than one room: "
+      f"{sum(1 for m in face_rooms if bin(m).count('1') > 1)}")
+arrays += [
+    ("uint8_t", "level_face_rooms", np.array(face_rooms)),
+    ("uint8_t", "level_wp_room", np.array(wp_room)),
+    ("int16_t", "level_portal", np.array(portal_rows)),
+]
+
+defs = dict(LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,

@@ -20,7 +20,7 @@ rsync -a --delete --exclude build/ "$REPO/saturn/$PROGRAM/" "$WORK/$PROGRAM/"
 cp "$REPO"/src/lighting/*.c "$REPO"/src/lighting/*.h "$WORK/$PROGRAM/"
 if [ -n "${GEN:-}" ]; then rsync -a --delete "$REPO/$GEN/" "$WORK/$PROGRAM/gen/"; fi
 # rsync keeps source mtimes, so switching data sets can leave an older room_data.o in place: always rebuild it
-touch "$WORK/$PROGRAM"/gen/*
+touch "$WORK/$PROGRAM"/gen/* "$WORK/$PROGRAM"/*.c
 EXTRA_CFLAGS="-DBENCH -DBENCH_TAG=\\\"$TAG\\\" $*" make -C "$WORK/$PROGRAM" -j"$(nproc)" >/dev/null
 
 OUT="$REPO/build/bench"
