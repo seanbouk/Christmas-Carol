@@ -73,7 +73,10 @@ def face_key(k):
     return (cell if cell is not None else len(CELLS), round(c[2], 1), round(c[0], 1), round(c[1], 1), k)
 
 
-order = sorted(range(len(faces)), key=face_key)
+# faces no eye sample ever sees (behind closed doors, above the second-floor landing, ...) are left out
+seen = set(f for s_ in lv["eye"] for f in s_)
+order = sorted((k for k in range(len(faces)) if k in seen), key=face_key)
+print(f"faces never seen from anywhere you can stand: {len(faces) - len(order)} of {len(faces)} left out")
 vremap = {}
 vpos, vface, fvstart, fqstart, fnu, fnv, fnorm, fd = [], [], [0], [0], [], [], [], []
 quads = []                       # (face, iu, iv, verts[4])
@@ -144,22 +147,38 @@ def sample(img, period, u, v):
 
 def door_shade(across, up, w, h, heavy):
     """Six-panel door (as build_map.door_leaf): brightness factor at (across, up) metres on a leaf
-    w x h. Recessed panels a little darker, a lit bevel on their top/left edges, a shadow line on
-    their bottom/right edges."""
+    w x h. The stiles and rails are real raised boards now; the slab shows in the panels, a little
+    darker (recessed, in their shadow)."""
     rail = 0.13 if heavy else 0.11
     cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
     rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
     f = np.ones_like(across)
-    bev = 0.025
     for (u0, u1) in cols:
         for (v0, v1) in rows:
             inside = (across > u0) & (across < u1) & (up > v0) & (up < v1)
-            f = np.where(inside, 0.82, f)
-            edge_lit = inside & ((up > v1 - bev) | (across < u0 + bev))
-            edge_dark = inside & ((up < v0 + bev) | (across > u1 - bev))
-            f = np.where(edge_lit, 1.25, f)
-            f = np.where(edge_dark, 0.55, f)
+            f = np.where(inside, 0.85, f)
     return f
+
+
+SPRITE_DENSITY = 40.0            # texels per metre on a sprite (a picture: finer than the walls)
+sprite_cache = {}
+
+
+def sprite_image(name):
+    """a sprite material's picture: linear albedo (row 0 = the top) and its opaque mask"""
+    if name not in sprite_cache:
+        m = mats[name]
+        im = np.asarray(Image.open(os.path.join(ROOT, "docs", "map", "textures", m["tex"] + ".png")).convert("RGBA"))
+        a = (im[..., :3].astype(np.float64) / 255.0) ** 2.2
+        mask = im[..., 3] >= 128
+        luma = float((a[mask] @ np.array([0.3, 0.59, 0.11])).mean()) if mask.any() else 1.0
+        gain = CFG.get("gain", {}).get(name, min(4.0, max(1.0, MIN_MEAN / max(luma, 1e-4))))
+        sprite_cache[name] = (a * gain, mask)
+    return sprite_cache[name]
+
+
+# turned faces in these materials share one texture per size (an even paint: nothing to line up)
+SHARE_ANY = {"Door paint (dark brown)"}
 
 
 def to_t5(alb):
@@ -175,7 +194,7 @@ new_of = {k: nf for nf, k in enumerate(order)}
 quad_parent = np.full(NQ, 0xFFFF, np.uint16)
 for qi, (nf, i, j, vq) in enumerate(quads):
     r = faces[order[nf]]
-    if "parent" not in r:
+    if "parent" not in r or r["parent"] not in new_of:
         continue
     pr = faces[r["parent"]]
     c = np.mean([vpos[v] for v in vq], axis=0)              # game coords
@@ -200,6 +219,25 @@ for qi, (nf, i, j, vq) in enumerate(quads):
     m = mats.get(r["mat"], dict(tex=None, rgb=[0.5, 0.5, 0.5], scale=1.0))
     if m["tex"] is None or r["mat"] in FLAT:
         quad_col[qi] = np.clip(np.round(np.array(m["rgb"]) * TEX_K), 0, 31)
+        continue
+    if m.get("sprite"):
+        # a picture across the whole face (no tiling), its clear texels transparent (0x0000)
+        img, mask = sprite_image(r["mat"])
+        lu, lv_ = np.linalg.norm(r["U"]), np.linalg.norm(r["V"])
+        u0, u1 = r["cu"][i] / lu, r["cu"][i + 1] / lu
+        v0, v1 = r["cv"][j] / lv_, r["cv"][j + 1] / lv_
+        W = int(min(504, max(8, 8 * round((u1 - u0) * lu * SPRITE_DENSITY / 8))))
+        H = int(min(255, max(2, round((v1 - v0) * lv_ * SPRITE_DENSITY))))
+        ih, iw = mask.shape
+        xs = np.clip(((u0 + (np.arange(W) + 0.5) / W * (u1 - u0)) * iw).astype(int), 0, iw - 1)
+        # V runs up the face; the picture's row 0 is its top
+        ys = np.clip(((1.0 - (v0 + (np.arange(H) + 0.5) / H * (v1 - v0))) * ih).astype(int), 0, ih - 1)
+        data = to_t5(img[ys][:, xs])
+        mk = mask[ys][:, xs]
+        key = ("unique", qi)
+        strips[key] = dict(data=data, rows=H, period=1.0, mask=mk)
+        quad_tex[qi] = (key, 0, H)
+        quad_col[qi] = np.clip(np.round(data[mk].mean(0) / 2 if mk.any() else 0), 0, 31)
         continue
     if r["kind"] == "door" and min(np.linalg.norm(r["U"]), np.linalg.norm(r["V"])) < 0.1:
         # a door slab's edges: the raised boards' flat colour (no texture memory for slivers)
@@ -273,6 +311,14 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         strips[key] = dict(data=data, rows=H, period=period)
         quad_tex[qi] = (key, 0, H)
         win = data
+    elif r["axis"] < 0 and r["mat"] in SHARE_ANY:
+        # turned boards on the open doors: one texture per size, shared
+        key = ("any", r["mat"], W, H)
+        if key not in strips:
+            ii, jj = np.meshgrid((np.arange(W) + 0.5) / W * qu, (np.arange(H) + 0.5) / H * qv)
+            strips[key] = dict(data=to_t5(sample(img, period, ii, jj)), rows=H, period=period)
+        quad_tex[qi] = (key, 0, H)
+        win = strips[key]["data"]
     elif r["axis"] < 0:
         # sloped or turned faces (soffits, strings, open doors): a texture of its own
         ii, jj = np.meshgrid((np.arange(W) + 0.5) / W, (np.arange(H) + 0.5) / H)
@@ -302,6 +348,8 @@ off = 0
 for key, st in strips.items():
     d = st["data"]
     w = (0x8000 | (d[..., 2] << 10) | (d[..., 1] << 5) | d[..., 0]).astype(np.uint16)
+    if "mask" in st:                          # a sprite's clear texels: 0x0000, which the VDP1 skips
+        w = np.where(st["mask"], w, 0).astype(np.uint16)
     strip_off[key] = off
     tex_words.append(w.ravel())
     off += w.size
@@ -398,7 +446,7 @@ for k in range(NWP):
 # bit per vertex, stored sparsely: the vertex list in 32-vertex chunks, a presence bitmap of the
 # chunks (NCHW words), then one 32-bit mask per present chunk.
 cand = lv["cand"]
-cand_new = [sorted(vremap[v] for v in s_) for s_ in cand]
+cand_new = [sorted(vremap[v] for v in s_ if v in vremap) for s_ in cand]
 levels = []
 NCH = (NV + 31) // 32
 NCHW = (NCH + 31) // 32
@@ -556,11 +604,12 @@ def write_viewer():
         x += w
         shelf = max(shelf, h)
     AH = y + shelf
-    img = np.zeros((AH, AW, 3), np.uint8)
+    img = np.zeros((AH, AW, 4), np.uint8)
     img[0:8, 0:8] = 255
     for k, (px_, py_) in place.items():
         d = strips[k]["data"]
-        img[py_:py_ + d.shape[0], px_:px_ + d.shape[1]] = np.clip(d.astype(np.int32) * 8, 0, 255)
+        img[py_:py_ + d.shape[0], px_:px_ + d.shape[1], :3] = np.clip(d.astype(np.int32) * 8, 0, 255)
+        img[py_:py_ + d.shape[0], px_:px_ + d.shape[1], 3] = (strips[k]["mask"] * 255) if "mask" in strips[k] else 255
     buf = io.BytesIO()
     Image.fromarray(img).save(buf, "PNG", optimize=True)
     qd = []

@@ -57,6 +57,7 @@ The prototype's export becomes the real one.
   - Unique bakes only where they matter.
   - **Texture density is a build setting**, like the quad split in `split.json`: one default (**24 texels/m for now**, decided 2026-12-08) plus per-material and per-surface overrides (e.g. 32 for hero surfaces). Changing it is a rebuild, not a code change. Estimated at ~300–500 KiB for the whole route at 24. If it doesn't fit, upload each cell's set to VRAM by DMA when you cross a portal.
 - **Production map:** you get involved here, with lower-contrast, dirtier textures.
+- **Sixth round (2026-12-09):** viewer moves follow the camera (pitch too). Doors: boards 2.5-3 cm proud, textured fronts, dark flat edges. Stairs: no nosing (riser and tread meet), wall string in line with the skirting and nothing facing the wall, string tops drawn. Chimney breasts in `room_finish` (wall finish cut behind them, banded sides and front, trim wrapping round); lumber-room fire opening lined (cheeks, throat, back, hearth). Corner trim meets exactly. Finishes are one-face objects (the bell was a "finish" because its name had "floor" in it). Props keep every face; two culls (faces pressed against something; faces no standing eye sees) take out the hidden ones: 4273 -> 3580 quads, textures 392 -> 344 KiB in VDP1 VRAM. Side chair: rails between the posts, back raked. Top hat back on the first peg (coat gone); dressing-gown a sprite (transparent texels now on for textured quads).
 
 ## 4. Runtime: moving through the house
 - Walk-mesh movement in fixed point:

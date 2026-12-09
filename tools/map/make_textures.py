@@ -97,6 +97,57 @@ def wicker(size=256, seed=7):
     return np.clip(a, 0, 255)
 
 
+def dressing_gown(w=160, h=276, seed=3):
+    """The dressing-gown as a sprite (RGBA, transparent round it): hanging from its hook by the
+    collar, shoulders sloping away, sleeves hanging at its sides, widening to an uneven hem, the
+    front edge and a cord at the waist; faded red cloth (fabric_oxblood) with long hanging folds."""
+    from PIL import ImageDraw
+    k = 4                                            # drawn large, then reduced (smooth edges)
+    W, H = w * k, h * k
+    P = lambda u, v: (u * W, v * H)
+    sil = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(sil)
+    body = [P(0.44, 0.02), P(0.56, 0.02), P(0.62, 0.05), P(0.80, 0.15), P(0.86, 0.40), P(0.89, 0.75),
+            P(0.91, 0.97), P(0.75, 0.99), P(0.62, 0.975), P(0.50, 0.99), P(0.36, 0.975), P(0.22, 0.995),
+            P(0.09, 0.97), P(0.11, 0.75), P(0.14, 0.40), P(0.20, 0.15), P(0.38, 0.05)]
+    d.polygon(body, fill=255)
+    for sgn in (-1, 1):                              # sleeves, hanging a little apart from the body
+        c = lambda u, v: P(0.5 + sgn * (u - 0.5), v)
+        d.polygon([c(0.80, 0.15), c(0.90, 0.17), c(0.985, 0.52), c(0.97, 0.63), c(0.86, 0.64),
+                   c(0.83, 0.40)], fill=255)
+    d.rectangle([P(0.485, 0.0), P(0.515, 0.03)], fill=255)          # the hanging loop on the hook
+    alpha = np.asarray(sil.resize((w, h), Image.LANCZOS)).astype(float) / 255.0
+    # cloth: the oxblood fabric, faded, with vertical folds and shading
+    cloth = Image.open(os.path.join(OUT, "fabric_oxblood.png")).convert("RGB").resize((w, w), Image.LANCZOS)
+    cl = np.asarray(cloth).astype(float)
+    cl = np.tile(cl, (h // w + 1, 1, 1))[:h]
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    u, v = x / w, y / h
+    rng = np.random.default_rng(seed)
+    folds = np.zeros_like(u)
+    for f in range(9):                               # long folds, wider apart towards the hem
+        c0 = rng.uniform(0.15, 0.85)
+        folds += 0.12 * np.cos((u - c0) * (14 + 6 * rng.random()) * np.pi) * np.clip(v * 1.3 - 0.1, 0, 1)
+    shade = 0.85 + folds
+    shade *= 1.0 - 0.35 * np.clip(np.abs(u - 0.5) * 2 - 0.55, 0, 1)            # rounding off at the sides
+    edge = (np.abs(u - 0.5 - 0.02 * (v > 0.12)) < 0.012) & (v > 0.06)           # the front edge
+    lapel = (np.abs(np.abs(u - 0.5) - (0.16 - 0.5 * (v - 0.04))) < 0.014) & (v > 0.04) & (v < 0.32)
+    shade = np.where(edge | lapel, shade * 0.55, shade)
+    cord = (np.abs(v - 0.43 - 0.01 * np.sin(u * 12)) < 0.008) & (np.abs(u - 0.5) < 0.30)
+    shade = np.where(cord, shade * 0.6, shade)
+    knot = (np.hypot((u - 0.52) * w, (v - 0.43) * h) < 4) | ((np.abs(u - 0.52 - 0.03 * (v - 0.43) * 10) < 0.012)
+                                                               & (v > 0.43) & (v < 0.58))
+    shade = np.where(knot, shade * 0.6, shade)
+    sleeve_gap = (np.abs(np.abs(u - 0.5) - 0.335) < 0.012) & (v > 0.2) & (v < 0.63)
+    shade = np.where(sleeve_gap, shade * 0.6, shade)
+    hook = (v < 0.035) & (np.abs(u - 0.5) < 0.02)
+    rgb = cl * np.array([1.05, 0.92, 0.88]) * shade[..., None]
+    rgb = np.where(hook[..., None], np.array([30.0, 28.0, 26.0]), rgb)
+    rgb = np.clip(rgb, 0, 255)
+    a = np.where(alpha > 0.5, 255, 0)                # hard-edged: the Saturn's pixels are on or off
+    return np.dstack([rgb, a]).astype(np.uint8)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     Image.fromarray(wicker().astype(np.uint8)).save(os.path.join(OUT, "wicker.png"))
@@ -113,6 +164,7 @@ def main():
     d = Image.open(os.path.join(SRC, "delft_tiles.png")).convert("RGB").resize((768, 768), Image.LANCZOS)
     d = Image.fromarray(grade(np.asarray(d).astype(float), 0.9, 0.9, 0.06, 99).astype(np.uint8))
     d.save(os.path.join(OUT, "delft_tiles.png"))
+    Image.fromarray(dressing_gown(), "RGBA").save(os.path.join(OUT, "dressing_gown.png"))
     print("wrote", len(TEXTURES) + 1, "textures to", OUT)
 
 

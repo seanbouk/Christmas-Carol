@@ -1423,10 +1423,11 @@ _init_vdp1(void)
     /* command words for quads, from libyaul's own setters */
     {
         static const vdp1_cmdt_draw_mode_t mode = { .cc_mode = 4 };   /* gouraud */
-        /* textured: RGB texels + gouraud; texels all have the MSB set, so nothing is transparent */
+        /* textured: RGB texels + gouraud; texels have the MSB set, except a sprite's clear
+         * texels (0x0000), which the VDP1 leaves undrawn (transparent pixels enabled) */
         static const vdp1_cmdt_draw_mode_t tex_mode = {
             .cc_mode = 4, .color_mode = VDP1_CMDT_CM_RGB_32768,
-            .trans_pixel_disable = 1, .end_code_disable = 1
+            .trans_pixel_disable = 0, .end_code_disable = 1
         };
         vdp1_cmdt_t t;
         memset(&t, 0, sizeof(t));

@@ -42,13 +42,11 @@ OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom do
 # trim: thin things fixed to a wall. The map floats them a set gap (2 cm) off the wall; the game
 # sorts each just after the wall behind it, so they never z-fight with it
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
-              " architrave", "Fanlight bar", " wall string", " raised boards")
-# meshes built face by face in the map (wound the right way, no box to orient): every face kept
-EXACT = (" raised boards",)
-# small solids whose every face shows (except the bottom): a newel's top and cap are small but seen
-KEEP_ALL = ("Newel", "Disused bell")
+              " architrave", "Fanlight bar", " wall string", " raised board", " sprite")
+# meshes built face by face in the map (wound the right way, no box to orient)
+EXACT = (" raised board",)
 # small parts the thin-thing filter would drop, but whose absence shows (floating seats, tables
-# with no legs): their sides are kept
+# with no legs)
 SMALL_PARTS = (" leg", " post", " back rail", "Elbow table foot", "Old fire-guard", "Bell spring bracket")
 # details the game leaves out (they read as stray blocks at the Saturn's size)
 GAME_SKIP = ("Saucepan", "Dead ash", "Cold grate", "Fire-guard bar")
@@ -59,12 +57,10 @@ LAND_Y_MAP = 6.50                             # front edge of the stair flights 
 MAX_WHOLE = 1.6                               # a one-quad face longer than this is cut on the grid
 HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
-FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
-                "Dutch tiles", "Firebox throat", "limewash", " lining", " reveal", " threshold")
 FURNITURE = ["Scrooge's chair", "Chair opposite", "Elbow table", "Writing table", "Sofa", "Bed ",
              "Mattress", "Bolster", "Tester", "Closet", "Washing-stand", "Old shoe", "Fish-basket",
              "Old fire-guard", "Fire-guard", "Lumber-room chimney breast", "Chimney breast (",
-             "Surround jamb", "Hob ", "Newel", "Dressing-gown", "Plain stone surround",
+             "Surround jamb", "Hob ", "Newel", "Plain stone surround",
              "Cold hearth"] + sorted(OPEN_DOORS)      # open door leaves block the way too
 
 
@@ -203,13 +199,78 @@ def classify(ob):
         return "skip"                       # masonry under its limewash cladding
     if n.startswith("Chimney breast (") or "firebox back" in n.lower():
         return "skip"                       # covered by paper / panelling / tiles planes
-    if any(w in n for w in FINISH_WORDS) or n.endswith(" glass"):
-        return "finish"
+    if len(ob.data.polygons) == 1 or n.endswith(" glass"):
+        return "finish"                     # the map builds every finish as a plane (one face)
     return "hull"
 
 
 def kept_polys():
-    """The game's surfaces from the map: (pts, normal, obj, kind, mat, coll, whole, grid)."""
+    """The game's surfaces from the map: (pts, normal, obj, kind, mat, coll, whole, grid, object),
+    less the faces pressed against something: a face (not a finish) whose every sample point,
+    within CONTACT of it, looks straight onto a face of another object turned back towards it (the
+    back of a skirting against its wall, a surround's back on the chimney breast, a newel's top
+    under its cap) can never be seen."""
+    global _KEPT
+    if _KEPT is not None:
+        return _KEPT
+    raw = list(_kept_raw())
+    polys = [(r[0], r[1], r[8]) for r in raw]
+    by_obj = {}
+    for i, r in enumerate(raw):
+        by_obj.setdefault(r[8], []).append(i)
+    drop = set()
+    t0 = time.time()
+    for oid, idx in by_obj.items():
+        cand = [i for i in idx if raw[i][3] not in ("finish", "slab")]
+        if not cand:
+            continue
+        others = [i for i in range(len(polys)) if polys[i][2] != oid]
+        verts, faces_ = [], []
+        for i in others:
+            k = len(verts)
+            verts += [Vector(p) for p in polys[i][0]]
+            faces_.append(list(range(k, k + len(polys[i][0]))))
+        bvh = BVHTree.FromPolygons(verts, faces_, epsilon=0.0)
+        for i in cand:
+            pts, nn = [Vector(p) for p in raw[i][0]], Vector(raw[i][1]).normalized()
+            if all(_blocked(bvh, others, polys, p, nn) for p in _samples(pts)):
+                drop.add(i)
+    print("CONTACT", len(drop), "faces pressed against something left out", round(time.time() - t0, 1), "s")
+    _KEPT = [r for i, r in enumerate(raw) if i not in drop]
+    return _KEPT
+
+
+CONTACT = 0.033                                  # the trim gap (2 cm) and some
+_KEPT = None
+
+
+def _samples(pts):
+    """points spread over a face: a 5 x 5 grid on a quad, out to near its edges (a newel cap's
+    underside shows only in a 1.5 cm ring), else the middle and towards each corner"""
+    if len(pts) == 4:
+        fr = (0.02, 0.26, 0.5, 0.74, 0.98)
+        return [pts[0].lerp(pts[1], a).lerp(pts[3].lerp(pts[2], a), b) for a in fr for b in fr]
+    c = sum(pts, Vector()) / len(pts)
+    return [c] + [c.lerp(p, 0.97) for p in pts]
+
+
+def _blocked(bvh, others, polys, p, nn):
+    """does a ray from just behind p along nn meet, within CONTACT, a face turned back towards it?"""
+    o, left = p - nn * 0.003, CONTACT + 0.003
+    for _ in range(6):
+        loc, _n, k, dist = bvh.ray_cast(o, nn, left)
+        if loc is None:
+            return False
+        if Vector(polys[others[k]][1]).dot(nn) < -0.5:
+            return True
+        left -= dist + 1e-4
+        o = loc + nn * 1e-4
+        if left <= 0:
+            return False
+    return False
+
+
+def _kept_raw():
     for ob in bpy.data.objects:
         if ob.type != "MESH":
             continue
@@ -242,6 +303,7 @@ def kept_polys():
                 keep.append((pts, nn))
         elif kind == "stair":
             asc = Vector((0, 1, 0)) if " A " in n else Vector((0, -1, 0))
+            wall_dir = -1 if (lo.x + hi.x) / 2 < 2.0 else 1          # which way the wall is from a string
             for (pts, nn, area) in polys:
                 if " tread " in n and nn.z > 0.9:
                     keep.append((pts, nn))
@@ -249,44 +311,35 @@ def kept_polys():
                     keep.append((pts, nn))
                 elif n.endswith(" soffit") and nn.z < -0.3:
                     keep.append((pts, nn))
-                elif " string" in n and abs(nn.x) > 0.9:
+                elif " string" in n and nn.z > -0.3 and area >= 0.0003:
+                    # sides, top and ends; a wall string nothing facing the wall
+                    if " wall string" in n and nn.x * wall_dir > 0.9:
+                        continue
                     keep.append((pts, nn))
         elif kind == "door":
             # the whole slab (its edges show the door's thickness), but not its underside
             keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
         elif exact:
-            keep = [(p, nn) for (p, nn, area) in polys if area >= 0.0005]
-        else:                                # prop hull: skip thin and tiny things (texture detail)
+            keep = [(p, nn) for (p, nn, area) in polys if area >= 0.0003]
+        else:
+            # prop hull: thin and tiny things are left out (texture detail), but not the small parts
+            # whose absence shows (legs, posts, rails) or trim. A solid keeps every face (the
+            # contact cull below and build_level's never-seen cull take out the hidden ones)
             d = sorted([hi.x - lo.x, hi.y - lo.y, hi.z - lo.z])
             small = any(w in n for w in SMALL_PARTS)
-            if small and d[2] >= 0.08 and d[0] >= 0.01:
-                # legs, posts, rails: their sides (and a top if it's big enough to see)
-                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9
-                        and (abs(nn.z) < 0.5 or area >= 0.004)]
-                polys = []
-            elif not any(w in " " + n for w in THIN_TRIM) and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
-                continue
             thin = any(w in " " + n for w in THIN_TRIM)
-            if not polys:
-                pass
-            elif len(polys) <= 6 and any(n.startswith(k) for k in KEEP_ALL):
-                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
-            elif len(polys) <= 6 and thin:
-                # thin trim (dado rails, cornices...) keeps its faces but the tiny ends, the one
-                # facing down (skirting, rails) or up (cornices, hidden against the ceiling)
-                up_hidden = " cornice" in n
-                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.004
-                        and (nn.z < 0.9 if up_hidden else nn.z > -0.9)]
-            elif len(polys) <= 6:
-                amax = max(area for (_, _, area) in polys)
-                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.02 and nn.z > -0.9
-                        and (d[0] >= 0.035 or area >= 0.25 * amax)]
-            else:                            # complex shape: its bounding box (5 faces)
+            if small:
+                if d[2] < 0.08 or d[0] < 0.01:
+                    continue
+            elif not thin and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
+                continue
+            if len(polys) <= 6:
+                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.0003]
+            else:                            # complex shape: its bounding box
                 bx = [Vector((x, y, z)) for z in (lo.z, hi.z) for y in (lo.y, hi.y) for x in (lo.x, hi.x)]
                 fc = [((0, 1, 3, 2), (0, 0, -1)), ((4, 6, 7, 5), (0, 0, 1)), ((0, 4, 5, 1), (0, -1, 0)),
                       ((2, 3, 7, 6), (0, 1, 0)), ((0, 2, 6, 4), (-1, 0, 0)), ((1, 5, 7, 3), (1, 0, 0))]
-                under = any(n.startswith(k) for k in KEEP_ALL)      # seen from below (the bell)
-                keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9 or under]
+                keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc]
         grid = GRID_CEIL if "ceiling" in n.lower() else GRID
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
         if kind == "slab":
@@ -484,7 +537,8 @@ def faces():
             for nd in m.node_tree.nodes:
                 if nd.type == "TEX_IMAGE" and nd.image:
                     tex = os.path.splitext(nd.image.name)[0]
-        mats[m.name] = dict(tex=tex, rgb=[round(x, 4) for x in col], scale=float(m.get("uv_scale", 1.0)))
+        mats[m.name] = dict(tex=tex, rgb=[round(x, 4) for x in col], scale=float(m.get("uv_scale", 1.0)),
+                            sprite=bool(m.get("sprite", 0)))
     with open(os.path.join(OUT, "faces.json"), "w") as f:
         json.dump({"faces": out, "materials": mats}, f)
     print("FACES", len(out), "faces,", sum((len(r["cu"]) - 1) * (len(r["cv"]) - 1) for r in out), "quads")
