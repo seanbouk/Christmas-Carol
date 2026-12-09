@@ -40,6 +40,13 @@ The prototype's export becomes the real one.
   - Stairs: wall strings are raised and float like other trim, and the treads stop at them. The soffit meets the bottom of both strings (there was a gap to see the steps through). Half-landings have a ceiling underneath. Newel tops and caps are drawn.
   - The viewer keeps the view in its address (copy the link to return to a spot) and takes toggles in the query (`?showtrim=0&bright=5`).
   - VDP1 VRAM: textures 419 KiB with column copies. The texture area now takes exactly that (dropping 60 KiB of padding made it fit again), leaving about 40 KiB free. More texture needs per-cell uploads or a lower density.
+- **Fifth round (2026-12-09):**
+  - Openings: linings and window reveals run out to the front of the architrave and are its inner side. The architrave is just its front and outer faces (no seam, fewer quads). Window sills are part of the reveal (whole without trim), with the lip as trim. Thresholds cover only the wall's thickness (they overlapped the room floors and z-fought).
+  - Doors: a whole slab (edges drawn, 4-5 cm), with raised stiles, rails and muntins on both faces (flat colour, no texture memory) and the panels painted on the slab. The boards sort with their slab like trim.
+  - Furniture legs, chair backs and fire-guard posts are kept (the thin-thing filter dropped them, leaving floating seats and table tops). The saucepan, dead ash and cold grate are left out of the game.
+  - Props: the sofa moved 15 cm clear of the writing table; the fish-baskets moved out of the lumber-room door's swing and given a (procedural) wicker texture; the top hat removed (Scrooge's open door swung through it); the half-landing rail runs into its newels; the lumber-room breast is limewashed to the floor, with skirting, and a raised hearth.
+  - Stair strings and door boards sort like trim but stay visible with the viewer's trim toggle off (they are structure).
+  - Each trim face now sorts with the wall under its own middle (a frame's middle is over its hole).
 - **Simplify** for the game: one quad per tread and per riser; architraves, door panels and mouldings baked into textures; props as simple hulls (the chairs, bed and curtains baked onto simple shapes, as discussed).
 - **Adaptive quads:** 0.8 m where the candle can come within ~1.5 m, 1.6 m elsewhere, on one shared world grid (this also fixes the misaligned cut strips noted in `todo.md`). Hidden quads are cut using the visibility pass.
 - **Outputs:** cells, walk mesh (with door links), a PVS bitset per walk polygon, and candle visibility per cell.

@@ -111,7 +111,8 @@ walk.visible = false; scene.add(walk);
 // ceilings (flat ceiling material): hide to look into rooms from above
 // trim: hide to check the rooms are whole without it
 const ceilQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][2].startsWith("Ceiling") ? i : -1).filter(i => i >= 0));
-const trimQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][3] ? i : -1).filter(i => i >= 0));
+// (stair strings and door boards sort like trim but are part of the structure: always shown)
+const trimQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][3] && !/string|raised boards/.test(D.faces[q[4]][0]) ? i : -1).filter(i => i >= 0));
 function setHidden() {
   const ceil = document.getElementById("ceil").checked, trim = document.getElementById("showtrim").checked;
   for (const qi of new Set([...ceilQuads, ...trimQuads])) {

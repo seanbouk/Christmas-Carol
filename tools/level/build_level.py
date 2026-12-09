@@ -201,6 +201,11 @@ for qi, (nf, i, j, vq) in enumerate(quads):
     if m["tex"] is None or r["mat"] in FLAT:
         quad_col[qi] = np.clip(np.round(np.array(m["rgb"]) * TEX_K), 0, 31)
         continue
+    if r["kind"] == "door" and min(np.linalg.norm(r["U"]), np.linalg.norm(r["V"])) < 0.1:
+        # a door slab's edges: the raised boards' flat colour (no texture memory for slivers)
+        mb = mats.get("Door paint (raised boards)", m)
+        quad_col[qi] = np.clip(np.round(np.array(mb["rgb"]) * TEX_K), 0, 31)
+        continue
     period = snap_period(m["scale"])
     img = mat_image(r["mat"], period)
     o, U, V = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])

@@ -13,13 +13,14 @@ Rules the map (`tools/map/build_map.py`) and the level build (`tools/level/blend
 6. **Trim never runs into the wall it's on.** Stair strings sit on the stair side of the wall, and window boards fill the hole, with a slightly wider lip only in front of the wall.
 6a. **Rooms are whole without their trim.** Walls run floor to ceiling behind skirting, dado rails and cornices, and panelling meets paper behind the dado. Check with the viewer's trim toggle.
 6b. **Trim meets in concave corners without crossing.** Trim on the walls along x (front and back) stops a trim depth short of the walls along y, which run into the corner. Skirting, dado and cornice stop at the architrave of each opening. Architraves are deeper than skirting and dado (3.5 cm), so the trim butts into their sides.
-6c. **Whatever meets floating trim runs out to it:** door linings, window reveals and window boards extend 2 cm past the wall face, so the gap only shows on the wall side. Stair treads stop at the wall string; the soffit meets the bottom of both strings.
-7. **Windows:** plastered reveals, a sill inside the hole, a lip in front of the wall, and a four-piece frame round the hole on the room side.
+6c. **Whatever meets floating trim runs out to it:** door linings and window reveals extend past the wall face to the front of the architrave and form its inner side; the architrave itself is only its front and outer faces. Stair treads stop at the wall string; the soffit meets the bottom of both strings.
+7. **Windows:** plastered reveals on all four sides of the hole (the sill is the bottom reveal), out to the front of the trim; a lip under the sill's front and a frame round the hole on the room side as trim.
 
 ## Doors
 8. **Every door you can walk through stands open**, about 110-135°: well clear of the wall (a leaf close to a wall z-fights it) and clear of furniture. Scrooge's door stays at 100°. Doors you can't use stay shut. Leave out doors you'd only see from odd angles, such as the back office.
 9. **Every opening through a wall has linings** (both jambs and the head, the wall's full thickness), since the game doesn't draw the wall's own masonry. Doorways at floor level have a threshold, and doors and the hall arch have architraves on both faces. Windows have reveals.
-10. **A door leaf is one quad per side** with a painted six-panel texture. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
+10. **A door leaf is a whole slab** (its edges drawn) with a painted six-panel texture on each face, plus raised stiles, rails and muntins in a flat colour (no texture memory). The boards sort with their slab. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
+10a. **Small parts that hold things up are kept** (legs, posts, chair backs): a floating seat looks wrong. Details that only read as stray blocks at the Saturn's size are left out (`GAME_SKIP` in `blender_level.py`).
 
 ## Movement
 11. **Collision is the walk mesh:** convex polygons, portals between them, and sliding along any other edge (`_walk_move`, ported from `walkmesh.py`). Furniture and open door leaves are cut out, grown by the player's radius (0.22 m).

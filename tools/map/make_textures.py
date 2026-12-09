@@ -76,8 +76,30 @@ def grade(a, contrast, saturation, grime, seed):
     return np.clip(a, 0, 255)
 
 
+def wicker(size=256, seed=7):
+    """Procedural wicker (no source image): horizontal weavers passing over and under upright
+    stakes, each weaver rounded across, the crossings shaded, a little colour noise. Tiles."""
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:size, 0:size].astype(float)
+    row_h, col_w = size / 16, size / 8
+    row = np.floor(y / row_h)
+    fy = (y % row_h) / row_h
+    col = np.floor(x / col_w)
+    fx = (x % col_w) / col_w
+    over = ((row + col) % 2) == 0                    # the weaver passes over this stake
+    round_y = np.sin(np.pi * fy) ** 0.6              # a weaver's round section
+    dip = np.where(over, 1.0, 0.72 + 0.28 * np.abs(np.cos(np.pi * fx)))   # ducking under a stake
+    shade = round_y * dip
+    shade *= 0.85 + 0.15 * rng.random((16, 1)).repeat(row_h, 0).repeat(size, 1)[:size, :size]
+    base = np.array([0.52, 0.41, 0.24]) * 255
+    a = base[None, None, :] * (0.35 + 0.75 * shade[..., None])
+    a += rng.normal(0, 6, a.shape)
+    return np.clip(a, 0, 255)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    Image.fromarray(wicker().astype(np.uint8)).save(os.path.join(OUT, "wicker.png"))
     for i, (name, (src, q, contrast, sat, grime, size)) in enumerate(TEXTURES.items()):
         img = Image.open(os.path.join(SRC, src + ".png")).convert("RGB")
         if q is not None:

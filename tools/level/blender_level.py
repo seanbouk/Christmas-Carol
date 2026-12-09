@@ -42,9 +42,16 @@ OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom do
 # trim: thin things fixed to a wall. The map floats them a set gap (2 cm) off the wall; the game
 # sorts each just after the wall behind it, so they never z-fight with it
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
-              " architrave", "Fanlight bar", " wall string")
+              " architrave", "Fanlight bar", " wall string", " raised boards")
+# meshes built face by face in the map (wound the right way, no box to orient): every face kept
+EXACT = (" raised boards",)
 # small solids whose every face shows (except the bottom): a newel's top and cap are small but seen
-KEEP_ALL = ("Newel",)
+KEEP_ALL = ("Newel", "Disused bell")
+# small parts the thin-thing filter would drop, but whose absence shows (floating seats, tables
+# with no legs): their sides are kept
+SMALL_PARTS = (" leg", " post", " back rail", "Elbow table foot", "Old fire-guard", "Bell spring bracket")
+# details the game leaves out (they read as stray blocks at the Saturn's size)
+GAME_SKIP = ("Saucepan", "Dead ash", "Cold grate", "Fire-guard bar")
 
 THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
 GAME_COLL = "Game versions (simple, for the Saturn)"
@@ -188,6 +195,8 @@ def classify(ob):
         return "door"
     if " tread " in n or " riser " in n or n.endswith(" soffit") or " string" in n:
         return "stair"
+    if any(n.startswith(g) for g in GAME_SKIP):
+        return "skip"
     if any(n.startswith(g) for g in HAS_GAME_VERSION) and c != GAME_COLL:
         return "skip"                       # the detailed version: the game draws the simple one
     if n.startswith("Lumber-room chimney breast"):
@@ -210,7 +219,8 @@ def kept_polys():
         polys, vs = world_polys(ob)
         n = base(ob.name)
         lo, hi = dims(vs)
-        if kind in ("hull", "door", "stair"):
+        exact = any(w in n for w in EXACT)
+        if kind in ("hull", "door", "stair") and not exact:
             # solids: face normals point away from the middle (some of the map's transformed boxes,
             # the door leaves in walls along y, come out inside-out)
             mid = (lo + hi) / 2
@@ -242,14 +252,24 @@ def kept_polys():
                 elif " string" in n and abs(nn.x) > 0.9:
                     keep.append((pts, nn))
         elif kind == "door":
-            big = sorted(polys, key=lambda t: -t[2])[:2]
-            keep = [(p, nn) for (p, nn, _) in big]
+            # the whole slab (its edges show the door's thickness), but not its underside
+            keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
+        elif exact:
+            keep = [(p, nn) for (p, nn, area) in polys if area >= 0.0005]
         else:                                # prop hull: skip thin and tiny things (texture detail)
             d = sorted([hi.x - lo.x, hi.y - lo.y, hi.z - lo.z])
-            if not any(w in " " + n for w in THIN_TRIM) and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
+            small = any(w in n for w in SMALL_PARTS)
+            if small and d[2] >= 0.08 and d[0] >= 0.01:
+                # legs, posts, rails: their sides (and a top if it's big enough to see)
+                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9
+                        and (abs(nn.z) < 0.5 or area >= 0.004)]
+                polys = []
+            elif not any(w in " " + n for w in THIN_TRIM) and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
                 continue
             thin = any(w in " " + n for w in THIN_TRIM)
-            if len(polys) <= 6 and any(n.startswith(k) for k in KEEP_ALL):
+            if not polys:
+                pass
+            elif len(polys) <= 6 and any(n.startswith(k) for k in KEEP_ALL):
                 keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
             elif len(polys) <= 6 and thin:
                 # thin trim (dado rails, cornices...) keeps its faces but the tiny ends, the one
@@ -265,7 +285,8 @@ def kept_polys():
                 bx = [Vector((x, y, z)) for z in (lo.z, hi.z) for y in (lo.y, hi.y) for x in (lo.x, hi.x)]
                 fc = [((0, 1, 3, 2), (0, 0, -1)), ((4, 6, 7, 5), (0, 0, 1)), ((0, 4, 5, 1), (0, -1, 0)),
                       ((2, 3, 7, 6), (0, 1, 0)), ((0, 2, 6, 4), (-1, 0, 0)), ((1, 5, 7, 3), (1, 0, 0))]
-                keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9]
+                under = any(n.startswith(k) for k in KEEP_ALL)      # seen from below (the bell)
+                keep = [([bx[i] for i in f], Vector(nv)) for (f, nv) in fc if nv[2] > -0.9 or under]
         grid = GRID_CEIL if "ceiling" in n.lower() else GRID
         mat = ob.material_slots[0].material.name if ob.material_slots and ob.material_slots[0].material else ""
         if kind == "slab":
@@ -406,42 +427,52 @@ def faces():
         out.append(r)
     # Trim rule: each trim object belongs to the wall (or glass) face it's fixed to; it moves 2 cm
     # proud of that face, and the game sorts it just after it (never through other walls).
-    walls = [(i, r) for i, r in enumerate(out) if r["kind"] == "finish" and r["axis"] >= 0]
+    walls = [(i, r) for i, r in enumerate(out) if (r["kind"] == "finish" and r["axis"] >= 0) or r["kind"] == "door"]
     by_obj = {}
     for i, r in enumerate(out):
         if r["trim"]:
             by_obj.setdefault(r["_oid"], []).append(i)
     n_parented = 0
     for oid, fs in by_obj.items():
-        if True:
-            allp = [Vector(p) for i in fs for p in out[i]["_pts"]]
-            lo = Vector((min(p.x for p in allp), min(p.y for p in allp), min(p.z for p in allp)))
-            hi = Vector((max(p.x for p in allp), max(p.y for p in allp), max(p.z for p in allp)))
-            c = (lo + hi) / 2
-            ext = hi - lo
-            thin_ax = min(range(3), key=lambda k: ext[k])
-            best, bd = None, 1e9
-            for wi, w in walls:
-                wn = Vector(w["n"])
-                # only the wall the trim lies flat against: its normal runs along the trim's thinnest
-                # side (a short skirting piece by a corner used to pick the side wall)
-                ax = max(range(3), key=lambda k: abs(wn[k]))
-                if ext[ax] > ext[thin_ax] + 1e-4:
-                    continue
-                d = (c - Vector(w["o"])).dot(wn)
-                if not (-0.01 <= d <= 0.15):
-                    continue
-                # the trim's middle lies over the wall face (with a margin)
-                o, U, V = Vector(w["o"]), Vector(w["U"]), Vector(w["V"])
-                rel = c - o
-                u, v = rel.dot(U.normalized()), rel.dot(V.normalized())
-                if -0.12 <= u <= U.length + 0.12 and -0.12 <= v <= V.length + 0.12 and d < bd:
-                    best, bd = wi, d
-            if best is None:
-                continue
-            n_parented += 1
-            for i in fs:
+        allp = [Vector(p) for i in fs for p in out[i]["_pts"]]
+
+        def span(a):
+            ds = [p.dot(a) for p in allp]
+            return max(ds) - min(ds)
+        # walls the object lies flat against: it is thinnest along the wall's normal (a short
+        # skirting piece by a corner used to pick the side wall)
+        cands = []
+        for wi, w in walls:
+            wn = Vector(w["n"])
+            Uh, Vh = Vector(w["U"]).normalized(), Vector(w["V"]).normalized()
+            if span(wn) <= min(span(Uh), span(Vh)) + 1e-4:
+                cands.append((wi, w, wn))
+
+        def over(pt, w, wn):
+            """distance in front of the wall, if pt lies over it (with a margin), else None"""
+            d = (pt - Vector(w["o"])).dot(wn)
+            if not (-0.01 <= d <= 0.15):
+                return None
+            o, U, V = Vector(w["o"]), Vector(w["U"]), Vector(w["V"])
+            u, v = (pt - o).dot(U.normalized()), (pt - o).dot(V.normalized())
+            if -0.12 <= u <= U.length + 0.12 and -0.12 <= v <= V.length + 0.12:
+                return d
+            return None
+        # each face sorts with the wall under its own middle (a frame's middle is over its hole),
+        # falling back to the wall under the object's middle
+        lo = Vector((min(p.x for p in allp), min(p.y for p in allp), min(p.z for p in allp)))
+        hi = Vector((max(p.x for p in allp), max(p.y for p in allp), max(p.z for p in allp)))
+        obj_best = min(((d, wi) for wi, w, wn in cands for d in [over((lo + hi) / 2, w, wn)] if d is not None),
+                       default=(None, None))[1]
+        got = False
+        for i in fs:
+            fc = sum((Vector(p) for p in out[i]["_pts"]), Vector()) / len(out[i]["_pts"])
+            best = min(((d, wi) for wi, w, wn in cands for d in [over(fc, w, wn)] if d is not None),
+                       default=(None, obj_best))[1]
+            if best is not None:
                 out[i]["parent"] = best
+                got = True
+        n_parented += got
     for r in out:
         r.pop("_pts", None)
         r.pop("_oid", None)
