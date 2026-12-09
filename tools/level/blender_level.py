@@ -39,10 +39,13 @@ CLOSED_DOORS = {"Front door", "Front office door", "Cellar door", "Back office d
                 "Second floor office door"}
 OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom door (open)",
               "Scrooge's heavy door (open)"}
-# trim: thin things fixed to a wall (drawn 1 cm proud and after the wall behind them, so they
-# never z-fight with it)
+# trim: thin things fixed to a wall. The map floats them a set gap (2 cm) off the wall; the game
+# sorts each just after the wall behind it, so they never z-fight with it
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
-              " architrave", " transom", "Fanlight bar", " wall string")
+              " architrave", "Fanlight bar", " wall string")
+# small solids whose every face shows (except the bottom): a newel's top and cap are small but seen
+KEEP_ALL = ("Newel",)
+
 THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
 GAME_COLL = "Game versions (simple, for the Saturn)"
 LAND_Y_MAP = 6.50                             # front edge of the stair flights (build_map.LAND_Y)
@@ -50,7 +53,7 @@ MAX_WHOLE = 1.6                               # a one-quad face longer than this
 HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
 FINISH_WORDS = (" wall ", " floor", " ceiling", "floor landing", "boards", "paper", "panelling",
-                "Dutch tiles", "Firebox throat", "limewash", " lining", " reveal")
+                "Dutch tiles", "Firebox throat", "limewash", " lining", " reveal", " threshold")
 FURNITURE = ["Scrooge's chair", "Chair opposite", "Elbow table", "Writing table", "Sofa", "Bed ",
              "Mattress", "Bolster", "Tester", "Closet", "Washing-stand", "Old shoe", "Fish-basket",
              "Old fire-guard", "Fire-guard", "Lumber-room chimney breast", "Chimney breast (",
@@ -246,7 +249,9 @@ def kept_polys():
             if not any(w in " " + n for w in THIN_TRIM) and (d[2] < 0.10 or d[1] < 0.07 or d[0] < 0.015):
                 continue
             thin = any(w in " " + n for w in THIN_TRIM)
-            if len(polys) <= 6 and thin:
+            if len(polys) <= 6 and any(n.startswith(k) for k in KEEP_ALL):
+                keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
+            elif len(polys) <= 6 and thin:
                 # thin trim (dado rails, cornices...) keeps its faces but the tiny ends, the one
                 # facing down (skirting, rails) or up (cornices, hidden against the ceiling)
                 up_hidden = " cornice" in n
@@ -413,9 +418,16 @@ def faces():
             lo = Vector((min(p.x for p in allp), min(p.y for p in allp), min(p.z for p in allp)))
             hi = Vector((max(p.x for p in allp), max(p.y for p in allp), max(p.z for p in allp)))
             c = (lo + hi) / 2
+            ext = hi - lo
+            thin_ax = min(range(3), key=lambda k: ext[k])
             best, bd = None, 1e9
             for wi, w in walls:
                 wn = Vector(w["n"])
+                # only the wall the trim lies flat against: its normal runs along the trim's thinnest
+                # side (a short skirting piece by a corner used to pick the side wall)
+                ax = max(range(3), key=lambda k: abs(wn[k]))
+                if ext[ax] > ext[thin_ax] + 1e-4:
+                    continue
                 d = (c - Vector(w["o"])).dot(wn)
                 if not (-0.01 <= d <= 0.15):
                     continue
@@ -427,10 +439,8 @@ def faces():
                     best, bd = wi, d
             if best is None:
                 continue
-            wn = Vector(out[best]["n"])
             n_parented += 1
             for i in fs:
-                out[i]["o"] = [round(x, 5) for x in (Vector(out[i]["o"]) + wn * 0.02)]
                 out[i]["parent"] = best
     for r in out:
         r.pop("_pts", None)

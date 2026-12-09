@@ -22,11 +22,13 @@
   <label><input type="checkbox" id="trim"> tint trim (blue) and its wall (green)</label>
   <label><input type="checkbox" id="walk"> walk mesh</label>
   <label><input type="checkbox" id="ceil" checked> ceilings</label>
+  <label><input type="checkbox" id="showtrim" checked> trim (skirting, dado, cornice, frames, strings)</label>
   <label>opacity <input type="range" id="alpha" min="0.1" max="1" step="0.05" value="1"></label>
   <label>brightness <input type="range" id="bright" min="1" max="6" step="0.25" value="2.5"></label>
   <div id="help">Click the view to look with the mouse (Esc to release).<br>
   WASD move, Q / E down / up, Shift faster.<br>
-  Right-click a quad (or press F with the cursor in the middle) to inspect it.</div>
+  Right-click a quad (or press F with the cursor in the middle) to inspect it.<br>
+  The address keeps your view: copy it to come back to the same spot.</div>
 </div>
 <div id="cross"></div>
 <div id="info"></div>
@@ -107,12 +109,17 @@ const walk = new THREE.LineSegments(wgeo, new THREE.LineBasicMaterial({ color: 0
 walk.visible = false; scene.add(walk);
 
 // ceilings (flat ceiling material): hide to look into rooms from above
+// trim: hide to check the rooms are whole without it
 const ceilQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][2].startsWith("Ceiling") ? i : -1).filter(i => i >= 0));
-function setCeilings(on) {
-  for (const qi of ceilQuads) for (let t = 0; t < 6; t++) {
-    const k = order[t], v = D.quads[qi][0][k];
-    const p = on ? D.verts.slice(v * 3, v * 3 + 3) : [0, -1000, 0];
-    pos.set(p, (qi * 6 + t) * 3);
+const trimQuads = new Set(D.quads.map((q, i) => D.faces[q[4]][3] ? i : -1).filter(i => i >= 0));
+function setHidden() {
+  const ceil = document.getElementById("ceil").checked, trim = document.getElementById("showtrim").checked;
+  for (const qi of new Set([...ceilQuads, ...trimQuads])) {
+    const on = (ceil || !ceilQuads.has(qi)) && (trim || !trimQuads.has(qi));
+    for (let t = 0; t < 6; t++) {
+      const k = order[t], v = D.quads[qi][0][k];
+      pos.set(on ? D.verts.slice(v * 3, v * 3 + 3) : [0, -1000, 0], (qi * 6 + t) * 3);
+    }
   }
   geo.attributes.position.needsUpdate = true; geo.computeBoundingSphere();
 }
@@ -121,6 +128,17 @@ function setCeilings(on) {
 const st = D.start;   // [x, eye y, z, yaw (1/1024 turn, 0 = facing -z)]
 camera.position.set(st[0], st[1], st[2]);
 let yaw = -st[3] / 1024 * Math.PI * 2, pitch = -0.14;
+// a view in the address: #map x,y,z,yaw,pitch (map metres, degrees); kept up to date as you move,
+// so a copied link opens the same view
+const hv = location.hash.slice(1).split(",").map(Number);
+if (hv.length === 5 && hv.every(isFinite)) {
+  camera.position.set(hv[0], hv[2], -hv[1]); yaw = hv[3] * Math.PI / 180; pitch = hv[4] * Math.PI / 180;
+}
+const qs = new URLSearchParams(location.search);
+for (const id of ["tex", "wire", "cull", "trim", "walk", "ceil", "showtrim"])
+  if (qs.has(id)) document.getElementById(id).checked = qs.get(id) === "1";
+if (qs.has("bright")) document.getElementById("bright").value = qs.get("bright");
+if (qs.has("nopanel")) for (const id of ["panel", "info"]) document.getElementById(id).style.display = "none";
 const keys = {};
 addEventListener("keydown", e => { keys[e.code] = true; if (e.code === "KeyF") inspect(0, 0); });
 addEventListener("keyup", e => { keys[e.code] = false; });
@@ -147,7 +165,7 @@ function inspect(x, y) {
 for (const id of ["tex", "trim", "bright"]) document.getElementById(id).addEventListener("input", fillColours);
 document.getElementById("wire").addEventListener("input", e => wire.visible = e.target.checked);
 document.getElementById("walk").addEventListener("input", e => walk.visible = e.target.checked);
-document.getElementById("ceil").addEventListener("input", e => setCeilings(e.target.checked));
+for (const id of ["ceil", "showtrim"]) document.getElementById(id).addEventListener("input", setHidden);
 document.getElementById("cull").addEventListener("input", e => { material.side = e.target.checked ? THREE.FrontSide : THREE.DoubleSide; material.needsUpdate = true; });
 document.getElementById("alpha").addEventListener("input", e => {
   const a = parseFloat(e.target.value);
@@ -172,6 +190,15 @@ function frame(now) {
                      `${D.stats}\n${picked}`;
   requestAnimationFrame(frame);
 }
+let lastHash = 0;
+setInterval(() => {
+  const p = camera.position;
+  const h = "#" + [p.x, -p.z, p.y, yaw * 180 / Math.PI, pitch * 180 / Math.PI].map(v => v.toFixed(2)).join(",");
+  if (h !== location.hash) history.replaceState(null, "", h);
+}, 500);
+fillColours(); setHidden(); wire.visible = document.getElementById("wire").checked;
+walk.visible = document.getElementById("walk").checked;
+document.getElementById("cull").dispatchEvent(new Event("input"));
 requestAnimationFrame(frame);
 </script>
 </body>

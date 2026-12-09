@@ -9,13 +9,16 @@ Rules the map (`tools/map/build_map.py`) and the level build (`tools/level/blend
 4. **Where two surfaces meet, only one is drawn.** For example, a chimney breast is drawn as its plaster or limewash cladding, not the masonry underneath. A floor slab shows only its edge over the stair well, and its underside where there's no ceiling. Plaster runs straight past slabs, with no holes.
 
 ## Trim (skirting, dado rails, cornices, door and window frames, sills, shutters, stair wall strings)
-5. **Trim belongs to a wall.** The exporter finds the wall (or glass) face behind each trim object and moves the trim **2 cm proud** of it. The game then **sorts the trim just after its wall**, one depth step nearer. It never draws over anything in front of that wall, and never through to another room.
+5. **Trim belongs to a wall.** The map floats every piece of trim **2 cm (`GAP`) off the wall finish** (finishes sit 2 mm off the structure). The exporter finds the wall it lies flat against (the wall's normal runs along the trim's thinnest side) and the game **sorts the trim just after that wall**, one depth step nearer. It never draws over anything in front of that wall, and never through to another room.
 6. **Trim never runs into the wall it's on.** Stair strings sit on the stair side of the wall, and window boards fill the hole, with a slightly wider lip only in front of the wall.
+6a. **Rooms are whole without their trim.** Walls run floor to ceiling behind skirting, dado rails and cornices, and panelling meets paper behind the dado. Check with the viewer's trim toggle.
+6b. **Trim meets in concave corners without crossing.** Trim on the walls along x (front and back) stops a trim depth short of the walls along y, which run into the corner. Skirting, dado and cornice stop at the architrave of each opening. Architraves are deeper than skirting and dado (3.5 cm), so the trim butts into their sides.
+6c. **Whatever meets floating trim runs out to it:** door linings, window reveals and window boards extend 2 cm past the wall face, so the gap only shows on the wall side. Stair treads stop at the wall string; the soffit meets the bottom of both strings.
 7. **Windows:** plastered reveals, a sill inside the hole, a lip in front of the wall, and a four-piece frame round the hole on the room side.
 
 ## Doors
 8. **Every door you can walk through stands open**, about 110-135°: well clear of the wall (a leaf close to a wall z-fights it) and clear of furniture. Scrooge's door stays at 100°. Doors you can't use stay shut. Leave out doors you'd only see from odd angles, such as the back office.
-9. **Every opening through a wall has linings** (both jambs and the head, the wall's full thickness), since the game doesn't draw the wall's own masonry. Windows have reveals.
+9. **Every opening through a wall has linings** (both jambs and the head, the wall's full thickness), since the game doesn't draw the wall's own masonry. Doorways at floor level have a threshold, and doors and the hall arch have architraves on both faces. Windows have reveals.
 10. **A door leaf is one quad per side** with a painted six-panel texture. Very dark paints are lifted to a minimum brightness (`min_mean` in `tools/level/level.json`) so the panels still show in 5-bit colour.
 
 ## Movement

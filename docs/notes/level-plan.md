@@ -33,6 +33,13 @@ The prototype's export becomes the real one.
   - Work RAM is nearly full (~590 KiB of level data in the program): next big data goes to low work RAM, loaded from the disc.
 - **Third round (2026-12-08):** construction rules written down (`level-rules.md`): trim sorts with its wall, long faces cut at 1.6 m, open doors back against walls, slabs only where they show, plaster unbroken past slabs. Walk-mesh movement ported (slides along edges, crosses portals). The candle's four powers: C lift, B push, Z out, X wave. Textures and candle visibility moved to `cd/LEVEL.DAT` in low work RAM.
   - Still to do in this step: adaptive quads, hidden-face cutting, balustrade cut-outs, the production map.
+- **Fourth round (2026-12-09), finishes made consistent:**
+  - Walls run floor to ceiling behind the skirting, dado and cornice; panelling and paper meet behind the dado. The rooms are whole with the trim hidden (new viewer toggle).
+  - The 2 cm trim gap is now built into the map (it was added by the exporter, which left empty space behind trim and pushed small pieces off the wrong wall). In concave corners, trim on walls along x stops a trim depth short of the walls along y. Skirting, dado and cornice stop at each opening's architrave.
+  - Openings: linings run out to meet the floating architraves; doorways at floor level have thresholds; the hall arch has architraves; the front door's transom runs from the fanlight glass to the front of the frame, with its underside lined.
+  - Stairs: wall strings are raised and float like other trim, and the treads stop at them. The soffit meets the bottom of both strings (there was a gap to see the steps through). Half-landings have a ceiling underneath. Newel tops and caps are drawn.
+  - The viewer keeps the view in its address (copy the link to return to a spot) and takes toggles in the query (`?showtrim=0&bright=5`).
+  - VDP1 VRAM: textures 419 KiB with column copies. The texture area now takes exactly that (dropping 60 KiB of padding made it fit again), leaving about 40 KiB free. More texture needs per-cell uploads or a lower density.
 - **Simplify** for the game: one quad per tread and per riser; architraves, door panels and mouldings baked into textures; props as simple hulls (the chairs, bed and curtains baked onto simple shapes, as discussed).
 - **Adaptive quads:** 0.8 m where the candle can come within ~1.5 m, 1.6 m elsewhere, on one shared world grid (this also fixes the misaligned cut strips noted in `todo.md`). Hidden quads are cut using the visibility pass.
 - **Outputs:** cells, walk mesh (with door links), a PVS bitset per walk polygon, and candle visibility per cell.

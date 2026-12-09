@@ -67,7 +67,8 @@ _load_level_dat(void)
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
 #define CMDT_COUNT (MAXQ_DRAW + 3 + 16 + 3)
-#define LEVEL_TEX_AREA (((LEVEL_TEX_TOTAL + 0x7FFF) & ~0x7FFF) + 0x8000)
+/* exactly the textures (32-byte rounded): VDP1 VRAM is 512 KiB for commands, textures, gouraud and CLUTs */
+#define LEVEL_TEX_AREA ((LEVEL_TEX_TOTAL + 31) & ~31)
 
 #define NBUCKETS 256
 #define TRIM_STEP (4 << BUCKET_SHIFT)   /* one depth bucket, in z sums */

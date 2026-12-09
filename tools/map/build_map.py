@@ -334,6 +334,27 @@ LUMBER_DOOR = (0.70, 1.50, F0, F0 + 2.10)
 SIT_DOOR = (3.40, 4.30, F0, F0 + 2.25)
 BED_DOOR = (5.40, 6.30, F0, F0 + 2.25)
 
+# Finishes and trim (docs/notes/level-rules.md): finishes sit E proud of the structure; trim floats
+# GAP proud of its finish (a known, reliable distance, so the Saturn never z-fights it); the parts
+# that meet trim (door linings, window reveals and boards) run out GAP to meet it
+E = 0.002
+GAP = 0.02
+ARCHI_W, ARCHI_D = 0.08, 0.035              # door architraves: width, depth (proud of skirting and dado)
+WIN_ARCHI_W = 0.07
+SURROUND = {}                                # opening -> width of the architrave round it
+for _o in (FRONT_DOOR, FANLIGHT, HALL_OFFICE_DOOR, CELLAR_DOOR, HEAVY_DOOR, OFFICE2_DOOR, LUMBER_DOOR,
+           SIT_DOOR, BED_DOOR):
+    SURROUND[_o] = ARCHI_W
+for _o in [WIN_F(b) for b in BAYS] + [STAIR_WIN(HALF1), STAIR_WIN(HALF2), BED_WIN]:
+    SURROUND[_o] = WIN_ARCHI_W
+SURROUND[ARCH] = 0.06                        # the hall arch (narrower: it sits close to the hall's side wall)
+
+
+def surround(o):
+    """An opening grown by its architrave: where skirting, dado rails and cornices stop."""
+    w = SURROUND.get(tuple(o), 0.0)
+    return (o[0] - w, o[1] + w, o[2], o[3] + w)
+
 # party walls, front and back
 wall("Left party wall", "y", 0.0, -0.225, BACK + 0.225, -0.3, S1 + 0.3, 0.45)
 wall("Right party wall", "y", 8.0, -0.225, BACK + 0.225, -0.3, F1 + 0.3, 0.45)
@@ -366,9 +387,15 @@ box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, BACK, S1 + 0.3, M["structure"], C
 
 
 def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, ceil_coll,
-                panel_mat=None, openings=None, dado=0.95, skirt=0.18, cornice=0.12, floor=True, ceiling=True):
+                panel_mat=None, openings=None, dado=0.95, skirt=0.18, cornice=0.12, floor=True, ceiling=True,
+                trim_holes=None):
+    """Walls run the full height, floor to ceiling, behind the skirting, dado rail and cornice (the
+    room is whole without its trim). Trim floats GAP off the wall; in a concave corner the trim on
+    the walls along x (S, N) stops a trim depth short of the walls along y (W, E), which run into
+    the corner, so the two meet without crossing. Trim stops at each opening's architrave."""
     openings = openings or {}
-    e = 0.002   # finishes sit 2 mm proud of the structure
+    trim_holes = trim_holes or {}
+    e = E
     sides = {   # (plane axis, at, u0, u1, normal sign)
         "S": ("y", y0 + e, x0, x1, +1), "N": ("y", y1 - e, x0, x1, -1),
         "W": ("x", x0 + e, y0, y1, +1), "E": ("x", x1 - e, y0, y1, -1),
@@ -376,20 +403,25 @@ def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, c
     for side, (ax, at, u0, u1, sg) in sides.items():
         ops = openings.get(side, [])
         top = z1 - cornice
-        if panel_mat:
-            bands = [(z0 + skirt, z0 + dado, panel_mat), (z0 + dado + 0.05, top, wall_mat)]
+        if panel_mat:     # the panelling and the paper meet behind the middle of the dado rail
+            bands = [(z0, z0 + dado + 0.025, panel_mat), (z0 + dado + 0.025, z1, wall_mat)]
         else:
-            bands = [(z0 + skirt, top, wall_mat)]
+            bands = [(z0, z1, wall_mat)]
         for bi, (b0, b1, bm) in enumerate(bands):
             for i, (a, c, b, d) in enumerate(cut([(u0, b0, u1, b1)], ops)):
                 plane(f"{name} {side} wall {bi}.{i}", ax, at, a, b, c, d, sg, bm, collection)
 
         def trim(tname, h0, h1, proud, tm):
-            for i, (a, c, b, d) in enumerate(cut([(u0, h0, u1, h1)], ops)):
+            depth = GAP + proud
+            a0, a1 = (u0 + depth, u1 - depth) if ax == "y" else (u0, u1)
+            holes = [surround(o) for o in ops] + trim_holes.get(side, [])
+            for i, (a, c, b, d) in enumerate(cut([(a0, h0, a1, h1)], holes)):
+                if b - a < 0.03:
+                    continue                 # a sliver between an architrave and a corner
                 if ax == "y":
-                    box(f"{name} {side} {tname} {i}", a, at, c, b, at + sg * proud, d, tm, collection)
+                    box(f"{name} {side} {tname} {i}", a, at + sg * GAP, c, b, at + sg * depth, d, tm, collection)
                 else:
-                    box(f"{name} {side} {tname} {i}", at, a, c, at + sg * proud, b, d, tm, collection)
+                    box(f"{name} {side} {tname} {i}", at + sg * GAP, a, c, at + sg * depth, b, d, tm, collection)
         trim("skirting", z0, z0 + skirt, 0.022, M["panel"])
         if panel_mat or dado:
             trim("dado rail", z0 + dado, z0 + dado + 0.05, 0.03, M["panel"])
@@ -411,14 +443,17 @@ room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_
             # the plaster runs straight past the landing slabs (a hole there showed the slab's end)
             openings={"S": [ARCH, HEAVY_DOOR, OFFICE2_DOOR],
                       "E": [CELLAR_DOOR],
-                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)]})
+                      "N": [STAIR_WIN(HALF1), STAIR_WIN(HALF2)]},
+            # the skirting runs into the foot of flight A's wall string, which takes over up the stair
+            trim_holes={"W": [(LAND_Y, HALF_Y, G0 - 1.0, G0 + 1.0)]})
 for lvl, zz in (("first", F0), ("second", S0)):    # landing floors, with skirtings
     plane(f"{lvl} floor landing", "z", zz + 0.002, 0.225, 3.925, 4.975, LAND_Y, +1, M["boards"], C_STAIR)
-    box(f"{lvl} landing skirting W", 0.225, 4.975, zz, 0.247, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
-    box(f"{lvl} landing skirting E", 3.903, 4.975, zz, 3.925, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
+    sd = E + GAP + 0.022                         # skirting front, off the structure face
+    box(f"{lvl} landing skirting W", 0.225 + E + GAP, 4.975, zz, 0.225 + sd, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
+    box(f"{lvl} landing skirting E", 3.925 - sd, 4.975, zz, 3.925 - E - GAP, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
     door_u = HEAVY_DOOR if lvl == "first" else OFFICE2_DOOR
-    for (a, b) in ((0.225, door_u[0] - 0.08), (door_u[1] + 0.08, 3.925)):
-        box(f"{lvl} landing skirting S", a, 4.975, zz, b, 4.997, zz + 0.18, M["panel"], C_STAIR)
+    for (a, b) in ((0.225 + sd, door_u[0] - ARCHI_W), (door_u[1] + ARCHI_W, 3.925 - sd)):
+        box(f"{lvl} landing skirting S", a, 4.975 + E + GAP, zz, b, 4.975 + sd, zz + 0.18, M["panel"], C_STAIR)
 room_finish("Lobby", 0.225, 2.975, 2.325, 4.825, F0, F1, M["wp_sitting"], C_LOBBY, M["boards"], C_CEIL_F,
             panel_mat=M["panel"], openings={"N": [HEAVY_DOOR], "E": [SIT_DOOR], "S": [LUMBER_DOOR]})
 room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMBER, M["boards"], C_CEIL_F,
@@ -447,10 +482,17 @@ def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
 
 def linings(name, axis, at, opening, wall_t, c, head_z=None):
     """The painted boards lining an opening through a wall: both jambs and the head, the full
-    thickness of the wall (the game doesn't draw the wall's own masonry)."""
+    thickness of the wall (the game doesn't draw the wall's own masonry), running out GAP past
+    each wall face to meet the floating architrave. A doorway at floor level gets a threshold."""
     u0, u1, z0, z1 = opening
     hz = z1 if head_z is None else head_z
-    a0, a1 = at - wall_t / 2, at + wall_t / 2
+    a0, a1 = at - wall_t / 2 - E - GAP, at + wall_t / 2 + E + GAP
+    if any(abs(z0 - f) < 1e-6 for f in (G0, F0, S0)):
+        fm = M["flags"] if z0 == G0 else M["boards"]
+        if axis == "x":
+            plane(f"{name} threshold", "z", z0 + E, u0, u1, a0, a1, +1, fm, c)
+        else:
+            plane(f"{name} threshold", "z", z0 + E, a0, a1, u0, u1, +1, fm, c)
     if axis == "x":                                   # wall along x (plane y = at)
         plane(f"{name} jamb", "x", u0 + 0.001, a0, a1, z0, hz, +1, M["panel"], c)
         plane(f"{name} jamb", "x", u1 - 0.001, a0, a1, z0, hz, -1, M["panel"], c)
@@ -459,6 +501,20 @@ def linings(name, axis, at, opening, wall_t, c, head_z=None):
         plane(f"{name} jamb", "y", u0 + 0.001, a0, a1, z0, hz, +1, M["panel"], c)
         plane(f"{name} jamb", "y", u1 - 0.001, a0, a1, z0, hz, -1, M["panel"], c)
         plane(f"{name} head", "z", hz - 0.001, a0, a1, u0, u1, -1, M["panel"], c)
+
+
+def architraves(name, axis, at, opening, wall_t, c, hz, w=ARCHI_W):
+    """A three-piece architrave on both faces of an opening, floating GAP off the wall finish; its
+    inner edge lines up with the opening (the linings run out to meet it)."""
+    u0, u1, z0, _ = opening
+    for sd in (-1, 1):
+        n0 = at + sd * (wall_t / 2 + E + GAP)
+        n1 = n0 + sd * ARCHI_D
+        for (a0, a1, b0, b1) in ((u0 - w, u0, z0, hz + w), (u1, u1 + w, z0, hz + w), (u0 - w, u1 + w, hz, hz + w)):
+            if axis == "x":
+                box(f"{name} architrave", a0, n0, b0, a1, n1, b1, M["panel"], c)
+            else:
+                box(f"{name} architrave", n0, a0, b0, n1, a1, b1, M["panel"], c)
 
 
 def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, heavy=False, collection=None,
@@ -483,15 +539,7 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
         return (at + dn, hu + du, z0 + lv)
     door_leaf(name, w, h, t, xf, M["door"], c, heavy)
     linings(f"{name} lining", axis, at, opening, wall_t, c, head_z)
-    # architraves on both faces
-    hz = z1 if head_z is None else head_z      # top of the doorcase (above a fanlight, if any)
-    for sd in (-1, 1):
-        off = sd * (wall_t / 2 + 0.012)
-        for (a0, a1, b0, b1) in ((u0 - 0.08, u0, z0, hz + 0.08), (u1, u1 + 0.08, z0, hz + 0.08), (u0 - 0.08, u1 + 0.08, hz, hz + 0.08)):
-            if axis == "x":
-                box(f"{name} architrave", a0, at + off - 0.012, b0, a1, at + off + 0.012, b1, M["panel"], c)
-            else:
-                box(f"{name} architrave", at + off - 0.012, a0, b0, at + off + 0.012, a1, b1, M["panel"], c)
+    architraves(name, axis, at, opening, wall_t, c, z1 if head_z is None else head_z)
     if open_angle == 0.0:
         # rim lock and knob on the +normal face
         lu = u1 - 0.12 if hinge_end == 0 else u0 + 0.12
@@ -521,6 +569,7 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
     u0, u1, z0, z1 = opening
     yf = wall_y - inner_sign * 0.10       # frame plane, set back towards the outside
     yi = wall_y + inner_sign * 0.225      # inner face of the wall
+    yg = yi + inner_sign * (E + GAP)      # where the floating trim starts (reveals and board run out to it)
     c = collection
     plane(f"{name} night", "y", wall_y - inner_sign * 0.22, u0, u1, z0, z1, inner_sign, M["night"], c)
     plane(f"{name} glass", "y", yf, u0, u1, z0, z1, inner_sign, M["glass"], c)
@@ -536,15 +585,16 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
         zz = (half[0] + half[1]) / 2
         box(f"{name} bar", u0, yf - 0.015, zz - tb / 2, u1, yf + 0.015, zz + tb / 2, M["panel"], c)
     # reveals: the hole's sides and head, plastered, from the frame to the room
-    plane(f"{name} reveal L", "x", u0 + 0.001, min(yf, yi), max(yf, yi), z0, z1, +1, M["panel"], c)
-    plane(f"{name} reveal R", "x", u1 - 0.001, min(yf, yi), max(yf, yi), z0, z1, -1, M["panel"], c)
-    plane(f"{name} reveal head", "z", z1 - 0.001, u0, u1, min(yf, yi), max(yf, yi), -1, M["panel"], c)
-    # window board: its top fills the hole only; a lip in front of the wall runs a little wider
-    box(f"{name} window board", u0, yf, z0 - 0.04, u1, yi, z0, M["panel"], c)
-    box(f"{name} window board lip", u0 - 0.06, yi, z0 - 0.07, u1 + 0.06, yi + inner_sign * 0.03, z0, M["panel"], c)
-    # the trim on the room side: a four-piece picture frame round the hole
-    for (a, b, cc, dd) in ((u0 - 0.07, u0, z0, z1 + 0.07), (u1, u1 + 0.07, z0, z1 + 0.07), (u0 - 0.07, u1 + 0.07, z1, z1 + 0.07)):
-        box(f"{name} architrave", a, yi, cc, b, yi + inner_sign * 0.02, dd, M["panel"], c)
+    plane(f"{name} reveal L", "x", u0 + 0.001, min(yf, yg), max(yf, yg), z0, z1, +1, M["panel"], c)
+    plane(f"{name} reveal R", "x", u1 - 0.001, min(yf, yg), max(yf, yg), z0, z1, -1, M["panel"], c)
+    plane(f"{name} reveal head", "z", z1 - 0.001, u0, u1, min(yf, yg), max(yf, yg), -1, M["panel"], c)
+    # window board: its top fills the hole (out to the trim line); a lip in front of the wall runs wider
+    box(f"{name} window board", u0, yf, z0 - 0.04, u1, yg, z0, M["panel"], c)
+    box(f"{name} window board lip", u0 - 0.06, yg, z0 - 0.07, u1 + 0.06, yg + inner_sign * 0.03, z0, M["panel"], c)
+    # the trim on the room side: a picture frame round the hole (the board is its fourth side)
+    w = WIN_ARCHI_W
+    for (a, b, cc, dd) in ((u0 - w, u0, z0, z1 + w), (u1, u1 + w, z0, z1 + w), (u0 - w, u1 + w, z1, z1 + w)):
+        box(f"{name} architrave", a, yg, cc, b, yg + inner_sign * ARCHI_D, dd, M["panel"], c)
     if not shutters_closed:
         for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
             box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
@@ -562,7 +612,11 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
 # hall: front door (closed, bolted, with the knocker's nuts showing), fanlight, office doors
 place_door("Front door", "x", 0.0, FRONT_DOOR, 0.45, heavy=True, collection=C_HALL, knocker=True, bolts=2,
            head_z=FANLIGHT[3])
-box("Front door transom", FRONT_DOOR[0], 0.10, FRONT_DOOR[3], FRONT_DOOR[1], 0.24, FANLIGHT[2], M["panel"], C_HALL)
+# the transom runs from the fanlight glass to the front of the architrave; its underside is lined
+_tf = 0.225 + E + GAP + ARCHI_D
+box("Front door transom", FRONT_DOOR[0], -0.05, FRONT_DOOR[3], FRONT_DOOR[1], _tf, FANLIGHT[2], M["panel"], C_HALL)
+plane("Front door transom lining", "z", FRONT_DOOR[3] - 0.001, FRONT_DOOR[0], FRONT_DOOR[1], -0.05, _tf, -1,
+      M["panel"], C_HALL)
 plane("Fanlight glass", "y", -0.05, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["glass"], C_HALL)
 plane("Fanlight night", "y", -0.20, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["night"], C_HALL)
 for k in range(1, 6):
@@ -570,6 +624,7 @@ for k in range(1, 6):
     box("Fanlight bar", uu - 0.012, -0.06, FANLIGHT[2], uu + 0.012, -0.04, FANLIGHT[3], M["panel"], C_HALL)
 place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL)
 linings("Hall arch lining", "x", 4.9, ARCH, 0.15, C_HALL)
+architraves("Hall arch", "x", 4.9, ARCH, 0.15, C_HALL, ARCH[3], w=SURROUND[ARCH])
 place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
 place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
 # Scrooge's heavy door: standing open into the lobby (every door you can walk through is open)
@@ -599,21 +654,30 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
     run = (y_top - y_bottom) / n
     rise = (z_top - z_bottom) / n
     d = 1 if y_top > y_bottom else -1
+    # strings: the wall string floats GAP off the wall finish like other trim, and the treads and
+    # risers stop at it; both strings run from just under the risers' roots to well above the nosings
+    st = 0.035
+    if x0 < 1.0:                                    # wall on the left (flight A)
+        wall_xs, well_xs = x0 + E + GAP, x1
+        sx0, sx1 = wall_xs + st, x1                 # steps run from the wall string to the well
+        fx0, fx1 = x0, x1 + st                      # soffit: wall to the well string's outer face
+    else:                                           # wall on the right (flight B)
+        wall_xs, well_xs = x1 - E - GAP - st, x0 - st
+        sx0, sx1 = x0, wall_xs
+        fx0, fx1 = x0 - st, x1
+    under = 0.03                                    # string bottom and soffit: this far under the root line
     for s in range(n):
         if s in broken:
             continue
         ya = y_bottom + run * s
         yb = ya + run
         zr0, zr1 = z_bottom + rise * s, z_bottom + rise * (s + 1)
-        box(f"{name} riser {s}", x0, ya - d * 0.012, zr0, x1, ya + d * 0.012, zr1 - 0.03, M["panel"], collection)
-        box(f"{name} tread {s}", x0, ya - d * 0.03, zr1 - 0.03, x1, yb, zr1, M["oak"], collection)
-    # strings (wall side and well side) and plastered soffit
-    # the wall string sits against the wall face (it used to be buried in the wall and z-fought it)
-    wall_xs = x0 if x0 < 1.0 else x1 - 0.035
-    well_xs = x1 if x0 < 1.0 else x0 - 0.035
+        box(f"{name} riser {s}", sx0, ya - d * 0.012, zr0, sx1, ya + d * 0.012, zr1 - 0.03, M["panel"], collection)
+        box(f"{name} tread {s}", sx0, ya - d * 0.03, zr1 - 0.03, sx1, yb, zr1, M["oak"], collection)
     for xs, nm in ((wall_xs, "wall string"), (well_xs, "well string")):
-        pts = [(y_bottom, z_bottom - 0.05), (y_top, z_top - 0.05), (y_top, z_top + 0.16), (y_bottom, z_bottom + 0.16)]
-        prism(f"{name} {nm}", pts, "x", xs, xs + 0.035, M["panel"], collection)
+        pts = [(y_bottom, z_bottom - under), (y_top, z_top - under),
+               (y_top, z_top + rise + 0.15), (y_bottom, z_bottom + rise + 0.15)]
+        prism(f"{name} {nm}", pts, "x", xs, xs + st, M["panel"], collection)
     # plastered soffit, in pieces either side of any hole
     spans = [(0, n)]
     if broken:
@@ -624,8 +688,9 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
             continue
         ya, yb = y_bottom + run * k0, y_bottom + run * k1
         za, zb = z_bottom + rise * k0, z_bottom + rise * k1
-        sp = [(ya, za - 0.20), (yb, zb - 0.20), (yb, zb - 0.05), (ya, za - 0.05)]
-        prism(f"{name} soffit", sp, "x", x0, x1, M["ceiling"], collection)
+        # the soffit's underside meets the bottom of both strings (no gap to see the steps through)
+        sp = [(ya, za - under), (yb, zb - under), (yb, zb - under + 0.02), (ya, za - under + 0.02)]
+        prism(f"{name} soffit", sp, "x", fx0, fx1, M["ceiling"], collection)
     # balusters on the well side, one per tread, and the mahogany handrail
     well_x = x1 - 0.06 if x1 < 2.1 else x0 + 0.06
     prof = [(0.0, 0.022), (0.10, 0.022), (0.12, 0.016), (0.30, 0.026), (0.42, 0.030), (0.52, 0.018),
@@ -658,6 +723,7 @@ for lo, hi, zm, label_ in ((G0, F0, HALF1, "ground"), (F0, S0, HALF2, "first")):
     flight(f"Flight {label_} A", 0.225, WELL_X0, LAND_Y, HALF_Y, lo, zm, c,
            broken=(5, 6, 7) if label_ == "first" else ())
     box(f"Half landing {label_}", 0.225, HALF_Y, zm - 0.20, 3.925, BACK_IN, zm, M["structure"], c)
+    plane(f"Half landing {label_} ceiling", "z", zm - 0.20 - E, 0.225, 3.925, HALF_Y, BACK_IN, -1, M["ceiling"], c)
     plane(f"Half landing {label_} boards", "z", zm + 0.002, 0.225, 3.925, HALF_Y, BACK_IN, +1, M["boards"], c)
     flight(f"Flight {label_} B", WELL_X1, 3.925, HALF_Y, LAND_Y, zm, hi, c)
     newel(f"Newel {label_} foot", WELL_X0 - 0.05, LAND_Y - 0.05, lo, c)
