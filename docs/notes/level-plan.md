@@ -96,6 +96,11 @@ The prototype's export becomes the real one.
 - **Candle direct light:** per vertex, as now, using that cell's visibility table (0.5 m, two heights, blended).
 - **The fire** then **the ghost**: same machinery, each in its own cell.
 
+- **Bounce in the slave's spare time: first version 2026-12-10.** `blender_level.py bounce` (after `levelvis`) puts 1.6 m patches on the big faces you can see (557 patches, 276 clusters of 3.2 m), bakes each patch's links to the clusters it gathers from (256 cosine-weighted rays, blocked by every game face, 32 links at most, ~19 on average), and gives every game vertex the patches it reads (the ones it touches on a patched face, else the nearest two in view facing the same way). In the game the slave, after drawing its share, runs `src/lighting` in small steps until the next frame's job: the candle's direct light into the patches (4 samples each, shadowed like their nearest vertex), the clusters, then the gather. Both CPUs add the average of a vertex's patches when they light it.
+  - Over the route: ~17 sweeps/s (12-21 by view; the room demo had ~33 with the whole slave). Frame rate: 918 of 1,119 frames at 30 fps (965 without bounce), mean master 23.9 ms (21.8): the per-vertex bounce reads and the slave's memory traffic.
+  - Physically the bounce is faint here (one candle, dark paint, light averaged over 1.6 m patches: mostly under the night ambient), so `BOUNCE_GAIN` lifts it 8x for now (a build setting; 16x reads like a lit room).
+  - Next: the fire as a second light (the same patches), active-room sweeps if the rate needs it, then the dial (the slave's share of the faces) if bounce needs more time.
+
 ## Memory sketch (estimates)
 | where | what | size |
 |---|---|---|

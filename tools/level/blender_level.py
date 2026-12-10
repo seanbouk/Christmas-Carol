@@ -699,6 +699,179 @@ def levelvis():
         json.dump({"eye": eye, "cand": cand, "num_verts": len(verts)}, f)
 
 
+BP_PATCH = 1.6          # lighting patch size (m): receivers of bounce
+BP_CLUSTER = 3.2        # cluster size (m): senders (groups of patches on one face)
+BP_RAYS = 256
+BP_MAX_LINKS = 32
+BP_MIN_AREA = 0.3       # faces smaller than this get no patches of their own (props, trim)
+
+
+def bounce():
+    """bounce.json, the house's bounce light (plan step 5, src/lighting): patches on the big faces
+    you can see, clusters of them, each patch's links to the clusters it gathers from (cosine-
+    weighted rays, blocked by every game face), and for every game vertex the patches it reads its
+    bounce from (on a patched face the ones it touches; elsewhere the nearest two in view that face
+    the same way)."""
+    import numpy as np
+    t0 = time.time()
+    rng = np.random.default_rng(1)
+    fdat = json.load(open(os.path.join(OUT, "faces.json")))["faces"]
+    lv = json.load(open(os.path.join(OUT, "levelvis.json")))
+    seen = set(f for s_ in lv["eye"] for f in s_)
+    vbase = [0]
+    for r in fdat:
+        vbase.append(vbase[-1] + len(r["cu"]) * len(r["cv"]))
+    # every seen face as a polygon in a BVH (rays stop on anything the game draws)
+    verts, polys, poly_face = [], [], []
+    for fi, r in enumerate(fdat):
+        if fi not in seen:
+            continue
+        o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
+        pts = [Vector(q) for q in r["quad"]] if "quad" in r else [o, o + U, o + U + V, o + V]
+        if "quad" in r:
+            pts = [pts[0], pts[1], pts[3], pts[2]]
+        k = len(verts)
+        verts += pts
+        polys.append([k, k + 1, k + 2, k + 3])
+        poly_face.append(fi)
+    bvh = BVHTree.FromPolygons(verts, polys, epsilon=0.0)
+    # patches and clusters
+    P = []                  # dict(face, i, j, nu, nv, c, n, area, cluster)
+    face_patches = {}
+    ncl = 0
+    for fi, r in enumerate(fdat):
+        if fi not in seen or r.get("trim") or r["kind"] not in ("finish", "hull", "door"):
+            continue
+        if r["obj"].endswith(" glass") or "sprite" in r["obj"]:
+            continue
+        U, V = Vector(r["U"]), Vector(r["V"])
+        lu, lv_ = U.length, V.length
+        if lu * lv_ < BP_MIN_AREA or min(lu, lv_) < 0.25:
+            continue
+        nu, nv = max(1, math.ceil(lu / BP_PATCH - 0.05)), max(1, math.ceil(lv_ / BP_PATCH - 0.05))
+        cu, cv = max(1, math.ceil(lu / BP_CLUSTER - 0.05)), max(1, math.ceil(lv_ / BP_CLUSTER - 0.05))
+        o, n = Vector(r["o"]), Vector(r["n"]).normalized()
+        face_patches[fi] = (len(P), nu, nv)
+        for j in range(nv):
+            for i in range(nu):
+                ku, kv = min(cu - 1, int((i + 0.5) / nu * cu)), min(cv - 1, int((j + 0.5) / nv * cv))
+                P.append(dict(face=fi, i=i, j=j, nu=nu, nv=nv, n=n, area=lu * lv_ / (nu * nv),
+                              c=o + U * ((i + 0.5) / nu) + V * ((j + 0.5) / nv), cluster=ncl + kv * cu + ku))
+        ncl += cu * cv
+    NP = len(P)
+    print("BOUNCE", NP, "patches,", ncl, "clusters on", len(face_patches), "faces")
+
+    def patch_at(fi, pt):
+        fp, nu, nv = face_patches[fi]
+        r = fdat[fi]
+        o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
+        u = (pt - o).dot(U) / U.length_squared
+        v = (pt - o).dot(V) / V.length_squared
+        return fp + min(nv - 1, max(0, int(v * nv))) * nu + min(nu - 1, max(0, int(u * nu)))
+
+    # links: cosine-weighted rays from each patch, hits turned into the hit patch's cluster
+    starts, link_c, link_w, captured = [0], [], [], []
+    for pi, pp in enumerate(P):
+        r = fdat[pp["face"]]
+        o, U, V, n = Vector(r["o"]), Vector(r["U"]), Vector(r["V"]), pp["n"]
+        t1 = U.normalized()
+        t2 = n.cross(t1)
+        F = {}
+        for k in range(BP_RAYS):
+            a, b = (pp["i"] + rng.random()) / pp["nu"], (pp["j"] + rng.random()) / pp["nv"]
+            org = o + U * a + V * b + n * 0.002
+            r1, r2 = rng.random(), rng.random()
+            phi, st = 2 * math.pi * r1, math.sqrt(r2)
+            d = n * math.sqrt(1 - r2) + t1 * (st * math.cos(phi)) + t2 * (st * math.sin(phi))
+            loc, hn, hi, dist = bvh.ray_cast(org, d, 40.0)
+            if loc is None:
+                continue
+            hf = poly_face[hi]
+            if Vector(fdat[hf]["n"]).dot(d) > 0 or hf not in face_patches:
+                continue                     # a back face, or a small face (absorbs)
+            cl = P[patch_at(hf, loc)]["cluster"]
+            F[cl] = F.get(cl, 0) + 1.0 / BP_RAYS
+        tot = sum(F.values())
+        top = sorted(F.items(), key=lambda t: -t[1])[:BP_MAX_LINKS]
+        kept = sum(w for _, w in top)
+        captured.append(kept / tot if tot else 1.0)
+        for c_, w in top:
+            link_c.append(c_)
+            link_w.append(w * (tot / kept) if kept else w)
+        starts.append(len(link_c))
+    print("links", len(link_c), "avg %.1f per patch, captured mean %.1f%%" % (len(link_c) / max(1, NP), 100 * sum(captured) / max(1, NP)),
+          round(time.time() - t0, 1), "s")
+    # direct light samples: 4 points per patch, each with its nearest vertex on the same face (whose
+    # baked candle visibility it uses)
+    samples = []
+    for pp in P:
+        r = fdat[pp["face"]]
+        o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
+        lu, lv_ = U.length, V.length
+        ss = []
+        for (a, b) in ((0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)):
+            uu, vv = (pp["i"] + a) / pp["nu"], (pp["j"] + b) / pp["nv"]
+            pt = o + U * uu + V * vv
+            iu = min(range(len(r["cu"])), key=lambda k: abs(r["cu"][k] - uu * lu))
+            iv = min(range(len(r["cv"])), key=lambda k: abs(r["cv"][k] - vv * lv_))
+            ss.append([[round(x, 4) for x in pt], vbase[pp["face"]] + iv * len(r["cu"]) + iu])
+        samples.append(ss)
+    # vertex -> patches
+    C = np.array([list(pp["c"]) for pp in P])
+    N = np.array([list(pp["n"]) for pp in P])
+    vpatch = {}
+    for fi, r in enumerate(fdat):
+        if fi not in seen:
+            continue
+        n = Vector(r["n"]).normalized()
+        vs = face_vertices(r)
+        for k, v in enumerate(vs):
+            gv = vbase[fi] + k
+            if fi in face_patches:
+                fp, nu, nv = face_patches[fi]
+                o, U, V = Vector(r["o"]), Vector(r["U"]), Vector(r["V"])
+                u = (v - o).dot(U) / U.length_squared
+                w = (v - o).dot(V) / V.length_squared
+                ids = set()
+                for du in (-1e-3, 1e-3):
+                    for dw in (-1e-3, 1e-3):
+                        iu = min(nu - 1, max(0, int((u + du) * nu)))
+                        iw = min(nv - 1, max(0, int((w + dw) * nv)))
+                        ids.add(fp + iw * nu + iu)
+                vpatch[gv] = sorted(ids)
+                continue
+            d = np.linalg.norm(C - np.array(list(v)), axis=1)
+            ok = (N @ np.array(list(n)) > 0.5) & (d < 3.0)
+            got = []
+            for pi in np.argsort(np.where(ok, d, 1e9))[:8]:
+                if not ok[pi]:
+                    break
+                a = v + n * 0.02
+                b = Vector(C[pi]) + Vector(N[pi]) * 0.02
+                dd = b - a
+                if bvh.ray_cast(a, dd.normalized(), dd.length - 0.01)[0] is None:
+                    got.append(int(pi))
+                    if len(got) == 2:
+                        break
+            if not got:                      # none in view: the nearest facing the same way, or nearest
+                same = np.where(ok, d, 1e9)
+                if same.min() < 1e9:
+                    got = [int(np.argmin(same))]
+                else:
+                    near = np.where(N @ np.array(list(n)) > -0.2, d, 1e9)
+                    if near.min() < 3.0:
+                        got = [int(np.argmin(near))]
+            vpatch[gv] = got
+    out = dict(patches=[dict(face=pp["face"], c=[round(x, 4) for x in pp["c"]], n=[round(x, 5) for x in pp["n"]],
+                             area=round(pp["area"], 5), cluster=pp["cluster"], samples=samples[pi])
+                        for pi, pp in enumerate(P)],
+               nclusters=ncl, link_start=starts, link_cluster=link_c, link_weight=[round(w, 6) for w in link_w],
+               vpatch={str(k): v for k, v in vpatch.items()})
+    with open(os.path.join(OUT, "bounce.json"), "w") as f:
+        json.dump(out, f)
+    print("BOUNCE done", round(time.time() - t0, 1), "s;", sum(1 for v in vpatch.values() if not v), "vertices with no patch")
+
+
 if MODE == "export":
     export()
 elif MODE == "pvs":
@@ -707,3 +880,5 @@ elif MODE == "faces":
     faces()
 elif MODE == "levelvis":
     levelvis()
+elif MODE == "bounce":
+    bounce()

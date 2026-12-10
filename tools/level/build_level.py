@@ -584,6 +584,55 @@ arrays += [
     ("int16_t", "level_portal", np.array(portal_rows)),
 ]
 
+# ------------------------------------------------------------------ bounce light (blender_level.py bounce)
+bj = json.load(open(os.path.join(SRC, "bounce.json")))
+BP = bj["patches"]
+NBP, NBC = len(BP), bj["nclusters"]
+
+
+def q15(x):
+    return np.clip(np.round(np.asarray(x, np.float64) * 32768), 0, 32767).astype(np.int32)
+
+
+bp_alb, bp_n, bp_d, bp_samp, bp_svert, bp_area = [], [], [], [], [], []
+for pp in BP:
+    nf = new_of[pp["face"]]
+    cols = quad_col[fqstart[nf]:fqstart[nf + 1]].astype(np.float64)
+    bp_alb.append(np.clip(cols.mean(0) / TEX_K, 0.0, 0.9))       # quad colour = albedo x TEX_K
+    n = to_game(pp["n"])
+    n = n / np.linalg.norm(n)
+    bp_n.append(n)
+    bp_d.append(float(n @ to_game(pp["c"])))
+    for (pt, gv) in pp["samples"]:
+        bp_samp.append(to_game(pt))
+        bp_svert.append(vremap.get(gv, 0xFFFF))
+    bp_area.append(pp["area"])
+bp_cl = np.array([pp["cluster"] for pp in BP])
+carea = np.zeros(NBC)
+np.add.at(carea, bp_cl, bp_area)
+bp_share = np.array(bp_area) / carea[bp_cl]
+vert_bp = np.full((NV, 4), 0xFFFF, np.int64)
+for gv, lst in bj["vpatch"].items():
+    nv_ = vremap.get(int(gv))
+    if nv_ is not None:
+        for i, pi in enumerate(lst[:4]):
+            vert_bp[nv_, i] = pi
+print(f"bounce: {NBP} patches, {NBC} clusters, {len(bj['link_cluster'])} links; "
+      f"{int((vert_bp[:, 0] == 0xFFFF).sum())} vertices without a patch")
+arrays += [
+    ("uint32_t", "level_bp_link_start", np.array(bj["link_start"])),
+    ("uint16_t", "level_bp_link_cluster", np.array(bj["link_cluster"])),
+    ("int16_t", "level_bp_link_weight", q15(bj["link_weight"])),
+    ("uint16_t", "level_bp_cluster", bp_cl),
+    ("int16_t", "level_bp_share", q15(bp_share)),
+    ("int16_t", "level_bp_albedo", q15(np.array(bp_alb)).ravel()),
+    ("int16_t", "level_bp_n", np.round(np.array(bp_n) * 16384).astype(np.int32).ravel()),     # Q14
+    ("int32_t", "level_bp_d", np.round(np.array(bp_d) * Q).astype(np.int64)),                  # Q10
+    ("int16_t", "level_bp_samp", np.round(np.array(bp_samp) * Q).astype(np.int32).ravel()),   # 4 a patch, Q10
+    ("uint16_t", "level_bp_svert", np.array(bp_svert)),
+    ("uint16_t", "level_vert_bp", vert_bp.ravel()),
+]
+
 # ------------------------------------------------------------------ the two CPUs' shares of the faces
 # Each face is transformed, culled, lit and turned into commands by one CPU. A trim face goes with
 # the wall face it sorts against (it reads that wall's depths), so neither CPU reads the other's
@@ -614,7 +663,7 @@ for nf in range(NF):
 print(f"CPUs: master {load[0]} quads, slave {load[1]} quads ({len(gcpu)} groups)")
 arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 
-defs = dict(LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
+defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,

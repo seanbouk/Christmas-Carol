@@ -9,7 +9,8 @@ BUILTIN_ASSETS=
 SH_PROGRAM:= level
 SH_SRCS:= \
 	main.c \
-	gen/level_data.c
+	gen/level_data.c \
+	lighting.c
 
 SH_CFLAGS+= -O2 -I. -Igen $(EXTRA_CFLAGS)
 SH_LDFLAGS+=

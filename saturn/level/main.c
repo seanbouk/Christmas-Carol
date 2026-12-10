@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "level_data.h"
+#include "lighting.h"
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
 static const uint16_t *level_tex;
@@ -156,6 +157,23 @@ static volatile uint32_t _vb_total;
 static bool _double;
 static uint32_t _t_xform, _t_build, _t_emit, _t_wait, _t_vwait;
 static uint32_t _t_swait;                 /* the master waiting for the slave to finish its share */
+
+/* Bounce light (src/lighting, baked by blender_level.py bounce): patches on the big faces receive,
+ * clusters of them send. The slave runs it in the time it has left after drawing its share: the
+ * candle's direct light into the patches, then the clusters, then a gather, in small steps, until
+ * the next frame's job arrives. Both CPUs read the patches' bounce when they light a vertex. */
+static int16_t _bp_direct[LEVEL_NUM_BP * 3];
+static int16_t _bp_indirect[LEVEL_NUM_BP * 3] __aligned(16);
+static int16_t _bc_out[LEVEL_NUM_BC * 3];
+static int32_t _bc_acc[LEVEL_NUM_BC * 3];
+static uint8_t _bp_vpk[LEVEL_NUM_BP * 4];  /* the slave's cache of each light sample's candle visibility */
+static uint16_t _bp_vtag[LEVEL_NUM_BP * 4];
+static lt_system _lt;
+static volatile uint32_t _sh_sweeps __uncached;
+static uint32_t _sweeps_per_s;
+#ifndef BOUNCE_GAIN
+#define BOUNCE_GAIN 2048                   /* bounce added to a vertex, Q8: 8x, an artistic lift (physically it sits under the night ambient on dark paint) */
+#endif
 
 /* camera */
 static int32_t _cam_x, _cam_y, _cam_z;   /* eye, Q10 */
@@ -529,13 +547,26 @@ _candle_at(vtx_t *t, uint32_t v)
 __attribute__((noinline)) static void
 _light_needed(ctx_t *x)
 {
+    static const uint16_t recip[5] = { 0, 256 * BOUNCE_GAIN / 256, 128 * BOUNCE_GAIN / 256,
+                                       85 * BOUNCE_GAIN / 256, 64 * BOUNCE_GAIN / 256 };
     const uint32_t c0 = _candle_col[0], c1 = _candle_col[1], c2 = _candle_col[2];
     const uint32_t a0 = _ambient[0], a1 = _ambient[1], a2 = _ambient[2];
+    const int16_t * const ind = _bp_indirect;
     for (uint32_t n = 0; n < x->n_need; n++) {
         const uint32_t v = x->need[n];
         vtx_t * const t = &_v[v];
         const uint32_t e = _candle_at(t, v);
-        uint32_t l0 = ((e * c0) >> 8) + a0, l1 = ((e * c1) >> 8) + a1, l2 = ((e * c2) >> 8) + a2;
+        /* bounce: the average of the patches this vertex reads (up to 4) */
+        uint32_t b0 = 0, b1 = 0, b2 = 0, nb = 0;
+        const uint16_t *bp = &level_vert_bp[v * 4];
+        for (; nb < 4 && bp[nb] != 0xFFFF; nb++) {
+            const int16_t *pi = &ind[bp[nb] * 3];
+            b0 += (uint16_t)pi[0]; b1 += (uint16_t)pi[1]; b2 += (uint16_t)pi[2];
+        }
+        const uint32_t rc = recip[nb];
+        uint32_t l0 = ((e * c0) >> 8) + a0 + ((b0 * rc) >> 8);
+        uint32_t l1 = ((e * c1) >> 8) + a1 + ((b1 * rc) >> 8);
+        uint32_t l2 = ((e * c2) >> 8) + a2 + ((b2 * rc) >> 8);
         if (l0 > 32767) l0 = 32767;
         if (l1 > 32767) l1 = 32767;
         if (l2 > 32767) l2 = 32767;
@@ -1055,6 +1086,7 @@ _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int
 static uint8_t _sv_dt[LEVEL_ROUTE_FRAMES];
 static uint16_t _sv_cpu[LEVEL_ROUTE_FRAMES], _sv_vw[LEVEL_ROUTE_FRAMES], _sv_q[LEVEL_ROUTE_FRAMES];
 static uint8_t _sv_wp[LEVEL_ROUTE_FRAMES];
+static uint32_t _sv_sweeps, _sv_vb;                /* bounce sweeps and vblanks over the route */
 
 static void
 _survey_report(void)
@@ -1088,10 +1120,72 @@ _survey_report(void)
     uint32_t over = 0;
     for (uint32_t i = 1; i < LEVEL_ROUTE_FRAMES; i++)
         if ((uint32_t)_sv_cpu[i] * 477 / 100000 > 30) over++;
+    dbgio_printf("bounce sweeps/s %lu\n", _sv_sweeps * 60 / (_sv_vb ? _sv_vb : 1));
     dbgio_printf("cpu over 30 ms: %lu frames\n", over);
     dbgio_flush();
 }
 #endif
+
+/* Candle light arriving at bounce patch p: the average of its 4 samples, each shadowed like the
+ * vertex nearest it (slave). */
+static void
+_bp_direct_light(uint32_t p)
+{
+    const int16_t *n = &level_bp_n[p * 3];
+    const int32_t nd = ((n[0] * _candle[0] + n[1] * _candle[1] + n[2] * _candle[2]) >> 14) - level_bp_d[p];
+    int16_t *d = &_bp_direct[p * 3];
+    if (nd <= 0) { d[0] = d[1] = d[2] = 0; return; }
+    uint32_t acc = 0;
+    for (uint32_t k = 0; k < 4; k++) {
+        const uint32_t si = p * 4 + k, v = level_bp_svert[si];
+        uint32_t vis = 768;
+        if (v != 0xFFFF) {
+            if (_bp_vtag[si] != _ctag) {
+                const uint32_t c = v >> 5, m = _bit[v & 31];
+                uint32_t b = 0;
+                for (uint32_t i = 0; i < 8; i++)
+                    if (_cbits[i][c] & m) b |= 1u << i;
+                _bp_vpk[si] = (uint8_t)b;
+                _bp_vtag[si] = _ctag;
+            }
+            vis = 0;
+            if (_vis_layers & 1) vis = _vis_sum[0][_bp_vpk[si] & 15];
+            if (_vis_layers & 2) vis += _vis_sum[1][_bp_vpk[si] >> 4];
+            if (vis == 0) continue;
+        }
+        const int16_t *q = &level_bp_samp[si * 3];
+        const int32_t dx = _candle[0] - q[0], dy = _candle[1] - q[1], dz = _candle[2] - q[2];
+        uint32_t idx = (uint32_t)(dx * dx + dy * dy + dz * dz) >> 14;
+        if (idx >= LEVEL_FALLOFF_SIZE) continue;
+        const uint32_t e = (uint32_t)(((int64_t)((_candle_i8 * nd) << 9) * (level_falloff[idx] << 1)) >> 32);
+        acc += (((e * vis) >> 8) * 85u) >> 8;
+    }
+    acc >>= 2;
+    for (uint32_t k = 0; k < 3; k++) {
+        const uint32_t l = (acc * _candle_col[k]) >> 8;
+        d[k] = (int16_t)(l > 32767 ? 32767 : l);
+    }
+}
+
+/* One small step of the bounce (slave): 32 patches' direct light, or the clusters, or 64 patches'
+ * gather. A sweep is all three; each adds one more bounce. */
+static void
+_bounce_step(void)
+{
+    static uint32_t phase = 0, pos = 0;
+    if (phase == 0) {
+        const uint32_t end = pos + 32 < LEVEL_NUM_BP ? pos + 32 : LEVEL_NUM_BP;
+        for (; pos < end; pos++) _bp_direct_light(pos);
+        if (pos >= LEVEL_NUM_BP) { phase = 1; pos = 0; }
+    } else if (phase == 1) {
+        lt_update_clusters(&_lt);
+        phase = 2;
+    } else {
+        lt_gather(&_lt, (uint16_t)pos, 64);
+        pos += 64;
+        if (pos >= LEVEL_NUM_BP) { phase = 0; pos = 0; _sh_sweeps = _sh_sweeps + 1; }
+    }
+}
 
 /* The slave's job, once a frame (libyaul's polling entry: it sleeps until notified). Its cache may
  * hold last frame's camera, candle and visibility: purge it first. */
@@ -1099,12 +1193,13 @@ static void
 _slave_job(void)
 {
     const uint32_t job = _sh_job;
-    if (job != SH_PING) {
-        cpu_cache_purge();
-        _transform(1);
-        _sh_end = _build_quads(&_ctx[1]);
-    }
+    if (job == SH_PING) { _sh_done = job; return; }
+    cpu_cache_purge();
+    _transform(1);
+    _sh_end = _build_quads(&_ctx[1]);
     _sh_done = job;
+    /* then the bounce, until the next frame's job (the notification waits for us) */
+    while (_sh_job == job) _bounce_step();
 }
 
 int
@@ -1157,6 +1252,19 @@ main(void)
 
     _init_vdp1();
     _arm_init();
+    _lt.num_patches = LEVEL_NUM_BP;
+    _lt.num_clusters = LEVEL_NUM_BC;
+    _lt.link_start = level_bp_link_start;
+    _lt.link_cluster = level_bp_link_cluster;
+    _lt.link_weight = level_bp_link_weight;
+    _lt.patch_cluster = level_bp_cluster;
+    _lt.patch_share = level_bp_share;
+    _lt.patch_albedo = level_bp_albedo;
+    _lt.direct = _bp_direct;
+    _lt.indirect = _bp_indirect;
+    _lt.cluster_out = _bc_out;
+    _lt.cluster_acc = _bc_acc;
+    lt_reset(&_lt);
     _ctx[0].cpu = 0; _ctx[0].base = 0; _ctx[0].end = MAXQ_HALF;
     _ctx[1].cpu = 1; _ctx[1].base = MAXQ_HALF; _ctx[1].end = MAXQ_DRAW;
     for (uint32_t b = 0; b < NBUCKETS; b++) _ctx[0].bucket_head[b] = _ctx[1].bucket_head[b] = 0xFFFF;
@@ -1199,6 +1307,11 @@ main(void)
         if (++_sh_seq == SH_PING) _sh_seq = 1;
         _sh_job = _sh_seq;
         cpu_dual_slave_notify();
+        {   /* the slave writes the patches' bounce: drop this CPU's cached copy (associative purge) */
+            const uintptr_t p0 = (uintptr_t)_bp_indirect & 0x07FFFFF0u;
+            const uintptr_t p1 = ((uintptr_t)_bp_indirect & 0x07FFFFFFu) + sizeof(_bp_indirect);
+            for (uintptr_t a = p0; a < p1; a += 16) *(volatile uint32_t *)(a | 0x40000000u) = 0;
+        }
         _transform(0);
         const uint16_t t2 = cpu_frt_count_get();
         const uint32_t e0 = _build_quads(&_ctx[0]);
@@ -1232,22 +1345,49 @@ main(void)
                 _sv_q[rf] = (uint16_t)quads;
                 _sv_wp[rf] = (uint8_t)_wp;
             }
+            {
+                static uint32_t sw0 = 0, vb0 = 0;
+                if (prev == 0xFFFFFFFF) { sw0 = _sh_sweeps; vb0 = _vb_total; }
+                if (!done && prev != 0xFFFFFFFF && rf < prev) {
+                    _sv_sweeps = _sh_sweeps - sw0;
+                    _sv_vb = _vb_total - vb0;
+                }
+            }
             if (!done && prev != 0xFFFFFFFF && rf < prev) { done = true; _survey_report(); }
             prev = rf;
             if (done) { vdp2_sync(); vdp2_sync_wait(); continue; }
         }
 #endif
         if (_vblanks >= 60) {
+            static uint32_t last_sweeps = 0;
+            const uint32_t sw = _sh_sweeps;
+            _sweeps_per_s = (sw - last_sweeps) * 60 / _vblanks;
+            last_sweeps = sw;
             fps = fps_frames * 60 / _vblanks;
             fps_frames = 0;
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) slave wait %lu ms\n",
+                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) wait %lu bounce %lu/s\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
-                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000);
+                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s);
+#ifdef BOUNCE_DEBUG
+            {   /* the strongest patch light: direct, bounce (Q12, green), and how many patches are lit */
+                const int16_t *dd = (const int16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_bp_direct);
+                const int16_t *ii = (const int16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_bp_indirect);
+                uint32_t md = 0, mi = 0, nlit = 0, si = 0;
+                for (uint32_t p = 0; p < LEVEL_NUM_BP; p++) {
+                    if ((uint32_t)dd[p * 3 + 1] > md) md = (uint32_t)dd[p * 3 + 1];
+                    if ((uint32_t)ii[p * 3 + 1] > mi) mi = (uint32_t)ii[p * 3 + 1];
+                    if (dd[p * 3 + 1] > 0) nlit++;
+                    si += (uint32_t)ii[p * 3 + 1];
+                }
+                dbgio_printf("patch max direct %lu bounce %lu\nlit %lu of %u, mean bounce %lu\n", md, mi, nlit,
+                             LEVEL_NUM_BP, si / LEVEL_NUM_BP);
+            }
+#endif
             dbgio_flush();
         }
 
