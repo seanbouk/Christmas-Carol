@@ -180,8 +180,13 @@ static lt_system _lt;
 static volatile uint32_t _sh_sweeps __uncached;
 /* The arm's bounce: an "ambient cube", the bounce arriving from +x, -x, +y, -y, +z, -z (Q12), from the
  * patches around you in the rooms you can see, gathered an eighth of the patches a frame (master). */
-static int32_t _probe[6][3], _probe_acc[6][3];
-#define PROBE_SLICES 8
+#ifndef PROBE_SLICES
+#define PROBE_SLICES 8                     /* patches gathered over this many frames, in a rolling sum */
+#endif
+#ifndef PROBE_EASE
+#define PROBE_EASE 2                       /* the arm moves 1/4 of the way to the probe each frame */
+#endif
+static int32_t _probe[6][3], _probe_part[PROBE_SLICES][6][3];
 #define PROBE_RANGE (6 * 64)               /* 6 m, in Q6 */
 static uint32_t _sweeps_per_s;
 #ifndef BOUNCE_GAIN
@@ -1200,7 +1205,7 @@ _bounce_step(void)
     }
 }
 
-/* One slice of the arm's probe (master): each patch facing you within range, in a room you can see,
+/* One slice of the arm's probe (master), every frame: each patch facing you within range, in a room you can see,
  * adds its outgoing light (its cluster's, read uncached: the slave writes it) times the share of
  * your view it fills (area x cos / (pi d^2)), split over the directions it lies in. */
 static void
@@ -1209,6 +1214,8 @@ _probe_step(void)
     static uint32_t slice = 0;
     const int16_t * const cout = (const int16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_bc_out);
     const int32_t ex = _cam_x >> 4, ey = _cam_y >> 4, ez = _cam_z >> 4;     /* Q6 */
+    int32_t (* const acc)[3] = _probe_part[slice];
+    for (uint32_t i = 0; i < 6; i++) acc[i][0] = acc[i][1] = acc[i][2] = 0;
     for (uint32_t p = slice; p < LEVEL_NUM_BP; p += PROBE_SLICES) {
         if ((level_bp_room[p] & _rooms_reached) == 0) continue;
         const int16_t *c = &level_bp_c[p * 3];
@@ -1225,17 +1232,21 @@ _probe_step(void)
         const int32_t dk[3] = { dx, dy, dz };
         for (uint32_t k = 0; k < 3; k++) {
             const int32_t f = ((t2 * (dk[k] < 0 ? -dk[k] : dk[k])) / d2) * 81 / 256;   /* / pi, Q8 */
-            int32_t *b = _probe_acc[k * 2 + (dk[k] < 0 ? 1 : 0)];
+            int32_t *b = acc[k * 2 + (dk[k] < 0 ? 1 : 0)];
             b[0] += (L[0] * f) >> 8;
             b[1] += (L[1] * f) >> 8;
             b[2] += (L[2] * f) >> 8;
         }
     }
-    if (++slice == PROBE_SLICES) {
-        slice = 0;
-        for (uint32_t i = 0; i < 6; i++)
-            for (uint32_t k = 0; k < 3; k++) { _probe[i][k] = _probe_acc[i][k]; _probe_acc[i][k] = 0; }
-    }
+    /* the arm eases towards the sum of the latest slices (a new one every frame), so it follows the
+     * light smoothly; a whole gather every frame costs ~10 ms of the master's time */
+    if (++slice == PROBE_SLICES) slice = 0;
+    for (uint32_t i = 0; i < 6; i++)
+        for (uint32_t k = 0; k < 3; k++) {
+            int32_t t = 0;
+            for (uint32_t j = 0; j < PROBE_SLICES; j++) t += _probe_part[j][i][k];
+            _probe[i][k] += (t - _probe[i][k]) >> PROBE_EASE;
+        }
 }
 
 /* The slave's job, once a frame (libyaul's polling entry: it sleeps until notified). Its cache may
