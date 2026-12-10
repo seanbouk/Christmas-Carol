@@ -1,7 +1,8 @@
 /*
  * The whole route, first person: front door, hall, stairs, Scrooge's rooms (plan step 3).
  *
- * Per frame (master only; the bounce light comes back in step 5):
+ * Per frame, on both CPUs (each face belongs to one: build_level.py's level_face_cpu); the bounce
+ * light comes back in step 5:
  *   1. camera: the scripted route, or the D-pad (kept on the walk mesh)
  *   2. the walk polygon you stand in gives the faces you can possibly see (PVS)
  *   3. transform the vertices of PVS faces that face you and touch the view (grid-incremental)
@@ -113,9 +114,33 @@ static uint8_t _g_lut[32][32];     /* [mean texel][light scale] -> gouraud value
 static uint8_t _qcol2[NQ * 3];
 static uint16_t _frame_tag = 1;
 
-static uint16_t _qnext[MAXQ_DRAW];
+static uint16_t _qnext[MAXQ_DRAW];          /* by command slot: both CPUs, each in its own half */
 static uint32_t _n_drawn;
-static uint16_t _bucket_head[NBUCKETS];
+#define MAXQ_HALF (MAXQ_DRAW / 2)          /* command slots per CPU: master [0, half), slave [half, 2 half) */
+
+/* What each CPU keeps while it builds its share of the frame (the slave's is only ever touched by
+ * the slave, except its bucket heads, which the master reads uncached when it chains the list). */
+typedef struct {
+    uint32_t cpu, base, end;               /* this CPU's command slots [base, end) */
+    uint16_t bucket_head[NBUCKETS];
+    uint16_t vq[MAXQ_HALF];
+    uint16_t need[NV];
+    uint32_t n_need;
+    uint32_t n_split, n_splitnear, n_pieces;
+    int32_t gx[SPLIT_MAX + 1][SPLIT_MAX + 1], gy[SPLIT_MAX + 1][SPLIT_MAX + 1], gz[SPLIT_MAX + 1][SPLIT_MAX + 1];
+    int16_t px[SPLIT_MAX + 1][SPLIT_MAX + 1], py[SPLIT_MAX + 1][SPLIT_MAX + 1];
+    uint8_t gs[SPLIT_MAX + 1][SPLIT_MAX + 1][3];
+} ctx_t;
+static ctx_t _ctx[2] __aligned(16);
+
+/* master <-> slave, uncached: the frame the slave is to build, the one it last finished, and where
+ * its commands end */
+#define SH_PING 0xFFFFFFFFu
+static volatile uint32_t _sh_job __uncached;
+static volatile uint32_t _sh_done __uncached;
+static volatile uint32_t _sh_end __uncached;
+static uint32_t _sh_seq;
+static int32_t _planes[5][8];              /* this frame's view frustum, world space (set by the master) */
 static vdp1_gouraud_table_t _gouraud[MAXQ_DRAW + 32] __aligned(16);
 static uint32_t _gouraud_half;
 static uint32_t _grda0;
@@ -130,7 +155,7 @@ static volatile uint32_t _vblanks;
 static volatile uint32_t _vb_total;
 static bool _double;
 static uint32_t _t_xform, _t_build, _t_emit, _t_wait, _t_vwait;
-static uint32_t _n_split, _n_splitnear, _n_pieces;   /* split quads this frame (near-plane ones), pieces drawn */
+static uint32_t _t_swait;                 /* the master waiting for the slave to finish its share */
 
 /* camera */
 static int32_t _cam_x, _cam_y, _cam_z;   /* eye, Q10 */
@@ -166,8 +191,8 @@ static const uint32_t _bit[32] = {
 static void _vblank_in_handler(void *work);
 static void _vblank_out_handler(void *work);
 static void _init_vdp1(void);
-static void _emit(void);
-static uint32_t _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh);
+static void _emit(uint32_t e0, uint32_t e1);
+static uint32_t _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh);
 static void _set_double(bool on);
 static void _arm_init(void);
 static void _arm_update(void);
@@ -501,16 +526,13 @@ _candle_at(vtx_t *t, uint32_t v)
     return (((e * vis) >> 8) * 85u) >> 8;   /* x vis/768 */
 }
 
-static uint16_t _need[NV];
-static uint32_t _n_need;
-
 __attribute__((noinline)) static void
-_light_needed(void)
+_light_needed(ctx_t *x)
 {
     const uint32_t c0 = _candle_col[0], c1 = _candle_col[1], c2 = _candle_col[2];
     const uint32_t a0 = _ambient[0], a1 = _ambient[1], a2 = _ambient[2];
-    for (uint32_t n = 0; n < _n_need; n++) {
-        const uint32_t v = _need[n];
+    for (uint32_t n = 0; n < x->n_need; n++) {
+        const uint32_t v = x->need[n];
         vtx_t * const t = &_v[v];
         const uint32_t e = _candle_at(t, v);
         uint32_t l0 = ((e * c0) >> 8) + a0, l1 = ((e * c1) >> 8) + a1, l2 = ((e * c2) >> 8) + a2;
@@ -605,37 +627,49 @@ _portals(const int32_t *r, const int32_t *u, const int32_t *w)
     }
 }
 
+/* Once a frame, on the master before the slave starts: the view frustum's planes in world space,
+ * the rooms seen through the openings, this frame's half of the gouraud tables. */
+static void
+_frame_setup(void)
+{
+    const int32_t m00 = _m[0][0], m02 = _m[0][2];
+    const int32_t m10 = _m[1][0], m11 = _m[1][1], m12 = _m[1][2];
+    const int32_t m20 = _m[2][0], m21 = _m[2][1], m22 = _m[2][2];
+    {
+        const int32_t r[3] = { m00, 0, m02 }, u[3] = { m10, m11, m12 }, w[3] = { m20, m21, m22 };
+        for (uint32_t k = 0; k < 3; k++) {
+            _planes[0][k] = w[k] / 64;
+            _planes[1][k] = (FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
+            _planes[2][k] = (-FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
+            _planes[3][k] = (-FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
+            _planes[4][k] = (FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
+        }
+        for (uint32_t pl = 0; pl < 5; pl++) {
+            for (uint32_t k = 0; k < 3; k++) _planes[pl][3 + k] = _planes[pl][k] < 0 ? -_planes[pl][k] : _planes[pl][k];
+            _planes[pl][6] = 0;
+            _planes[pl][7] = 0;
+        }
+        _planes[0][6] = NEAR_Z * 1024;
+        _planes[0][7] = (NEAR_Z + 64) * 1024;
+        _portals(r, u, w);
+    }
+    _gouraud_half ^= 1;
+    _grda0 = ((((uintptr_t)_vram.gouraud_base) >> 3) & 0xFFFF) + (_gouraud_half ? 1024 : 0);
+}
+
 __attribute__((noinline)) static void
-_transform(void)
+_transform(uint32_t cpu)
 {
     const int32_t cx = _cam_x, cy = _cam_y, cz = _cam_z;
     const int32_t m00 = _m[0][0], m02 = _m[0][2];
     const int32_t m10 = _m[1][0], m11 = _m[1][1], m12 = _m[1][2];
     const int32_t m20 = _m[2][0], m21 = _m[2][1], m22 = _m[2][2];
-
-    int32_t planes[5][8];
-    {
-        const int32_t r[3] = { m00, 0, m02 }, u[3] = { m10, m11, m12 }, w[3] = { m20, m21, m22 };
-        for (uint32_t k = 0; k < 3; k++) {
-            planes[0][k] = w[k] / 64;
-            planes[1][k] = (FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
-            planes[2][k] = (-FOCAL * r[k] + (SCREEN_W / 2) * w[k]) / 2048;
-            planes[3][k] = (-FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
-            planes[4][k] = (FOCAL * u[k] + (SCREEN_H / 2) * w[k]) / 2048;
-        }
-        for (uint32_t pl = 0; pl < 5; pl++) {
-            for (uint32_t k = 0; k < 3; k++) planes[pl][3 + k] = planes[pl][k] < 0 ? -planes[pl][k] : planes[pl][k];
-            planes[pl][6] = 0;
-            planes[pl][7] = 0;
-        }
-        planes[0][6] = NEAR_Z * 1024;
-        planes[0][7] = (NEAR_Z + 64) * 1024;
-        _portals(r, u, w);
-    }
     const uint32_t here = 1u << level_wp_room[_wp];
 
     const uint32_t *pvs = &level_pvs[_wp * LEVEL_PVS_WORDS];
+    const uint8_t * const fcpu = level_face_cpu;
     for (uint32_t f = 0; f < NF; f++) {
+        if (fcpu[f] != cpu) continue;            /* the other CPU's face */
         _face_front[f] = 0;
         if ((pvs[f >> 5] & _bit[f & 31]) == 0) continue;
         const int16_t *n = &level_face_n[f * 3];
@@ -648,7 +682,7 @@ _transform(void)
         const int32_t hx = fh[0], hy = fh[1], hz = fh[2];
         bool out = false, inside = true;
         for (uint32_t k = 0; k < 5; k++) {
-            const int32_t *pl = planes[k];
+            const int32_t *pl = _planes[k];
             const int32_t nd = pl[0] * dx + pl[1] * dy + pl[2] * dz, nh = pl[3] * hx + pl[4] * hy + pl[5] * hz;
             if (nd + nh < pl[6]) { out = true; break; }
             if (nd - nh < pl[7]) inside = false;
@@ -749,28 +783,29 @@ _quad_outside(const uint16_t *qv)
     }
     return out_l == 4 || out_r == 4 || out_t == 4 || out_b == 4;
 }
-static uint16_t _vq[MAXQ_DRAW];
-
+/* This CPU's share: cull its faces' quads, light their vertices, write their commands into its
+ * slots and its depth buckets. Returns where its commands end. */
 __attribute__((noinline)) static uint32_t
-_build_quads(void)
+_build_quads(ctx_t *x)
 {
     const uint16_t tag = _frame_tag;
     uint32_t nq = 0, nn = 0;
 
     /* 1. cull, and gather the vertices the surviving quads need */
-    for (uint32_t f = 0; f < NF && nq < MAXQ_DRAW; f++) {
-        if (!_face_front[f]) continue;
+    const uint8_t * const fcpu = level_face_cpu;
+    for (uint32_t f = 0; f < NF && nq < MAXQ_HALF; f++) {
+        if (fcpu[f] != x->cpu || !_face_front[f]) continue;
         if (_face_front[f] == 2) {
             const uint32_t q1 = level_face_quad_start[f + 1];
-            for (uint32_t q = level_face_quad_start[f]; q < q1 && nq < MAXQ_DRAW; q++) _vq[nq++] = (uint16_t)q;
+            for (uint32_t q = level_face_quad_start[f]; q < q1 && nq < MAXQ_HALF; q++) x->vq[nq++] = (uint16_t)q;
             for (uint32_t v = level_face_vert_start[f]; v < level_face_vert_start[f + 1]; v++) {
                 _v[v].lit = tag;
-                _need[nn++] = (uint16_t)v;
+                x->need[nn++] = (uint16_t)v;
             }
             continue;
         }
         const uint16_t *qv = &level_quad_verts[level_face_quad_start[f] * 4];
-        for (uint32_t q = level_face_quad_start[f]; q < level_face_quad_start[f + 1] && nq < MAXQ_DRAW; q++, qv += 4) {
+        for (uint32_t q = level_face_quad_start[f]; q < level_face_quad_start[f + 1] && nq < MAXQ_HALF; q++, qv += 4) {
             vtx_t * const a = &_v[qv[0]], * const b = &_v[qv[1]], * const c = &_v[qv[2]], * const d = &_v[qv[3]];
             const uint32_t behind = (a->z < NEAR_Z) + (b->z < NEAR_Z) + (c->z < NEAR_Z) + (d->z < NEAR_Z);
             if (behind == 4) continue;
@@ -788,39 +823,37 @@ _build_quads(void)
                     if (x1 - x0 > 400) continue;
                 }
 #endif
-                _vq[nq++] = (uint16_t)q;
+                x->vq[nq++] = (uint16_t)q;
             } else {
 #ifdef SKIPBIG
                 continue;
 #endif
                 if (_quad_outside(qv)) continue;      /* across the near plane but out of view */
-                _vq[nq++] = (uint16_t)(q | QV_NEAR);
+                x->vq[nq++] = (uint16_t)(q | QV_NEAR);
             }
-            if (a->lit != tag) { a->lit = tag; _need[nn++] = qv[0]; }
-            if (b->lit != tag) { b->lit = tag; _need[nn++] = qv[1]; }
-            if (c->lit != tag) { c->lit = tag; _need[nn++] = qv[2]; }
-            if (d->lit != tag) { d->lit = tag; _need[nn++] = qv[3]; }
+            if (a->lit != tag) { a->lit = tag; x->need[nn++] = qv[0]; }
+            if (b->lit != tag) { b->lit = tag; x->need[nn++] = qv[1]; }
+            if (c->lit != tag) { c->lit = tag; x->need[nn++] = qv[2]; }
+            if (d->lit != tag) { d->lit = tag; x->need[nn++] = qv[3]; }
         }
     }
 
     /* 2. light the gathered vertices */
-    _n_need = nn;
-    _light_needed();
+    x->n_need = nn;
+    _light_needed(x);
 
     /* 3. VDP1 commands + gouraud tables, straight into their slots; depth buckets. A quad that's
      * near the camera or big on screen is drawn as pieces (see _split_quad). */
-    for (uint32_t b = 0; b < NBUCKETS; b++) _bucket_head[b] = 0xFFFF;
-    _gouraud_half ^= 1;
-    _grda0 = ((((uintptr_t)_vram.gouraud_base) >> 3) & 0xFFFF) + (_gouraud_half ? 1024 : 0);
+    for (uint32_t b = 0; b < NBUCKETS; b++) x->bucket_head[b] = 0xFFFF;
     const uint8_t * const colours = _double ? _qcol2 : level_quad_colour;
-    uint32_t ns = 0;                                  /* command slots used */
-    _n_split = _n_splitnear = _n_pieces = 0;
-    for (uint32_t n = 0; n < nq && ns < MAXQ_DRAW; n++) {
-        const uint32_t q = _vq[n] & ~QV_NEAR;
+    uint32_t ns = x->base;                            /* the next command slot */
+    x->n_split = x->n_splitnear = x->n_pieces = 0;
+    for (uint32_t n = 0; n < nq && ns < x->end; n++) {
+        const uint32_t q = x->vq[n] & ~QV_NEAR;
         const uint16_t *qv = &level_quad_verts[q * 4];
         const uint8_t *m = &colours[q * 3];
         const vtx_t *a = &_v[qv[0]], *b = &_v[qv[1]], *c = &_v[qv[2]], *d = &_v[qv[3]];
-        bool split = (_vq[n] & QV_NEAR) != 0;
+        bool split = (x->vq[n] & QV_NEAR) != 0;
         int32_t bw = 0, bh = 0;                       /* screen size (unknown for near quads) */
         if (!split) {
             int32_t x0 = a->sx, x1 = a->sx, y0 = a->sy, y1 = a->sy;
@@ -833,15 +866,15 @@ _build_quads(void)
             bh = y1 - y0;
             split = (bw > SPLIT_PX) || (bh > SPLIT_PX);
         }
-        if (split && ns + 4 < MAXQ_DRAW) {
+        if (split && ns + 4 < x->end) {
             const uint32_t before = ns;
-            _n_split++;
-            if (bw == 0) _n_splitnear++;
-            ns = _split_quad(q, m, ns, bw, bh);
-            _n_pieces += ns - before;
+            x->n_split++;
+            if (bw == 0) x->n_splitnear++;
+            ns = _split_quad(x, q, m, ns, bw, bh);
+            x->n_pieces += ns - before;
             continue;
         }
-        if (_vq[n] & QV_NEAR) continue;               /* no room left to split it: skip */
+        if (x->vq[n] & QV_NEAR) continue;               /* no room left to split it: skip */
         uint32_t *cw = (uint32_t *)&_cmdt_list->cmdts[ORDER_FIRST_QUAD + ns];
         uint32_t *gw = (uint32_t *)&_gouraud[ns];
         const uint8_t *g0 = _g_lut[m[0]], *g1 = _g_lut[m[1]], *g2 = _g_lut[m[2]];
@@ -865,8 +898,8 @@ _build_quads(void)
         if (level_quad_trim[q]) zsum = _trim_zsum(q, zsum);   /* just after the wall it's fixed to */
         uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
         if (bk >= NBUCKETS) bk = NBUCKETS - 1;
-        _qnext[ns] = _bucket_head[bk];
-        _bucket_head[bk] = (uint16_t)ns;
+        _qnext[ns] = x->bucket_head[bk];
+        x->bucket_head[bk] = (uint16_t)ns;
         ns++;
     }
     return ns;
@@ -877,7 +910,7 @@ _build_quads(void)
  * off screen are dropped, and the near plane is handled per piece, so the VDP1 never plots a
  * huge, mostly off-screen polygon (it pays for every pixel, on screen or not). */
 static uint32_t
-_split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
+_split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
 {
     const uint16_t *qv = &level_quad_verts[q * 4];
     const uint32_t tw = level_quad_tex[q], cwd = level_quad_col[q];
@@ -910,9 +943,9 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
     }
     const uint8_t *s0 = _v[qv[0]].scale, *s1 = _v[qv[1]].scale, *s2 = _v[qv[2]].scale, *s3 = _v[qv[3]].scale;
     /* grid points: view position, screen position, light scale */
-    static int32_t gx[SPLIT_MAX + 1][SPLIT_MAX + 1], gy[SPLIT_MAX + 1][SPLIT_MAX + 1], gz[SPLIT_MAX + 1][SPLIT_MAX + 1];
-    static int16_t px[SPLIT_MAX + 1][SPLIT_MAX + 1], py[SPLIT_MAX + 1][SPLIT_MAX + 1];
-    static uint8_t gs[SPLIT_MAX + 1][SPLIT_MAX + 1][3];
+    int32_t (* const gx)[SPLIT_MAX + 1] = x->gx, (* const gy)[SPLIT_MAX + 1] = x->gy, (* const gz)[SPLIT_MAX + 1] = x->gz;
+    int16_t (* const px)[SPLIT_MAX + 1] = x->px, (* const py)[SPLIT_MAX + 1] = x->py;
+    uint8_t (* const gs)[SPLIT_MAX + 1][3] = x->gs;
     uint32_t rows[SPLIT_MAX + 1];
     for (uint32_t j = 0; j <= nb; j++) rows[j] = textured ? (H * j) / nb : j;
     for (uint32_t j = 0; j <= nb; j++) {
@@ -939,7 +972,7 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
         }
     }
     for (uint32_t j = 0; j < nb; j++) {
-        for (uint32_t i = 0; i < nc && ns < MAXQ_DRAW; i++) {
+        for (uint32_t i = 0; i < nc && ns < x->end; i++) {
             const uint32_t ci[4] = { i, i + 1, i + 1, i }, cj[4] = { j, j, j + 1, j + 1 };
             uint32_t behind = 0;
             for (uint32_t k = 0; k < 4; k++) behind += gz[cj[k]][ci[k]] < NEAR_Z;
@@ -1005,8 +1038,8 @@ _split_quad(uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int32_t bh)
             if (level_quad_trim[q]) zs = _trim_zsum(q, zs);
             uint32_t bk = zs >> (2 + BUCKET_SHIFT);
             if (bk >= NBUCKETS) bk = NBUCKETS - 1;
-            _qnext[ns] = _bucket_head[bk];
-            _bucket_head[bk] = (uint16_t)ns;
+            _qnext[ns] = x->bucket_head[bk];
+            x->bucket_head[bk] = (uint16_t)ns;
             ns++;
         }
     }
@@ -1060,6 +1093,20 @@ _survey_report(void)
 }
 #endif
 
+/* The slave's job, once a frame (libyaul's polling entry: it sleeps until notified). Its cache may
+ * hold last frame's camera, candle and visibility: purge it first. */
+static void
+_slave_job(void)
+{
+    const uint32_t job = _sh_job;
+    if (job != SH_PING) {
+        cpu_cache_purge();
+        _transform(1);
+        _sh_end = _build_quads(&_ctx[1]);
+    }
+    _sh_done = job;
+}
+
 int
 main(void)
 {
@@ -1110,6 +1157,18 @@ main(void)
 
     _init_vdp1();
     _arm_init();
+    _ctx[0].cpu = 0; _ctx[0].base = 0; _ctx[0].end = MAXQ_HALF;
+    _ctx[1].cpu = 1; _ctx[1].base = MAXQ_HALF; _ctx[1].end = MAXQ_DRAW;
+    for (uint32_t b = 0; b < NBUCKETS; b++) _ctx[0].bucket_head[b] = _ctx[1].bucket_head[b] = 0xFFFF;
+    _sh_done = 0;
+    _sh_end = MAXQ_HALF;
+    cpu_dual_comm_mode_set(CPU_DUAL_ENTRY_POLLING);
+    cpu_dual_slave_set(_slave_job);
+    _sh_job = SH_PING;
+    while (_sh_done != SH_PING) {       /* until the slave is up and answering */
+        cpu_dual_slave_notify();
+        for (volatile uint32_t i = 0; i < 2000; i++) { }
+    }
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.77 us (26.85 MHz), wraps at 312 ms */
     _set_double(true);
     _route_f = 0;
@@ -1135,17 +1194,29 @@ main(void)
         _update_camera(dt);
         _prepare_candle();
         const uint16_t t1 = cpu_frt_count_get();
-        _transform();
+        _frame_setup();
+        /* the slave builds its share of the faces while the master builds its own */
+        if (++_sh_seq == SH_PING) _sh_seq = 1;
+        _sh_job = _sh_seq;
+        cpu_dual_slave_notify();
+        _transform(0);
         const uint16_t t2 = cpu_frt_count_get();
-        quads = _build_quads();
-        _n_drawn = quads;
+        const uint32_t e0 = _build_quads(&_ctx[0]);
         _arm_update();
         const uint16_t t3 = cpu_frt_count_get();
-        _emit();
+        while (_sh_done != _sh_seq) {
+            for (volatile uint32_t i = 0; i < 16; i++) { }
+        }
+        const uint32_t e1 = _sh_end;
+        const uint16_t t3w = cpu_frt_count_get();
+        quads = e0 + (e1 - MAXQ_HALF);
+        _n_drawn = quads;
+        _emit(e0, e1);
         const uint16_t t4 = cpu_frt_count_get();
         _t_xform = (uint16_t)(t2 - t1);
         _t_build = (uint16_t)(t3 - t2);
-        _t_emit = (uint16_t)(t4 - t3) - _t_vwait;
+        _t_swait = (uint16_t)(t3w - t3);
+        _t_emit = (uint16_t)(t4 - t3w) - _t_vwait;
 
         frame++;
         fps_frames++;
@@ -1156,7 +1227,7 @@ main(void)
             const uint32_t rf = _route_f >> 4;
             if (prev < LEVEL_ROUTE_FRAMES) _sv_dt[prev] = (uint8_t)dt;   /* the previous frame's time */
             if (!done && rf < LEVEL_ROUTE_FRAMES) {
-                _sv_cpu[rf] = (uint16_t)(_t_xform + _t_build + _t_emit);
+                _sv_cpu[rf] = (uint16_t)(_t_xform + _t_build + _t_swait + _t_emit);
                 _sv_vw[rf] = (uint16_t)_t_vwait;
                 _sv_q[rf] = (uint16_t)quads;
                 _sv_wp[rf] = (uint8_t)_wp;
@@ -1172,11 +1243,11 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) pieces %lu\n",
+                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) slave wait %lu ms\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
-                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _n_split, _n_splitnear, _n_pieces);
+                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000);
             dbgio_flush();
         }
 
@@ -1472,26 +1543,34 @@ _gouraud_colour(const uint8_t *scale, const uint8_t *m)
 
 /* Quads that survived the cull this frame: index | QV_NEAR if a corner is behind the near plane */
 static void
-_emit(void)
+_emit(uint32_t e0, uint32_t e1)
 {
     static const vdp1_cmdt_draw_mode_t mode = { .cc_mode = 4 };   /* gouraud */
     vdp1_cmdt_t * const cmdts = &_cmdt_list->cmdts[0];
-    const uint32_t nq = _n_drawn;
 
-    /* depth order: chain the quad commands far to near with jump links */
+    /* depth order: chain the quad commands far to near with jump links, each bucket's master quads
+     * then its slave quads (what the slave wrote is read uncached: this CPU's cache may hold old
+     * copies). Slots between the master's end and the slave's start are never linked. */
+    const uint16_t * const bh0 = _ctx[0].bucket_head;
+    const uint16_t * const bh1 = (const uint16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_ctx[1].bucket_head);
+    const uint16_t * const qn = (const uint16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_qnext);
     uint16_t *link = &cmdts[ORDER_LOCAL].cmd_link;
     const uint32_t first = _link0 + ORDER_FIRST_QUAD * 4;   /* links count 8-byte units */
     for (int32_t b = NBUCKETS - 1; b >= 0; b--) {
-        for (uint32_t i = _bucket_head[b]; i != 0xFFFF; i = _qnext[i]) {
+        for (uint32_t i = bh0[b]; i != 0xFFFF; i = _qnext[i]) {
+            *link = (uint16_t)(first + i * 4);
+            link = &cmdts[ORDER_FIRST_QUAD + i].cmd_link;
+        }
+        for (uint32_t i = bh1[b]; i != 0xFFFF; i = qn[i]) {
             *link = (uint16_t)(first + i * 4);
             link = &cmdts[ORDER_FIRST_QUAD + i].cmd_link;
         }
     }
-    *link = (uint16_t)(first + nq * 4);   /* then the arm, candle and flame, in order */
+    *link = (uint16_t)(first + e1 * 4);   /* then the arm, candle and flame, in order */
 
-    /* the arm, candle and flame: always in front */
+    /* the arm, candle and flame: always in front, after the slave's slots */
     static const vdp1_cmdt_draw_mode_t flame_mode = { .cc_mode = 0 };
-    uint32_t slot = nq;
+    uint32_t slot = e1;
     for (uint32_t i = 0; i < _n_extra; i++) {
         const extra_t *x = &_extra[i];
         vdp1_cmdt_t *c = &cmdts[ORDER_FIRST_QUAD + slot];
@@ -1517,10 +1596,12 @@ _emit(void)
     const uint16_t tvw = cpu_frt_count_get();
     vdp1_sync_wait();
     _t_vwait = (uint16_t)(cpu_frt_count_get() - tvw);
-    if (slot != 0) {
+    {   /* the master's tables, then the slave's and the arm's (read uncached) */
         volatile uint32_t *dst = (volatile uint32_t *)&_vram.gouraud_base[_gouraud_half ? 1024 : 0];
         const uint32_t *src = (const uint32_t *)_gouraud;
-        for (uint32_t i = 0; i < slot * 2; i++) dst[i] = src[i];
+        for (uint32_t i = 0; i < e0 * 2; i++) dst[i] = src[i];
+        const uint32_t *src1 = (const uint32_t *)(CPU_CACHE_THROUGH | (uintptr_t)_gouraud);
+        for (uint32_t i = MAXQ_HALF * 2; i < slot * 2; i++) dst[i] = src1[i];
     }
     vdp1_sync_cmdt_list_put(_cmdt_list, 0);
     vdp1_sync_render();

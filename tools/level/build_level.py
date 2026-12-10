@@ -584,6 +584,36 @@ arrays += [
     ("int16_t", "level_portal", np.array(portal_rows)),
 ]
 
+# ------------------------------------------------------------------ the two CPUs' shares of the faces
+# Each face is transformed, culled, lit and turned into commands by one CPU. A trim face goes with
+# the wall face it sorts against (it reads that wall's depths), so neither CPU reads the other's
+# vertices. Groups are handed out in the faces' order (by cell, then position) to whichever CPU has
+# fewer quads so far, so any view splits about evenly.
+grp = list(range(NF))
+
+
+def _find(a):
+    while grp[a] != a:
+        grp[a] = grp[grp[a]]
+        a = grp[a]
+    return a
+
+
+for nf, k in enumerate(order):
+    pr = faces[k].get("parent")
+    if pr is not None and pr in new_of:
+        grp[_find(nf)] = _find(new_of[pr])
+face_cpu = [0] * NF
+gcpu, load = {}, [0, 0]
+for nf in range(NF):
+    g = _find(nf)
+    if g not in gcpu:
+        gcpu[g] = 0 if load[0] <= load[1] else 1
+    face_cpu[nf] = gcpu[g]
+    load[face_cpu[nf]] += fnu[nf] * fnv[nf]
+print(f"CPUs: master {load[0]} quads, slave {load[1]} quads ({len(gcpu)} groups)")
+arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
+
 defs = dict(LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),

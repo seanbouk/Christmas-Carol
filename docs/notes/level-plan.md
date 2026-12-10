@@ -81,6 +81,15 @@ The prototype's export becomes the real one.
 
   The house is small and open: from the landing or the lobby you see through two or three doorways, so portals cut ~11% on average and the worst spots by about a third. Exact occlusion (ray casts, offline) would give a mean of ~199 quads and a worst of ~420, so there's little left to win by culling. The cost is ~0.1 ms per drawn quad on the master (transform ~45%, quads ~55%); the VDP1 isn't the limit (~1 ms wait).
 
+- **Both CPUs draw (2026-12-10).** Each face belongs to one CPU (`level_face_cpu`, from `build_level.py`: a trim face goes with the wall it sorts against, so neither CPU reads the other's vertices; groups handed out in spatial order to whichever has fewer quads). Each frame the master sets up the frustum, portals and gouraud half, notifies the slave (libyaul's polling entry: one job per notify), and both transform, cull, light and write commands for their own faces into their own half of the command slots and their own depth buckets. The slave purges its cache first; the master reads what the slave wrote (bucket heads, links, gouraud tables) uncached when it chains the list far to near.
+
+  | | 30 fps frames | 20 fps | slower | mean CPU | CPU over 30 ms | worst |
+  |---|---|---|---|---|---|---|
+  | master only | 577 | 475 | 67 | 32.4 ms | 629 | ~55 ms |
+  | both CPUs | 965 | 129 | 25 | 21.8 ms | 56 | ~39 ms |
+
+  The slave is now busy for most of each frame, so the bounce (step 5) can't have it to itself: it needs a cheaper scheme (precomputed bounce, or the slave's spare time). Still in reserve: hand-written SH-2 for the transform and quad loops (est. 1.3-1.5x).
+
 ## 5. Lighting at the scale of the house
 - **Bounce on a coarser grid than the visuals:** 1.6 m patches and 3.2 m clusters per cell. Visual vertices already map to lighting nodes, so this keeps link memory and sweep time near today's room.
 - **The slave sweeps only the active cells:** where you are, plus the cell holding the dominant light. Other cells keep their last values and fade towards ambient.
