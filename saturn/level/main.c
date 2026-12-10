@@ -88,13 +88,13 @@ _load_level_dat(void)
 #define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
 #define ARM_PITCH_COS 64898
 #ifndef CANDLE_I8
-#define CANDLE_I8 435              /* the candle's brightness */
+#define CANDLE_I8 560              /* the candle's brightness */
 #endif
 #ifndef CANDLE_RGB
-#define CANDLE_RGB 256, 159, 77    /* its colour, Q8: warm */
+#define CANDLE_RGB 256, 140, 55    /* its colour, Q8: warm orange */
 #endif
 #ifndef EXPOSURE_KNEE
-#define EXPOSURE_KNEE 3850         /* light -> screen: 31 L / (L + knee); lower = brighter mid-tones */
+#define EXPOSURE_KNEE 2600         /* light -> screen: 31 L / (L + knee); lower = brighter mid-tones */
 #endif
 static const uint32_t _candle_col[3] = { CANDLE_RGB };
 static const uint32_t _ambient[3] = { 102, 123, 184 };    /* faint night blue, Q12 */

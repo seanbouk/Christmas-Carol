@@ -1,5 +1,5 @@
 {
-  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead.",
+  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead. texture_contrast: texel contrast about each material's mean (1 = as painted). bounce_saturation / bounce_lift: how much more vivid and lighter the colour a patch bounces is than its texture.",
   "density": 24,
   "flat": [
     "Ceiling plaster (smoke-stained)",
@@ -8,5 +8,8 @@
     "Wall structure (brick/plaster core)"
   ],
   "min_mean": 0.12,
-  "gain": {}
+  "gain": {},
+  "texture_contrast": 0.7,
+  "bounce_saturation": 1.8,
+  "bounce_lift": 1.3
 }
