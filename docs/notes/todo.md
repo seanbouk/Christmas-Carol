@@ -45,6 +45,9 @@ Still to do / options:
 ## Level build: things to fix before the real map
 - **Cut faces get their own grid origin.** The hidden-face cut breaks a wall into arbitrary strips (e.g. a thin band at mantel height), and each strip starts its own 0.8 m grid, so rows don't line up with the wall above and below. Fix in the build: snap every piece of a plane to one shared world grid, and merge slivers into neighbours.
 
+## Ideas to come back to
+- **Simplify the geometry (noted 2026-12-10):** consider losing some trim (skirting, dado, cornice, frames) to buy either frame rate or room for more interesting props sitting around. Not for now; weigh it once the lighting and final performance are known.
+
 ## Decided
 - x2 VDP1 brightness halved by VDP2 colour calculation is the shading system.
 - VDP1 runs in variable mode capped at 30 Hz (the auto mode cut off nearest quads on heavy frames).

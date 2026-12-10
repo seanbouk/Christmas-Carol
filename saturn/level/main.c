@@ -87,8 +87,16 @@ _load_level_dat(void)
 #define WAVE_SEG 43                /* Y: ~0.7 s per stroke */
 #define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
 #define ARM_PITCH_COS 64898
-#define CANDLE_I8 435
-static const uint32_t _candle_col[3] = { 256, 159, 77 };  /* warm, Q8 */
+#ifndef CANDLE_I8
+#define CANDLE_I8 435              /* the candle's brightness */
+#endif
+#ifndef CANDLE_RGB
+#define CANDLE_RGB 256, 159, 77    /* its colour, Q8: warm */
+#endif
+#ifndef EXPOSURE_KNEE
+#define EXPOSURE_KNEE 3850         /* light -> screen: 31 L / (L + knee); lower = brighter mid-tones */
+#endif
+static const uint32_t _candle_col[3] = { CANDLE_RGB };
 static const uint32_t _ambient[3] = { 102, 123, 184 };    /* faint night blue, Q12 */
 
 /* ---------------------------------------------------------------- state */
@@ -170,6 +178,11 @@ static uint8_t _bp_vpk[LEVEL_NUM_BP * 4];  /* the slave's cache of each light sa
 static uint16_t _bp_vtag[LEVEL_NUM_BP * 4];
 static lt_system _lt;
 static volatile uint32_t _sh_sweeps __uncached;
+/* The arm's bounce: an "ambient cube", the bounce arriving from +x, -x, +y, -y, +z, -z (Q12), from the
+ * patches around you in the rooms you can see, gathered an eighth of the patches a frame (master). */
+static int32_t _probe[6][3], _probe_acc[6][3];
+#define PROBE_SLICES 8
+#define PROBE_RANGE (6 * 64)               /* 6 m, in Q6 */
 static uint32_t _sweeps_per_s;
 #ifndef BOUNCE_GAIN
 #define BOUNCE_GAIN 2048                   /* bounce added to a vertex, Q8: 8x, an artistic lift (physically it sits under the night ambient on dark paint) */
@@ -1187,6 +1200,44 @@ _bounce_step(void)
     }
 }
 
+/* One slice of the arm's probe (master): each patch facing you within range, in a room you can see,
+ * adds its outgoing light (its cluster's, read uncached: the slave writes it) times the share of
+ * your view it fills (area x cos / (pi d^2)), split over the directions it lies in. */
+static void
+_probe_step(void)
+{
+    static uint32_t slice = 0;
+    const int16_t * const cout = (const int16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_bc_out);
+    const int32_t ex = _cam_x >> 4, ey = _cam_y >> 4, ez = _cam_z >> 4;     /* Q6 */
+    for (uint32_t p = slice; p < LEVEL_NUM_BP; p += PROBE_SLICES) {
+        if ((level_bp_room[p] & _rooms_reached) == 0) continue;
+        const int16_t *c = &level_bp_c[p * 3];
+        const int32_t dx = (c[0] >> 4) - ex, dy = (c[1] >> 4) - ey, dz = (c[2] >> 4) - ez;
+        if (dx > PROBE_RANGE || dx < -PROBE_RANGE || dy > PROBE_RANGE || dy < -PROBE_RANGE ||
+            dz > PROBE_RANGE || dz < -PROBE_RANGE) continue;
+        const int16_t *n = &level_bp_n[p * 3];
+        const int32_t nd = -((n[0] * dx + n[1] * dy + n[2] * dz) >> 14);      /* you in front of it, Q6 */
+        if (nd <= 0) continue;
+        int32_t d2 = dx * dx + dy * dy + dz * dz;                              /* Q12 m^2 */
+        if (d2 < 1024) d2 = 1024;                                              /* at least 0.5 m */
+        const int32_t t2 = ((int32_t)level_bp_area[p] * nd << 12) / d2;        /* A cos d / d^2, Q14 */
+        const int16_t *L = &cout[level_bp_cluster[p] * 3];
+        const int32_t dk[3] = { dx, dy, dz };
+        for (uint32_t k = 0; k < 3; k++) {
+            const int32_t f = ((t2 * (dk[k] < 0 ? -dk[k] : dk[k])) / d2) * 81 / 256;   /* / pi, Q8 */
+            int32_t *b = _probe_acc[k * 2 + (dk[k] < 0 ? 1 : 0)];
+            b[0] += (L[0] * f) >> 8;
+            b[1] += (L[1] * f) >> 8;
+            b[2] += (L[2] * f) >> 8;
+        }
+    }
+    if (++slice == PROBE_SLICES) {
+        slice = 0;
+        for (uint32_t i = 0; i < 6; i++)
+            for (uint32_t k = 0; k < 3; k++) { _probe[i][k] = _probe_acc[i][k]; _probe_acc[i][k] = 0; }
+    }
+}
+
 /* The slave's job, once a frame (libyaul's polling entry: it sleeps until notified). Its cache may
  * hold last frame's camera, candle and visibility: purge it first. */
 static void
@@ -1209,7 +1260,7 @@ main(void)
 
     for (uint32_t i = 0; i < 2048; i++) {
         const uint32_t l = i << 4;
-        _scale_lut[i] = (uint8_t)((31u * l) / (l + 3850u));   /* 31 L / (L + 0.94) */
+        _scale_lut[i] = (uint8_t)((31u * l) / (l + EXPOSURE_KNEE));   /* 31 L / (L + knee), knee 3850 = 0.94 */
     }
     for (int32_t m = 0; m < 32; m++)
         for (int32_t sc = 0; sc < 32; sc++) {
@@ -1315,6 +1366,7 @@ main(void)
         _transform(0);
         const uint16_t t2 = cpu_frt_count_get();
         const uint32_t e0 = _build_quads(&_ctx[0]);
+        _probe_step();
         _arm_update();
         const uint16_t t3 = cpu_frt_count_get();
         while (_sh_done != _sh_seq) {
@@ -1617,8 +1669,24 @@ _arm_update(void)
         }
         const uint32_t e0 = _arme_p[0][i] + (uint32_t)((((int32_t)_arme_p[1][i] - (int32_t)_arme_p[0][i]) * rs) / 256);
         const uint32_t e = (e0 * i8) >> 8;
+        /* bounce from the probe: the normal in world space (body frame: right, up, forward; Q12),
+         * then the ambient cube's directions weighted by n^2 */
+        int32_t bl[3] = { 0, 0, 0 };
+        {
+            const int32_t *nb = _armn[i];
+            const int32_t s16 = _sin(_yaw) * 4, c16 = _cos(_yaw) * 4;      /* right (c, 0, s), forward (s, 0, -c) */
+            const int32_t wx = (int32_t)(((int64_t)nb[0] * c16 + (int64_t)nb[2] * s16) >> 16);
+            const int32_t wy = nb[1];
+            const int32_t wz = (int32_t)(((int64_t)nb[0] * s16 - (int64_t)nb[2] * c16) >> 16);
+            const int32_t w[3] = { wx, wy, wz };
+            for (uint32_t a = 0; a < 3; a++) {
+                const int32_t w2 = (w[a] * w[a]) >> 12;                          /* Q12 */
+                const int32_t *b = _probe[a * 2 + (w[a] < 0 ? 1 : 0)];
+                for (uint32_t k = 0; k < 3; k++) bl[k] += (b[k] * w2) >> 12;
+            }
+        }
         for (uint32_t k = 0; k < 3; k++) {
-            uint32_t l = ((e * _candle_col[k]) >> 8) + _ambient[k];
+            uint32_t l = ((e * _candle_col[k]) >> 8) + _ambient[k] + (uint32_t)((bl[k] * BOUNCE_GAIN) >> 8);
             if (l > 32767) l = 32767;
             sc[i][k] = _scale_lut[l >> 4];
         }

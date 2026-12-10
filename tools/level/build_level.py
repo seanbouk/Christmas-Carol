@@ -29,7 +29,8 @@ os.makedirs(OUT, exist_ok=True)
 CFG = json.load(open(os.path.join(HERE, "level.json")))
 DENSITY = float(CFG["density"])
 FLAT = set(CFG["flat"])
-MIN_MEAN = float(CFG.get("min_mean", 0.12))   # darkest a textured material's mean albedo may be
+MIN_MEAN = float(CFG.get("min_mean", 0.12))
+TEX_CONTRAST = float(os.environ.get("TEX_CONTRAST", CFG.get("texture_contrast", 1.0)))   # 1 = as painted   # darkest a textured material's mean albedo may be
 TEX_K = 22.0                     # texel5 = albedo * TEX_K, as the room (tools/lightproto/run.py)
 Q = 1024                         # positions Q10
 GRID = 0.8
@@ -124,6 +125,9 @@ def mat_image(name, period):
         # lift them to a minimum mean brightness; per-material gains in level.json override this
         luma = float((a.reshape(-1, 3) @ np.array([0.3, 0.59, 0.11])).mean())
         gain = CFG.get("gain", {}).get(name, min(4.0, max(1.0, MIN_MEAN / max(luma, 1e-4))))
+        if TEX_CONTRAST != 1.0:            # calmer textures: the light's gradients read through them
+            mean = a.reshape(-1, 3).mean(0)
+            a = mean + (a - mean) * TEX_CONTRAST
         img_cache[key] = (a * gain)[::-1]  # row 0 = v 0 (Blender's v runs up)
     return img_cache[key]
 
@@ -585,6 +589,7 @@ arrays += [
 ]
 
 # ------------------------------------------------------------------ bounce light (blender_level.py bounce)
+from walkmesh import rooms_of_box   # noqa: E402
 bj = json.load(open(os.path.join(SRC, "bounce.json")))
 BP = bj["patches"]
 NBP, NBC = len(BP), bj["nclusters"]
@@ -594,11 +599,18 @@ def q15(x):
     return np.clip(np.round(np.asarray(x, np.float64) * 32768), 0, 32767).astype(np.int32)
 
 
-bp_alb, bp_n, bp_d, bp_samp, bp_svert, bp_area = [], [], [], [], [], []
+BP_SAT = float(os.environ.get("BP_SAT", CFG.get("bounce_saturation", 1.0)))   # bounce colours more vivid than the textures
+BP_LIFT = float(os.environ.get("BP_LIFT", CFG.get("bounce_lift", 1.0)))       # ... and lighter
+bp_alb, bp_n, bp_d, bp_samp, bp_svert, bp_area, bp_c, bp_room = [], [], [], [], [], [], [], []
 for pp in BP:
     nf = new_of[pp["face"]]
     cols = quad_col[fqstart[nf]:fqstart[nf + 1]].astype(np.float64)
-    bp_alb.append(np.clip(cols.mean(0) / TEX_K, 0.0, 0.9))       # quad colour = albedo x TEX_K
+    alb = cols.mean(0) / TEX_K                                     # quad colour = albedo x TEX_K
+    grey = float(alb @ np.array([0.3, 0.59, 0.11]))
+    alb = (grey + (alb - grey) * BP_SAT) * BP_LIFT
+    bp_alb.append(np.clip(alb, 0.0, 0.9))
+    bp_c.append(to_game(pp["c"]))
+    bp_room.append(rooms_of_box(pp["c"], pp["c"]) or 0xFF)
     n = to_game(pp["n"])
     n = n / np.linalg.norm(n)
     bp_n.append(n)
@@ -631,6 +643,9 @@ arrays += [
     ("int16_t", "level_bp_samp", np.round(np.array(bp_samp) * Q).astype(np.int32).ravel()),   # 4 a patch, Q10
     ("uint16_t", "level_bp_svert", np.array(bp_svert)),
     ("uint16_t", "level_vert_bp", vert_bp.ravel()),
+    ("int16_t", "level_bp_c", np.round(np.array(bp_c) * Q).astype(np.int32).ravel()),         # Q10
+    ("uint16_t", "level_bp_area", np.clip(np.round(np.array(bp_area) * 256), 1, 65535).astype(np.int32)),   # Q8 m^2
+    ("uint8_t", "level_bp_room", np.array(bp_room)),
 ]
 
 # ------------------------------------------------------------------ the two CPUs' shares of the faces
