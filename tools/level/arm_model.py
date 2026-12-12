@@ -33,7 +33,8 @@ POSES = [((define("ARM_FLAME_R_LO") / 1024, define("CANDLE_H_LO") / 1024 - EYE_H
 SLEEVE = (8, 8, 8)          # white nightshirt (the coat would be ~ (3, 3, 3), the gown (8, 2, 2))
 CUFF = (8, 8, 8)
 FLESH = (8, 6, 4)
-BRASS = (8, 6, 2)
+BRASS = (7, 7, 7)           # pewter, not brass: a miser's chamberstick, and neutral enough to take the room's colours
+                            # (the add-only gouraud can't put blue or green into a yellow base)
 TALLOW = (8, 8, 6)
 
 

@@ -1714,6 +1714,7 @@ main(void)
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
                          _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s,
                          _seated ? "seated  " : "", _fire_lit ? "fire lit  " : "");
+            dbgio_printf("pad %04lx hold %ld\n", (uint32_t)_digital.pressed.raw, _pr_hold);
 #ifdef FX_DEBUG
             dbgio_printf("fx %lu cam %ld %ld cand %ld %ld %ld\n", _n_fx, _cam_x, _cam_z, _candle[0], _candle[1], _candle[2]);
 #endif
@@ -1963,12 +1964,32 @@ _arm_update(void)
         static uint32_t seed = 777;
         seed = seed * 1103515245u + 12345u;
         const int32_t flick = 225 + (int32_t)((seed >> 16) % 62);          /* 0.88..1.12, Q8 */
-        const int32_t H = (FOCAL * 64 / fz) * flick / 256, Wd = FOCAL * 26 / fz + 2;
+        /* the flame trails: its motion this frame (world, seen in view space) springs a lean that
+         * sways its tip against the motion and stretches it with speed */
+        static int32_t prev[3], lean_x, lean_y, lv_x, lv_y;
+        static bool have_prev = false;
+        int32_t vxs = 0, vys = 0;
+        if (have_prev) {
+            const int32_t dx = _candle[0] - prev[0], dy = _candle[1] - prev[1], dz = _candle[2] - prev[2];
+            vxs = (int32_t)(((int64_t)_m[0][0] * dx + (int64_t)_m[0][2] * dz) >> 16);                 /* right */
+            vys = (int32_t)(((int64_t)_m[1][0] * dx + (int64_t)_m[1][1] * dy + (int64_t)_m[1][2] * dz) >> 16);   /* up */
+        }
+        prev[0] = _candle[0]; prev[1] = _candle[1]; prev[2] = _candle[2];
+        have_prev = true;
+        /* a damped spring towards -velocity x 6 (Q10 m), so it overshoots a little and settles */
+        lv_x += ((-vxs * 6 - lean_x) >> 2) - (lv_x >> 2);
+        lv_y += ((-vys * 6 - lean_y) >> 2) - (lv_y >> 2);
+        lean_x += lv_x; lean_y += lv_y;
+        if (lean_x > 160) lean_x = 160; else if (lean_x < -160) lean_x = -160;
+        if (lean_y > 160) lean_y = 160; else if (lean_y < -160) lean_y = -160;
+        const int32_t stretch = 256 + ((lean_x < 0 ? -lean_x : lean_x) + (lean_y > 0 ? lean_y : -lean_y)) / 2;   /* Q8 */
+        const int32_t H = (((FOCAL * 64 / fz) * flick / 256) * stretch) >> 8, Wd = FOCAL * 26 / fz + 2;
+        const int32_t tipx = (lean_x * FOCAL) / fz, tipy = -(lean_y * FOCAL) / (2 * fz);
         const uint32_t frame = (_vb_total / 5 + (seed >> 20) % 2) % FL_FRAMES;
         extra_t *x = &_extra[_n_extra++];
         const int16_t top = (int16_t)(fy - H * 3 / 4), bot = (int16_t)(fy + H / 4);
-        x->pts[0].x = (int16_t)(fx - Wd / 2); x->pts[0].y = top;
-        x->pts[1].x = (int16_t)(fx + Wd - Wd / 2); x->pts[1].y = top;
+        x->pts[0].x = (int16_t)(fx - Wd / 2 + tipx); x->pts[0].y = (int16_t)(top + tipy);
+        x->pts[1].x = (int16_t)(fx + Wd - Wd / 2 + tipx); x->pts[1].y = (int16_t)(top + tipy);
         x->pts[2].x = (int16_t)(fx + Wd - Wd / 2); x->pts[2].y = bot;
         x->pts[3].x = (int16_t)(fx - Wd / 2); x->pts[3].y = bot;
         x->colour = (uint16_t)((1u << 14) | FL_CB);   /* sprite register 1 (priority 7) */
@@ -1989,8 +2010,8 @@ _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uin
     int32_t z;
     if (!_project_world(w, &sx, &sy, &z)) return;
     if (zs < NEAR_Z) zs = z;
-    const int32_t hp = (h * FOCAL) / zs, wp = (wd * FOCAL) / zs + 1;
-    if (hp < 2) return;
+    int32_t hp = (h * FOCAL) / zs, wp = (wd * FOCAL) / zs + 1;
+    if (hp < 4) { hp = 4; wp = 2; }            /* a far flame: still a glint */
     int32_t bk = (z >> BUCKET_SHIFT) - bias;
     if (bk < 0) bk = 0; else if (bk >= NBUCKETS) bk = NBUCKETS - 1;
     /* far to near: keep the list in bucket order, highest first */
@@ -2056,8 +2077,8 @@ _fx_update(void)
         const int32_t py = _cam_y + (((_candle[1] - _cam_y) * tq) >> 12);
         if (px < wn[1] + 40 || px > wn[2] - 40 || py < wn[3] + 40 || py > wn[4] - 40) continue;
         const int32_t dx = _candle[0] - _cam_x, dy = _candle[1] - _cam_y, dzm = mz - _cam_z;
-        if (dx > 6144 || dx < -6144 || dzm > 6144 || dzm < -6144) continue;
-        const int32_t zm = (_m[2][0] * dx + _m[2][1] * dy + _m[2][2] * dzm) >> 16;   /* the mirrored flame's depth */
+        if (dx > 16384 || dx < -16384 || dzm > 16384 || dzm < -16384) continue;        /* 16 m */
+        const int32_t zm = (int32_t)(((int64_t)_m[2][0] * dx + (int64_t)_m[2][1] * dy + (int64_t)_m[2][2] * dzm) >> 16);
         if (zm < NEAR_Z) continue;
         const int32_t w[3] = { px, py - 16, gz };
         _fx_flame(w, zm, 76, 32, 0, _vb_total / 5, FL_CB_DIM, 1);   /* a touch bigger: a glow on the glass */

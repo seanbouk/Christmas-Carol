@@ -29,6 +29,6 @@
   "interactions": [
     {"id": "chair", "label": "Sit", "alt": "Stand", "button": "A", "at": [5.875, 1.70, 3.75], "reach": 2.6,
      "seat": [5.83, 1.73, 4.45], "face": [7.40, 2.55]},
-    {"id": "fire", "label": "Light", "button": "X", "at": [7.40, 2.55, 3.55], "reach": 3.6}
+    {"id": "fire", "label": "Light", "button": "B", "at": [7.40, 2.55, 3.55], "reach": 3.6}
   ]
 }
