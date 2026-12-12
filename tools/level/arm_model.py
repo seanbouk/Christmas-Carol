@@ -44,12 +44,13 @@ def unit(v):
 
 class Mesh:
     def __init__(self):
-        self.v, self.n, self.w, self.q, self.c = [], [], [], [], []
+        self.v, self.n, self.w, self.q, self.c, self.d = [], [], [], [], [], []
 
-    def vert(self, p, n, w=1.0):
+    def vert(self, p, n, w=1.0, direct=1.0):
         self.v.append(np.asarray(p, float))
         self.n.append(unit(n))
         self.w.append(w)
+        self.d.append(direct)                 # how much of the flame's direct light it takes
         return len(self.v) - 1
 
     def quad(self, a, b, c, d, col):
@@ -135,7 +136,18 @@ def build(flame):
     side = np.cross(up, toh)
     m.loft([(top, up, toh, 0.011, 6), (cb, up, toh, 0.012, 6)][::-1], TALLOW, cap_end=True)
     m.loft([(cb - up * 0.002, up, toh, 0.017, 6), (cb + up * 0.018, up, toh, 0.016, 6)], BRASS, cap_end=False)
-    m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan, up, toh, 0.066, 8)], BRASS, cap_end=True, cap_start=True)
+    m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan, up, toh, 0.066, 8)], BRASS, cap_start=True)
+    # the pan's top, lit as if concave: each rim normal leans 70 degrees in towards the middle (so the
+    # right edge takes the bounce from the left, and so on, little from the ceiling), and the flame's
+    # direct light mostly shaded off it (by the candle and the pan's own rim)
+    rim = []
+    for j in range(8):
+        a = 2 * math.pi * (j + 0.5) / 8
+        dvec = side * math.cos(a) + np.cross(up, side) * math.sin(a)
+        nrm = -dvec * math.sin(math.radians(70)) + up * math.cos(math.radians(70))
+        rim.append(m.vert(pan + dvec * 0.064 + up * 0.001, nrm, 1.0, 0.35))
+    for k in range(1, 7, 2):
+        m.quad(rim[0], rim[k], rim[k + 1], rim[k + 2], BRASS)
     # the handle: a flat tab out from the pan's rim, and the finger ring under its end
     t0 = pan + toh * 0.060 - up * 0.004
     m.block(t0 + toh * 0.030, toh, side, up, 0.030, 0.014, 0.004, BRASS)
@@ -243,6 +255,7 @@ def export():
             qn.append(np.round(unit(np.cross(P[1] - P[0], P[3] - P[0]) + np.cross(P[2] - P[1], P[0] - P[1])) * 4096))
     arr("arm_qnrm", "int16_t", qn)
     arr("arm_follow", "uint16_t", [[round(w * 256)] for w in a.w])
+    arr("arm_direct", "uint8_t", [[min(255, round(dd * 255))] for dd in a.d])
     arr("arm_quads", "uint8_t", a.q)
     arr("arm_cols", "uint8_t", a.c)
     lines.append("#endif")

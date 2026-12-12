@@ -688,11 +688,42 @@ for t, a in zip(tr, yaw):
 d2 = (np.arange(LUT_SIZE) + 0.5) / 64.0
 falloff = np.clip(np.round(65536.0 / (np.sqrt(d2) * (d2 + CANDLE_RADIUS ** 2))), 0, 2 ** 31 - 1).astype(np.int64)
 sin_table = np.round(np.sin(np.arange(1024) * 2 * math.pi / 1024) * 16384).astype(np.int32)
+# The sitting-room fire's light at each vertex, baked (it never moves): what main.c's candle formula
+# gives at intensity 256 (cos / d^2 by the falloff table), out through the fire opening only (or in
+# the firebox), within 5.5 m. The game scales it by the fire's flickering intensity.
+FIRE = np.array([7.47, 3.54, -2.55])          # game metres: map (7.47, 2.55, F0 + 0.24)
+FIRE_OPEN_X, FIRE_BACK_X, FIRE_HALF, FIRE_REACH = 7.325, 7.775, 0.46, 5.5
+fn_v = np.array(fnorm)[np.array(vface)]
+dv = FIRE - vpos
+nd_q = np.round((fn_v * dv).sum(1) * Q).astype(np.int64)
+d2m = (dv ** 2).sum(1)
+idx = np.floor(d2m * 64).astype(np.int64)
+ok = ((vpos[:, 0] < FIRE_OPEN_X) | ((vpos[:, 0] < FIRE_BACK_X) & (np.abs(vpos[:, 2] - FIRE[2]) < FIRE_HALF)))
+ok &= (vpos[:, 0] > FIRE[0] - FIRE_REACH) & (np.abs(vpos[:, 2] - FIRE[2]) < FIRE_REACH)
+ok &= (nd_q > 0) & (idx < LUT_SIZE)
+vert_fire = np.zeros(NV, np.int64)
+vert_fire[ok] = ((256 * nd_q[ok] * 512) * (falloff[idx[ok]] * 2)) >> 32
+vert_fire = np.clip(vert_fire, 0, 65535).astype(np.uint16)
+print(f"fire: {int(ok.sum())} vertices lit by it, strongest {int(vert_fire.max())}")
 
 fnorm = np.array(fnorm)
+# Windows: the glass panes you can see, for the candle's reflection (main.c _fx_update): the pane's
+# plane (game z), its extent (game x and y) and which way it faces the room, Q10
+wins = []
+for k in order:
+    r = faces[k]
+    if not r["obj"].endswith(" glass") or abs(r["n"][1]) < 0.9:
+        continue
+    o_, U_, V_ = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
+    P = np.array([o_, o_ + U_, o_ + V_, o_ + U_ + V_])
+    wins.append([round(-P[0][1] * Q), round(P[:, 0].min() * Q), round(P[:, 0].max() * Q),
+                 round(P[:, 2].min() * Q), round(P[:, 2].max() * Q), -1 if r["n"][1] > 0 else 1])
+print(f"windows: {len(wins)} panes for reflections")
+
 arrays = [
     ("int16_t", "level_vert_pos", np.round(vpos * Q).astype(np.int32).ravel()),
     ("uint16_t", "level_vert_face", np.array(vface)),
+    ("uint16_t", "level_vert_fire", vert_fire),
     ("uint16_t", "level_face_vert_start", np.array(fvstart)),
     ("uint16_t", "level_face_quad_start", np.array(fqstart)),
     ("uint8_t", "level_face_nu", np.array(fnu)),
@@ -709,6 +740,7 @@ arrays = [
     ("uint32_t", "level_quad_col", quad_col_word),
     ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
     ("uint8_t", "level_quad_pal", quad_pal),
+    ("int16_t", "level_win", np.array(wins or [[0] * 6], np.int32).ravel()),
     # (a sprite's index 0 is clear: its entry is never drawn)
     ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
                                          for pal in palettes for c in pal] or [0], np.uint16)),
@@ -857,7 +889,8 @@ arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
-            LEVEL_NUM_PAL=len(palettes),
+            LEVEL_NUM_PAL=len(palettes), LEVEL_NUM_WIN=len(wins),
+            LEVEL_FIRE_X=int(round(FIRE[0] * Q)), LEVEL_FIRE_Y=int(round(FIRE[1] * Q)), LEVEL_FIRE_Z=int(round(FIRE[2] * Q)),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,
             LEVEL_MAX_GRID=int(max(max(fnu), max(fnv)) + 1), LEVEL_CL_STEP=round(0.5 * Q),
             LEVEL_CL_CHUNKS=NCH, LEVEL_CL_PRES_WORDS=NCHW)
