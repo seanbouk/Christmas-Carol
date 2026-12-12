@@ -1,0 +1,239 @@
+"""The player's arm, hand and chamberstick: a low-poly model in the Virtua Fighter 2 manner (lofted
+rings and blocks, gouraud-lit), built in the two poses the game blends (held low and raised).
+
+    python tools/level/arm_model.py [preview.png]
+
+Writes saturn/level/gen/arm_mesh.h (positions and normals for both poses, quads, their colours and
+face normals, how far each vertex follows the hand's offsets) and, given a path, a preview from the
+eye in both poses. The flame's position in each pose comes from saturn/level/main.c (CANDLE_H_*,
+ARM_FLAME_*), so the candle always ends at the flame.
+
+Body frame, metres: x right, y up (from the eye), z forward.
+"""
+import math
+import os
+import re
+import sys
+
+import numpy as np
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MAIN = open(os.path.join(ROOT, "saturn", "level", "main.c"), encoding="utf-8").read()
+
+
+def define(name):
+    return int(re.search(r"#define %s\s+\(?(-?\d+)" % name, MAIN).group(1))
+
+
+EYE_H = define("EYE_H") / 1024
+POSES = [((define("ARM_FLAME_R_LO") / 1024, define("CANDLE_H_LO") / 1024 - EYE_H, define("ARM_FLAME_F_LO") / 1024)),
+         ((define("ARM_FLAME_R_HI") / 1024, define("CANDLE_H_HI") / 1024 - EYE_H, define("ARM_FLAME_F_HI") / 1024))]
+
+# colours: 5-bit, at most 8 (the game doubles them; above that the add-only gouraud can't darken)
+SLEEVE = (8, 8, 8)          # white nightshirt (the coat would be ~ (3, 3, 3), the gown (8, 2, 2))
+CUFF = (8, 8, 8)
+FLESH = (8, 6, 4)
+BRASS = (8, 6, 2)
+TALLOW = (8, 8, 6)
+
+
+def unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+class Mesh:
+    def __init__(self):
+        self.v, self.n, self.w, self.q, self.c = [], [], [], [], []
+
+    def vert(self, p, n, w=1.0):
+        self.v.append(np.asarray(p, float))
+        self.n.append(unit(n))
+        self.w.append(w)
+        return len(self.v) - 1
+
+    def quad(self, a, b, c, d, col):
+        """a b c d anticlockwise seen from outside"""
+        self.q.append((a, b, c, d))
+        self.c.append(col)
+
+    def flat(self, pts, col, w=1.0):
+        """a flat quad of its own vertices (its face normal), pts anticlockwise from outside"""
+        P = [np.asarray(p, float) for p in pts]
+        n = np.cross(P[1] - P[0], P[3] - P[0]) + np.cross(P[2] - P[1], P[0] - P[1])
+        self.quad(*[self.vert(p, n, w) for p in P], col)
+
+    def loft(self, rings, col, cap_start=False, cap_end=False, ws=None):
+        """rings: [(centre, axis, side, radius)] with k sides each; smooth normals round the ring"""
+        k = None
+        idx = []
+        for ri, (c, ax, side, r, sides) in enumerate(rings):
+            k = sides
+            ax = unit(ax)
+            s = unit(np.asarray(side) - np.dot(side, ax) * ax)
+            t = np.cross(ax, s)
+            row = []
+            for j in range(k):
+                a = 2 * math.pi * (j + 0.5) / k
+                d = s * math.cos(a) + t * math.sin(a)
+                row.append(self.vert(np.asarray(c) + d * r, d, 1.0 if ws is None else ws[ri]))
+            idx.append(row)
+        for i in range(len(idx) - 1):
+            for j in range(k):
+                j1 = (j + 1) % k
+                self.quad(idx[i][j], idx[i][j1], idx[i + 1][j1], idx[i + 1][j], col)
+        for end, flip in ((cap_start, True), (cap_end, False)):
+            if not end:
+                continue
+            ri = 0 if flip else len(rings) - 1
+            c, ax, side, r, sides = rings[ri]
+            ax = unit(ax) * (-1 if flip else 1)
+            ring = [self.v[i] for i in idx[ri]]
+            if flip:
+                ring = ring[::-1]
+            # a polygon as quads: (0,1,2,3), (0,3,4,5), ...  for even k
+            for m in range(1, k - 2, 2):
+                self.flat([ring[0], ring[m], ring[m + 1], ring[m + 2]], col)
+
+    def block(self, centre, ax_u, ax_v, ax_w, hu, hv, hw, col, w=1.0):
+        """a box along three (orthogonal) axes, half-sizes hu, hv, hw: eight shared corners with
+        rounded normals (a Virtua Fighter box: gouraud smooths its edges), six faces"""
+        c = np.asarray(centre, float)
+        U, V, W = unit(ax_u) * hu, unit(ax_v) * hv, unit(ax_w) * hw
+        idx = {}
+        for su in (-1, 1):
+            for sv in (-1, 1):
+                for sw in (-1, 1):
+                    p = c + su * U + sv * V + sw * W
+                    idx[(su, sv, sw)] = self.vert(p, p - c, w)
+        faces = [((1, -1, -1), (1, 1, -1), (1, 1, 1), (1, -1, 1)), ((-1, -1, 1), (-1, 1, 1), (-1, 1, -1), (-1, -1, -1)),
+                 ((-1, 1, -1), (-1, 1, 1), (1, 1, 1), (1, 1, -1)), ((-1, -1, 1), (-1, -1, -1), (1, -1, -1), (1, -1, 1)),
+                 ((-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)), ((1, -1, -1), (-1, -1, -1), (-1, 1, -1), (1, 1, -1))]
+        for f in faces:
+            ids = [idx[k] for k in f]
+            pts = [self.v[i] for i in ids]
+            n = np.cross(pts[1] - pts[0], pts[3] - pts[0])
+            if np.dot(n, np.mean(pts, 0) - c) < 0:        # wind outwards whatever the axes' handedness
+                ids = ids[::-1]
+            self.quad(*ids, col)
+
+
+def build(flame):
+    """the whole arm for one pose; flame: (x, y, z) in the body frame"""
+    m = Mesh()
+    F = np.array(flame)
+    up = np.array([0.0, 1.0, 0.0])
+    # elbow: low, right and back (it rises less than the hand when the candle is raised)
+    E = np.array([F[0] + 0.17, -0.55 + 0.5 * (F[1] + 0.10), F[2] - 0.20])
+    # chamberstick: candle under the flame, socket, drip pan; the handle points back to the hand
+    top = F - up * 0.014                             # the wick's foot
+    cb = top - up * 0.085                            # candle base (in the socket)
+    pan = cb - up * 0.022                            # pan's top surface
+    toh = unit([0.8, 0.0, -1.0])                     # towards the hand: right and back, level
+    side = np.cross(up, toh)
+    m.loft([(top, up, toh, 0.011, 6), (cb, up, toh, 0.012, 6)][::-1], TALLOW, cap_end=True)
+    m.loft([(cb - up * 0.002, up, toh, 0.017, 6), (cb + up * 0.018, up, toh, 0.016, 6)], BRASS, cap_end=False)
+    m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan, up, toh, 0.066, 8)], BRASS, cap_end=True, cap_start=True)
+    # the handle: a flat tab out from the pan's rim, and the finger ring under its end
+    t0 = pan + toh * 0.060 - up * 0.004
+    m.block(t0 + toh * 0.030, toh, side, up, 0.030, 0.014, 0.004, BRASS)
+    ring = t0 + toh * 0.052 - up * 0.020
+    m.loft([(ring - side * 0.007, side, up, 0.016, 6), (ring + side * 0.007, side, up, 0.016, 6)], BRASS)
+    # the hand: index and middle fingers through the ring, curled under; the thumb on the tab
+    fa = unit((ring + toh * 0.05 - up * 0.03) - E)   # the forearm's line, wrist end
+    palm_c = ring + toh * 0.045 - up * 0.020
+    m.block(palm_c, fa, side, np.cross(fa, side), 0.042, 0.038, 0.020, FLESH)
+    m.block(ring - up * 0.004 + toh * 0.004, toh, side, up, 0.020, 0.034, 0.016, FLESH)       # curled fingers
+    m.block(t0 + toh * 0.038 + up * 0.012 - side * 0.022, toh, side, up, 0.030, 0.011, 0.009, FLESH)  # thumb
+    # wrist, cuff and sleeve, from the hand back to the elbow; the elbow end follows the hand's
+    # offsets only a third of the way
+    Wr = palm_c - fa * 0.048                         # the wrist: behind the palm, towards the elbow
+    roll = np.cross(fa, side)
+    m.loft([(Wr - fa * 0.020, fa, roll, 0.031, 6), (Wr + fa * 0.012, fa, roll, 0.029, 6)], FLESH)
+    cuff0 = Wr - fa * 0.012                          # the frilled cuff flares back over the wrist
+    m.loft([(cuff0 - fa * 0.040, fa, roll, 0.046, 8), (cuff0 - fa * 0.034, fa, roll, 0.052, 8),
+            (cuff0, fa, roll, 0.040, 8)], CUFF)
+    mid = cuff0 + (E - cuff0) * 0.5 - up * 0.02       # a baggy sleeve sags
+    m.loft([(E, fa, roll, 0.058, 8), (mid, fa, roll, 0.060, 8), (cuff0 - fa * 0.038, fa, roll, 0.046, 8)],
+           SLEEVE, ws=[0.35, 0.7, 1.0])
+    return m
+
+
+def view(p, wide=1.0):
+    """body frame -> view (pitched as the game poses it) -> screen; wide < 1 widens the view"""
+    pc, ps = define("ARM_PITCH_COS") / 65536, define("ARM_PITCH_SIN") / 65536
+    x, y, z = p
+    vy, vz = y * pc - z * ps, y * ps + z * pc
+    f = define("FOCAL") * wide
+    return x * f / vz + 160, -vy * f / vz + 112, vz
+
+
+def preview(path):
+    from PIL import Image, ImageDraw
+    sheets = []
+    for flame, wide in ((POSES[0], 1.0), (POSES[1], 1.0), (POSES[0], 0.5), (POSES[1], 0.5)):
+        m = build(flame)
+        im = Image.new("RGB", (320, 224), (30, 28, 34))
+        d = ImageDraw.Draw(im)
+        Fl = np.array(flame)
+        order = []
+        for qi, q in enumerate(m.q):
+            P = [m.v[i] for i in q]
+            n = np.cross(P[1] - P[0], P[3] - P[0])
+            if np.dot(n, P[0]) >= 0:                  # facing away from the eye
+                continue
+            order.append((sum(view(p, wide)[2] for p in P), qi))
+        for _, qi in sorted(order, reverse=True):
+            q = m.q[qi]
+            P = [m.v[i] for i in q]
+            shade = []
+            for i in q:
+                L = Fl - m.v[i]
+                dist = np.linalg.norm(L)
+                shade.append(0.45 + 0.55 * max(0.0, np.dot(m.n[i], L / dist)) * min(1.0, 0.03 / dist ** 2))
+            s = sum(shade) / 4
+            col = tuple(int(min(255, c * 2 * 8.2 * s)) for c in m.c[qi])
+            d.polygon([view(p, wide)[:2] for p in P], fill=col, outline=None)
+        fx, fy, _ = view(Fl, wide)
+        d.polygon([(fx, fy - 14), (fx + 4, fy), (fx, fy + 4), (fx - 4, fy)], fill=(255, 200, 80))
+        sheets.append(im)
+    S = Image.new("RGB", (640 * 2 + 8, 448 * 2 + 8), (0, 0, 0))
+    for i, im in enumerate(sheets):
+        S.paste(im.resize((640, 448), Image.NEAREST), ((i % 2) * 648, (i // 2) * 456))
+    S.save(path)
+    print("preview", path)
+
+
+def export():
+    ms = [build(f) for f in POSES]
+    a, b = ms
+    assert len(a.v) == len(b.v) and a.q == b.q
+    NV, NQ = len(a.v), len(a.q)
+    lines = ["/* generated by tools/level/arm_model.py: the arm, hand and chamberstick */",
+             "#ifndef ARM_MESH_H", "#define ARM_MESH_H", f"#define ARM_NV {NV}", f"#define ARM_NQ {NQ}"]
+
+    def arr(name, ctype, rows):
+        lines.append(f"static const {ctype} {name}[] = {{")
+        lines.append(",\n".join("    " + ", ".join(str(int(x)) for x in r) for r in rows))
+        lines.append("};")
+    arr("arm_pos", "int16_t", [np.round(v * 1024) for m in ms for v in m.v])
+    arr("arm_nrm", "int16_t", [np.round(n * 4096) for m in ms for n in m.n])
+    qn = []
+    for m in ms:
+        for q in m.q:
+            P = [m.v[i] for i in q]
+            qn.append(np.round(unit(np.cross(P[1] - P[0], P[3] - P[0]) + np.cross(P[2] - P[1], P[0] - P[1])) * 4096))
+    arr("arm_qnrm", "int16_t", qn)
+    arr("arm_follow", "uint16_t", [[round(w * 256)] for w in a.w])
+    arr("arm_quads", "uint8_t", a.q)
+    arr("arm_cols", "uint8_t", a.c)
+    lines.append("#endif")
+    out = os.path.join(ROOT, "saturn", "level", "gen", "arm_mesh.h")
+    open(out, "w", newline="\n").write("\n".join(lines) + "\n")
+    print(f"arm: {NV} vertices, {NQ} quads -> {out}")
+
+
+if __name__ == "__main__":
+    export()
+    if len(sys.argv) > 1:
+        preview(sys.argv[1])

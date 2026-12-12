@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "level_data.h"
+#include "arm_mesh.h"            /* tools/level/arm_model.py: arm, hand and chamberstick */
 #include "lighting.h"
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
@@ -68,7 +69,7 @@ _load_level_dat(void)
 #define ORDER_SYSTEM_CLIP 0
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
-#define CMDT_COUNT (MAXQ_DRAW + 3 + 16 + 3)
+#define CMDT_COUNT (MAXQ_DRAW + 3 + ARM_NQ + 3)
 /* exactly the textures (32-byte rounded): VDP1 VRAM is 512 KiB for commands, textures, gouraud and CLUTs */
 #define LEVEL_TEX_AREA ((LEVEL_TEX_TOTAL + 31) & ~31)
 
@@ -76,9 +77,9 @@ _load_level_dat(void)
 #define TRIM_STEP (4 << BUCKET_SHIFT)   /* one depth bucket, in z sums */
 #define BUCKET_SHIFT 6             /* Q10 z >> 6 -> 1/16 m buckets, 16 m deep */
 
-#define ARM_FLAME_R_LO 174
-#define ARM_FLAME_R_HI 246
-#define ARM_FLAME_F_LO 430
+#define ARM_FLAME_R_LO 150            /* flame right of the eye (Q10): the chamberstick and hand in view */
+#define ARM_FLAME_R_HI 200
+#define ARM_FLAME_F_LO 560            /* ... and ahead: held low, far enough out that the pan shows */
 #define ARM_FLAME_F_HI 512
 #define RAISE_RATE 17
 #define CANDLE_PUSH 205            /* B: 0.20 m forward */
@@ -1524,20 +1525,19 @@ user_init(void)
 }
 
 /* ---------------------------------------------------------------- arm, candle, flame */
-#define ARM_MAXV 64
-#define ARM_MAXQ 16
+#define ARM_MAXV ARM_NV
+#define ARM_MAXQ ARM_NQ
 #define FLAME_LAYERS 3
 #define FLAME_CRAM 0x100
 
-/* Two poses, held low and raised (C), with the same vertices and quads; each frame blends them
- * by the eased raise. Box faces are culled per frame (which faces show changes with the pose). */
+/* Two poses, held low and raised (C), with the same vertices and quads (tools/level/arm_model.py);
+ * each frame blends them by the eased raise. Quads facing away are culled per frame and the rest
+ * drawn far to near (which faces show, and their order, change with the pose). */
 static int32_t _armb[ARM_MAXV][3];            /* body-frame position this frame, Q10 (right, up, forward) */
 static int32_t _armn[ARM_MAXV][3];            /* body-frame normal this frame, Q12 */
 static int32_t _armb_p[2][ARM_MAXV][3];       /* the two poses */
 static int32_t _armn_p[2][ARM_MAXV][3];
-static uint8_t _armq[ARM_MAXQ][4];
-static uint8_t _armc[ARM_MAXQ][3];            /* colour, x1 5-bit */
-static int8_t _armqn[ARM_MAXQ][3];            /* box faces: axis normal (body frame); 0,0,0 = always drawn */
+static int32_t _armqn_p[2][ARM_MAXQ][3];      /* each quad's face normal in the two poses, Q12 */
 static uint32_t _arm_nv, _arm_nq;
 static uint32_t _arme_p[2][ARM_MAXV];         /* flame's direct light at intensity 1.0 (i8 = 256), Q12 */
 
@@ -1551,110 +1551,22 @@ typedef struct {
 static extra_t _extra[ARM_MAXQ + FLAME_LAYERS];
 static uint32_t _n_extra;
 
-static uint32_t
-_arm_vert(double r, double u, double f, double nr, double nu, double nf)
-{
-    const uint32_t i = _arm_nv++;
-    _armb[i][0] = (int32_t)(r * 1024.0); _armb[i][1] = (int32_t)(u * 1024.0); _armb[i][2] = (int32_t)(f * 1024.0);
-    _armn[i][0] = (int32_t)(nr * 4096.0); _armn[i][1] = (int32_t)(nu * 4096.0); _armn[i][2] = (int32_t)(nf * 4096.0);
-    return i;
-}
-
-static void
-_arm_quad(uint32_t a, uint32_t b, uint32_t c, uint32_t d, const uint8_t *col)
-{
-    const uint32_t q = _arm_nq++;
-    _armq[q][0] = (uint8_t)a; _armq[q][1] = (uint8_t)b; _armq[q][2] = (uint8_t)c; _armq[q][3] = (uint8_t)d;
-    _armc[q][0] = col[0]; _armc[q][1] = col[1]; _armc[q][2] = col[2];
-    _armqn[q][0] = _armqn[q][1] = _armqn[q][2] = 0;
-}
-
-/* Axis-aligned box in the body frame, all six faces; _arm_update culls the ones facing away. */
-static void
-_arm_box(double cx, double cy, double cz, double hx, double hy, double hz, const uint8_t *col)
-{
-    const double c[3] = { cx, cy, cz }, h[3] = { hx, hy, hz };
-    for (int k = 0; k < 3; k++) {
-        for (int sgn = -1; sgn <= 1; sgn += 2) {
-            const int u = (k + 1) % 3, v = (k + 2) % 3;
-            const double plane = c[k] + sgn * h[k];
-            uint32_t idx[4];
-            const int su[4] = { -1, 1, 1, -1 }, sv[4] = { -1, -1, 1, 1 };
-            for (int i = 0; i < 4; i++) {
-                double p[3], n[3] = { 0, 0, 0 };
-                p[k] = plane;
-                p[u] = c[u] + su[i] * h[u];
-                p[v] = c[v] + sv[i] * h[v];
-                n[k] = sgn;
-                idx[i] = _arm_vert(p[0], p[1], p[2], n[0], n[1], n[2]);
-            }
-            _arm_quad(idx[0], idx[1], idx[2], idx[3], col);
-            _armqn[_arm_nq - 1][k] = (int8_t)sgn;
-        }
-    }
-}
-
-/* init-time only (no libm sqrt here) */
-static double
-_sqrt_init(double x)
-{
-    double r = x > 1.0 ? x : 1.0;
-    for (int i = 0; i < 40; i++) r = 0.5 * (r + x / r);
-    return r;
-}
-
-/* Build one pose: fx = flame distance right, fy = height relative to the eye, ff = distance
- * forward (metres). */
-static void
-_arm_build(double fx, double fy, double ff)
-{
-    /* Base colours stay <= 8 here (<= 16 once doubled for x2/VDP2): above that the add-only
-     * gouraud can't darken them fully, and in dim light all three channels clamp to the same
-     * grey, losing any colour bleed. White reads as light grey in neutral light and brightens
-     * towards full near the flame. */
-    static const uint8_t sleeve[3] = { 8, 8, 8 }, flesh[3] = { 8, 6, 4 }, tallow[3] = { 8, 8, 6 };
-    _arm_nv = 0;
-    _arm_nq = 0;
-
-    /* forearm: diamond cross-section, only the top two faces (all that's ever seen). The wrist
-     * follows the candle; the elbow rises less, so raising pivots the forearm up. */
-    const double E[3] = { fx + 0.19, -0.36 + 0.4 * (fy + 0.10), ff - 0.23 }, Wr[3] = { fx + 0.01, fy - 0.11, ff - 0.05 };
-    double a[3] = { Wr[0] - E[0], Wr[1] - E[1], Wr[2] - E[2] };
-    double al = _sqrt_init(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-    a[0] /= al; a[1] /= al; a[2] /= al;
-    double left[3] = { -a[2], 0.0, a[0] };                       /* cross(a, up) */
-    double ll = _sqrt_init(left[0] * left[0] + left[2] * left[2]);
-    left[0] /= ll; left[2] /= ll;
-    const double right[3] = { -left[0], 0.0, -left[2] };
-    double top[3] = { a[1] * right[2] - a[2] * right[1], a[2] * right[0] - a[0] * right[2],
-                      a[0] * right[1] - a[1] * right[0] };           /* cross(a, right) */
-    double tl = _sqrt_init(top[0] * top[0] + top[1] * top[1] + top[2] * top[2]);
-    top[0] /= tl; top[1] /= tl; top[2] /= tl;
-    const double re = 0.06, rw = 0.042;   /* a baggy sleeve */
-    const uint32_t et = _arm_vert(E[0] + top[0] * re, E[1] + top[1] * re, E[2] + top[2] * re, top[0], top[1], top[2]);
-    const uint32_t el = _arm_vert(E[0] + left[0] * re, E[1], E[2] + left[2] * re, left[0], 0, left[2]);
-    const uint32_t er = _arm_vert(E[0] + right[0] * re, E[1], E[2] + right[2] * re, right[0], 0, right[2]);
-    const uint32_t wt = _arm_vert(Wr[0] + top[0] * rw, Wr[1] + top[1] * rw, Wr[2] + top[2] * rw, top[0], top[1], top[2]);
-    const uint32_t wl = _arm_vert(Wr[0] + left[0] * rw, Wr[1], Wr[2] + left[2] * rw, left[0], 0, left[2]);
-    const uint32_t wr = _arm_vert(Wr[0] + right[0] * rw, Wr[1], Wr[2] + right[2] * rw, right[0], 0, right[2]);
-    _arm_quad(et, wt, wl, el, sleeve);
-    _arm_quad(et, er, wr, wt, sleeve);
-
-    /* hand: a flesh cube; candle: a tallow stick rising from it to the flame */
-    _arm_box(fx, fy - 0.095, ff - 0.005, 0.035, 0.035, 0.035, flesh);
-    _arm_box(fx, fy - 0.035, ff, 0.010, 0.025, 0.010, tallow);
-
-}
-
 static void
 _arm_init(void)
 {
     for (int p = 0; p < 2; p++) {
         const int32_t y = p ? CANDLE_H_HI : CANDLE_H_LO, f = p ? ARM_FLAME_F_HI : ARM_FLAME_F_LO;
         const int32_t r = p ? ARM_FLAME_R_HI : ARM_FLAME_R_LO;
-        _arm_build(r / 1024.0, (y - EYE_H) / 1024.0, f / 1024.0);
-        memcpy(_armb_p[p], _armb, sizeof(_armb));
-        memcpy(_armn_p[p], _armn, sizeof(_armn));
+        (void)y; (void)f; (void)r;
+        _arm_nv = ARM_NV;
+        _arm_nq = ARM_NQ;
+        for (uint32_t i = 0; i < ARM_NV; i++)
+            for (uint32_t k = 0; k < 3; k++) {
+                _armb[i][k] = _armb_p[p][i][k] = arm_pos[(p * ARM_NV + i) * 3 + k];
+                _armn[i][k] = _armn_p[p][i][k] = arm_nrm[(p * ARM_NV + i) * 3 + k];
+            }
+        for (uint32_t q = 0; q < ARM_NQ; q++)
+            for (uint32_t k = 0; k < 3; k++) _armqn_p[p][q][k] = arm_qnrm[(p * ARM_NQ + q) * 3 + k];
         const int32_t fb[3] = { r, y - EYE_H, f };      /* the flame, body frame */
         for (uint32_t i = 0; i < _arm_nv; i++) {
             const int32_t *b = _armb[i], *n = _armn[i];
@@ -1701,45 +1613,62 @@ _arm_update(void)
     static uint8_t sc[ARM_MAXV][3];
     static bool ok[ARM_MAXV];
 
-    /* the raise poses, then the B / Z / X offset: the hand and candle follow it fully, the elbow
-     * (the first three vertices) about a third */
+    /* positions: the raise poses, then the B / Z / X offset (the hand and candle follow it fully,
+     * the sleeve less towards the elbow: arm_follow) */
+    static int32_t vz[ARM_MAXV];
+    static uint8_t need[ARM_MAXV];
     for (uint32_t i = 0; i < _arm_nv; i++) {
-        const int32_t fw = i < 3 ? 90 : 256;
-        for (uint32_t k = 0; k < 3; k++) {
-            _armb[i][k] = _armb_p[0][i][k] + ((_armb_p[1][i][k] - _armb_p[0][i][k]) * rs) / 256 + (_toff[k] * fw) / 256;
-            _armn[i][k] = _armn_p[0][i][k] + ((_armn_p[1][i][k] - _armn_p[0][i][k]) * rs) / 256;
-        }
+        const int32_t fw = arm_follow[i];
+        for (uint32_t k = 0; k < 3; k++)
+            _armb[i][k] = _armb_p[0][i][k] + (((_armb_p[1][i][k] - _armb_p[0][i][k]) * rs) >> 8) + ((_toff[k] * fw) >> 8);
+        need[i] = 0;
+    }
+    /* the quads facing the eye (the body origin): only their vertices are lit and projected */
+    static uint16_t vis[ARM_MAXQ];
+    uint32_t nvis = 0;
+    for (uint32_t q = 0; q < _arm_nq; q++) {
+        const uint8_t *qv = &arm_quads[q * 4];
+        int32_t n[3];
+        for (uint32_t k = 0; k < 3; k++)
+            n[k] = _armqn_p[0][q][k] + (((_armqn_p[1][q][k] - _armqn_p[0][q][k]) * rs) >> 8);
+        const int32_t *b0 = _armb[qv[0]];
+        if (n[0] * b0[0] + n[1] * b0[1] + n[2] * b0[2] >= 0) continue;
+        vis[nvis++] = (uint16_t)q;
+        need[qv[0]] = need[qv[1]] = need[qv[2]] = need[qv[3]] = 1;
     }
     const int32_t pc = ARM_PITCH_COS, ps = ARM_PITCH_SIN;   /* held still in view */
     const uint32_t i8 = (uint32_t)_candle_i8;
+    const int32_t s16 = _sin(_yaw) * 4, c16 = _cos(_yaw) * 4;      /* right (c, 0, s), forward (s, 0, -c) */
     for (uint32_t i = 0; i < _arm_nv; i++) {
+        if (!need[i]) { ok[i] = false; continue; }
+        for (uint32_t k = 0; k < 3; k++)
+            _armn[i][k] = _armn_p[0][i][k] + (((_armn_p[1][i][k] - _armn_p[0][i][k]) * rs) >> 8);
         const int32_t *b = _armb[i];
         const int32_t x = b[0];
         const int32_t y = (int32_t)(((int64_t)b[1] * pc - (int64_t)b[2] * ps) >> 16);
         const int32_t z = (int32_t)(((int64_t)b[1] * ps + (int64_t)b[2] * pc) >> 16);
+        vz[i] = z;
         ok[i] = z >= NEAR_Z;
-        if (ok[i]) {
-            cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
-            const int32_t inv = (int32_t)cpu_divu_quotient_get();
-            sx[i] = _clampc((x * inv) >> 16);
-            sy[i] = _clampc(-((y * inv) >> 16));
-        }
-        const uint32_t e0 = _arme_p[0][i] + (uint32_t)((((int32_t)_arme_p[1][i] - (int32_t)_arme_p[0][i]) * rs) / 256);
+        if (!ok[i]) continue;
+        cpu_divu_32_32_set(FOCAL << 16, (uint32_t)z);
+        const int32_t inv = (int32_t)cpu_divu_quotient_get();
+        sx[i] = _clampc((x * inv) >> 16);
+        sy[i] = _clampc(-((y * inv) >> 16));
+        const uint32_t e0 = _arme_p[0][i] + (uint32_t)((((int32_t)_arme_p[1][i] - (int32_t)_arme_p[0][i]) * rs) >> 8);
         const uint32_t e = (e0 * i8) >> 8;
         /* bounce from the probe: the normal in world space (body frame: right, up, forward; Q12),
          * then the ambient cube's directions weighted by n^2 */
         int32_t bl[3] = { 0, 0, 0 };
         {
             const int32_t *nb = _armn[i];
-            const int32_t s16 = _sin(_yaw) * 4, c16 = _cos(_yaw) * 4;      /* right (c, 0, s), forward (s, 0, -c) */
-            const int32_t wx = (int32_t)(((int64_t)nb[0] * c16 + (int64_t)nb[2] * s16) >> 16);
+            const int32_t wx = (nb[0] * c16 + nb[2] * s16) >> 16;
             const int32_t wy = nb[1];
-            const int32_t wz = (int32_t)(((int64_t)nb[0] * s16 - (int64_t)nb[2] * c16) >> 16);
+            const int32_t wz = (nb[0] * s16 - nb[2] * c16) >> 16;
             const int32_t w[3] = { wx, wy, wz };
             for (uint32_t a = 0; a < 3; a++) {
                 const int32_t w2 = (w[a] * w[a]) >> 12;                          /* Q12 */
-                const int32_t *b = _probe[a * 2 + (w[a] < 0 ? 1 : 0)];
-                for (uint32_t k = 0; k < 3; k++) bl[k] += (b[k] * w2) >> 12;
+                const int32_t *pb = _probe[a * 2 + (w[a] < 0 ? 1 : 0)];
+                for (uint32_t k = 0; k < 3; k++) bl[k] += (pb[k] * w2) >> 12;
             }
         }
         for (uint32_t k = 0; k < 3; k++) {
@@ -1749,18 +1678,27 @@ _arm_update(void)
         }
     }
     _n_extra = 0;
-    for (uint32_t q = 0; q < _arm_nq; q++) {
-        const uint8_t *qv = _armq[q];
+    /* far to near */
+    static uint16_t order[ARM_MAXQ];
+    static int32_t depth[ARM_MAXQ];
+    uint32_t nshow = 0;
+    for (uint32_t vi = 0; vi < nvis; vi++) {
+        const uint32_t q = vis[vi];
+        const uint8_t *qv = &arm_quads[q * 4];
         if (!ok[qv[0]] || !ok[qv[1]] || !ok[qv[2]] || !ok[qv[3]]) continue;
-        /* box faces: draw only if the eye (body origin) is in front of the face */
-        const int8_t *qn = _armqn[q];
-        if ((qn[0] | qn[1] | qn[2]) != 0) {
-            const int32_t *b0 = _armb[qv[0]];
-            if (qn[0] * b0[0] + qn[1] * b0[1] + qn[2] * b0[2] >= 0) continue;
-        }
+        const int32_t d = vz[qv[0]] + vz[qv[1]] + vz[qv[2]] + vz[qv[3]];
+        uint32_t j = nshow++;
+        while (j > 0 && depth[j - 1] < d) { depth[j] = depth[j - 1]; order[j] = order[j - 1]; j--; }
+        depth[j] = d;
+        order[j] = (uint16_t)q;
+    }
+    for (uint32_t oi = 0; oi < nshow; oi++) {
+        const uint32_t q = order[oi];
+        const uint8_t *qv = &arm_quads[q * 4];
+        const uint8_t *qc = &arm_cols[q * 3];
         extra_t *x = &_extra[_n_extra++];
         uint8_t m2[3];
-        for (uint32_t k = 0; k < 3; k++) m2[k] = (uint8_t)(_armc[q][k] * 2 > 31 ? 31 : _armc[q][k] * 2);
+        for (uint32_t k = 0; k < 3; k++) m2[k] = (uint8_t)(qc[k] * 2 > 31 ? 31 : qc[k] * 2);
         for (uint32_t i = 0; i < 4; i++) {
             x->pts[i].x = sx[qv[i]];
             x->pts[i].y = sy[qv[i]];
