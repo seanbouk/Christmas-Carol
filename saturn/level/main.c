@@ -422,6 +422,9 @@ _update_camera(uint32_t dt)
         _raise += ((held & PERIPHERAL_DIGITAL_C) ? RAISE_RATE : -RAISE_RATE) * (int32_t)dt;
     }
     if (_raise < 0) _raise = 0; else if (_raise > 256) _raise = 256;
+#ifdef HOLD_RAISE
+    _raise = 256;                   /* test builds: the candle held up, the arm in view */
+#endif
     _rs = (_raise * _raise * (768 - 2 * _raise)) >> 16;
 
     /* The candle's other powers, eased in and out (body frame, Q10: right, up, forward):
@@ -813,6 +816,18 @@ _trim_zsum(uint32_t q, uint32_t own)
     return (uint32_t)z - TRIM_STEP;
 }
 
+/* An open door leaf (level_quad_trim 2) sorts by its nearest corner: it stands at an angle in front
+ * of the wall it's opened against, and by their middles that wall's quads can come out nearer than
+ * the leaf (they fought near the hinge). */
+static inline uint32_t
+_near_zsum(uint32_t q)
+{
+    const uint16_t *qv = &level_quad_verts[q * 4];
+    int32_t z = _v[qv[0]].z;
+    for (uint32_t i = 1; i < 4; i++) if (_v[qv[i]].z < z) z = _v[qv[i]].z;
+    return z > 0 ? (uint32_t)z * 4 : 0;
+}
+
 /* A quad across the near plane: is it wholly outside one side of the view? The side planes pass
  * through the eye, so the test holds for corners behind it too. */
 static bool
@@ -944,7 +959,8 @@ _build_quads(ctx_t *x)
         gw[1] = (GC(c) << 16) | GC(d);
 #undef GC
         uint32_t zsum = (uint32_t)(a->z + b->z + c->z + d->z);
-        if (level_quad_trim[q]) zsum = _trim_zsum(q, zsum);   /* just after the wall it's fixed to */
+        if (level_quad_trim[q] == 1) zsum = _trim_zsum(q, zsum);   /* just after the wall it's fixed to */
+        else if (level_quad_trim[q] == 2) zsum = _near_zsum(q);
         uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
         if (bk >= NBUCKETS) bk = NBUCKETS - 1;
         _qnext[ns] = x->bucket_head[bk];
@@ -1084,7 +1100,8 @@ _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int
             gw[0] = ((uint32_t)_gouraud_colour(sc[0], m) << 16) | _gouraud_colour(sc[1], m);
             gw[1] = ((uint32_t)_gouraud_colour(sc[2], m) << 16) | _gouraud_colour(sc[3], m);
             uint32_t zs = (uint32_t)zsum;
-            if (level_quad_trim[q]) zs = _trim_zsum(q, zs);
+            if (level_quad_trim[q] == 1) zs = _trim_zsum(q, zs);
+            else if (level_quad_trim[q] == 2) zs = _near_zsum(q);
             uint32_t bk = zs >> (2 + BUCKET_SHIFT);
             if (bk >= NBUCKETS) bk = NBUCKETS - 1;
             _qnext[ns] = x->bucket_head[bk];

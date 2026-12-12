@@ -648,6 +648,11 @@ room_finish("Bedroom", 4.075, 4.975, 7.775, BACK_IN, F0, F1, M["wp_bed"], C_BED,
 # ------------------------------------------------------------------ doors and windows
 
 
+# a six-panel door's panel rows, bottom to top: medium bottom panels, a wide lock rail (the knob is
+# on it), tall middle panels, a narrow frieze rail and short top panels (as a real Georgian door)
+DOOR_ROWS = lambda h, rail: [(h * 0.13, h * 0.42), (h * 0.50, h * 0.80), (h * 0.845, h - rail)]
+
+
 def door_flat(name, w, h, xf, material, collection, faces=((0.001, 1), (-0.001, -1))):
     """The game's door leaf: a single face each way it can be seen, paper thin, its panels painted
     in (tools/level/build_level.py door_shade). faces: (offset along the leaf's normal, facing)."""
@@ -663,7 +668,7 @@ def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
     box(name, 0, -t / 2, 0, w, t / 2, h, material, collection, xf)
     rail = 0.11 if not heavy else 0.13
     cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
-    rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
+    rows = DOOR_ROWS(h, rail)
     # boards (u0, u1, v0, v1): stiles, rails between them, muntin pieces between the rails
     boards = [(0, rail, 0, h), (w - rail, w, 0, h)]
     rv = [(0, rows[0][0]), (rows[0][1], rows[1][0]), (rows[1][1], rows[2][0]), (rows[2][1], h)]
@@ -813,10 +818,11 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
         if seen < 0:
             at, hb = at - 2 * hb - 0.03, hb
         lu = u1 - 0.12 if hinge_end == 0 else u0 + 0.12
+        zl = h * 0.46                                 # on the lock rail
         if axis == "x":
-            box(f"{name} rim lock", lu - 0.10, at + hb, z0 + 0.95, lu + 0.04, at + hb + 0.03, z0 + 1.10, M["iron"], c)
+            box(f"{name} rim lock", lu - 0.10, at + hb, z0 + zl - 0.075, lu + 0.04, at + hb + 0.03, z0 + zl + 0.075, M["iron"], c)
         else:
-            box(f"{name} rim lock", at + hb, lu - 0.10, z0 + 0.95, at + hb + 0.03, lu + 0.04, z0 + 1.10, M["iron"], c)
+            box(f"{name} rim lock", at + hb, lu - 0.10, z0 + zl - 0.075, at + hb + 0.03, lu + 0.04, z0 + zl + 0.075, M["iron"], c)
         for b in range(bolts):
             zb = z0 + (h - 0.25 if b == 0 else 0.25)
             if axis == "x":
@@ -1230,7 +1236,7 @@ chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)     
 chair_wing_game("Scrooge's chair (game)", BX - 1.45, OY0 - 0.40, math.radians(122))
 # against the wall, just left of the chimney breast, facing into the room (it used to stand in
 # the way between the fire and the bedroom door)
-chair_side("Chair opposite (Marley sits here)", FX - 0.40, FY1 + 0.36, math.radians(-90), cs)
+chair_side("Chair opposite (Marley sits here)", FX - 0.50, FY1 + 0.36, math.radians(-90), cs)
 # small table at his elbow (on the side away from the fire): basin and spoon, bread and cheese
 tx, ty = BX - 2.05, OY0 - 0.95
 cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
@@ -1256,7 +1262,7 @@ quill = lambda p: (wx + 0.20 + p[0] * math.cos(0.5) - p[1] * math.sin(0.5),
 box("Quill", 0.0, -0.006, 0.0, 0.26, 0.006, 0.004, M["feather"], cp, quill)
 box("Quill vane", 0.10, -0.02, 0.0, 0.26, 0.02, 0.002, M["feather"], cp, quill)
 # the sofa ("nobody under the sofa") against the lobby wall
-sx0 = 2.475
+sx0 = 2.475 + 0.10            # 10 cm off the wall (its back z-fought the paper; and it throws a shadow)
 # (0.15 m along from where it was: it clipped the writing table)
 _sofa = [(sx0 + 0.02, 1.15, F0 + 0.16, sx0 + 0.72, 2.85, F0 + 0.44, M["charcoal"]),
          (sx0 + 0.02, 1.15, F0 + 0.44, sx0 + 0.20, 2.85, F0 + 0.95, M["charcoal"])]
@@ -1293,12 +1299,15 @@ hat_part("Top hat brim", 0.0, 0.02, 0.17, 0.17)
 hat_part("Top hat crown", 0.02, 0.18, 0.095, 0.105)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
-bx0, bx1, by0, by1 = 5.70, 7.72, 7.30 + DEEPER, 8.90 + DEEPER
+# 10 cm off the wall (its head z-fought the headcloth behind it)
+bx0, bx1, by0, by1 = 5.60, 7.62, 7.30 + DEEPER, 8.90 + DEEPER
+CO = 0.13                    # the curtains hang this far out from the bed's sides and foot (they z-fought
+                             # the posts and frame at 5 cm), the valance and tester's edge just outside them
 # one solid: frame, mattress, bolster, posts and tester (overlapping boxes z-fought on the Saturn)
 _bed = [(bx0, by0, F0 + 0.25, bx1, by1, F0 + 0.50, M["mahog"]),
         (bx0 + 0.03, by0 + 0.03, F0 + 0.50, bx1 - 0.03, by1 - 0.03, F0 + 0.72, M["greenwool"]),
         (bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0.86, M["ceiling"]),
-        (bx0 - 0.06, by0 - 0.06, F0 + 2.30, bx1 + 0.06, by1 + 0.06, F0 + 2.45, M["greenwool"])]
+        (bx0 - CO - 0.03, by0 - CO - 0.03, F0 + 2.30, bx1 + 0.06, by1 + CO + 0.03, F0 + 2.45, M["greenwool"])]
 for (px, py) in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
     _bed.append((px - 0.045, py - 0.045, F0, px + 0.045, py + 0.045, F0 + 2.30, M["mahog"]))
 solid("Bed", _bed, C_BED)
@@ -1326,21 +1335,21 @@ def tied_curtain(name, px, py, ux, uy, nx, ny, tie, w_top, w_tie, w_bot, folds, 
 
 
 # foot posts: curtains drawn tight back to the posts, along the sides and across the foot
-tied_curtain("Bed curtain, foot left side", bx0 + 0.03, by0 - 0.05, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
-tied_curtain("Bed curtain, foot right side", bx0 + 0.03, by1 + 0.05, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
-tied_curtain("Bed curtain, foot (left half)", bx0 - 0.05, by0 + 0.03, 0, 1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
-tied_curtain("Bed curtain, foot (right half)", bx0 - 0.05, by1 - 0.03, 0, -1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
+tied_curtain("Bed curtain, foot left side", bx0 + 0.03, by0 - CO, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, foot right side", bx0 + 0.03, by1 + CO, 1, 0, 0, 1, F0 + 1.05, 0.55, 0.10, 0.32, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, foot (left half)", bx0 - CO, by0 + 0.03, 0, 1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
+tied_curtain("Bed curtain, foot (right half)", bx0 - CO, by1 - 0.03, 0, -1, 1, 0, F0 + 1.05, 0.45, 0.09, 0.28, 5, 0.06, C_BED)
 # head posts: hanging more loosely beside the bolster
-tied_curtain("Bed curtain, head left", bx1 - 0.03, by0 - 0.05, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
-tied_curtain("Bed curtain, head right", bx1 - 0.03, by1 + 0.05, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, head left", bx1 - 0.03, by0 - CO, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
+tied_curtain("Bed curtain, head right", bx1 - 0.03, by1 + CO, -1, 0, 0, 1, F0 + 1.15, 0.50, 0.22, 0.34, 6, 0.07, C_BED)
 # headcloth against the wall, softly pleated
 hc = []
 for zz in (F0 + 2.28, F0 + 0.55):
     hc.append([(FX - 0.01 - (0.025 if j % 2 else 0.0), by0 + (by1 - by0) * j / 16, zz) for j in range(17)])
 sheet("Bed headcloth", hc, M["greenwool"], C_BED)
 # pleated valance round the tester
-for (ax, a0, a1, fixed, out) in (("y", bx0, bx1, by0 - 0.07, -1), ("y", bx0, bx1, by1 + 0.07, +1),
-                                 ("x", by0, by1, bx0 - 0.07, -1)):
+for (ax, a0, a1, fixed, out) in (("y", bx0 - CO, bx1, by0 - CO - 0.04, -1), ("y", bx0 - CO, bx1, by1 + CO + 0.04, +1),
+                                 ("x", by0 - CO, by1 + CO, bx0 - CO - 0.04, -1)):
     nseg = int((a1 - a0) / 0.06)
     rows = []
     for zz in (F0 + 2.44, F0 + 2.16):

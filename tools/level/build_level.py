@@ -151,13 +151,18 @@ def sample(img, period, u, v):
             + img[y1, x0] * (1 - fx) * fy + img[y1, x1] * fx * fy)
 
 
+# a six-panel door's panel rows, bottom to top: medium bottom panels, a wide lock rail (the knob is
+# on it), tall middle panels, a narrow frieze rail and short top panels (as a real Georgian door)
+DOOR_ROWS = lambda h, rail: [(h * 0.13, h * 0.42), (h * 0.50, h * 0.80), (h * 0.845, h - rail)]
+
+
 def door_shade(across, up, w, h, heavy):
     """Six-panel door (as build_map.door_leaf): brightness factor at (across, up) metres on a leaf
     w x h. The leaf is one flat face (build_map.door_flat), so the panels are painted in: recessed
     a little darker, with a shadow along the top and one side of each and a lit edge opposite."""
     rail = 0.13 if heavy else 0.11
     cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
-    rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
+    rows = DOOR_ROWS(h, rail)
     f = np.ones_like(across)
     b = 0.025                                        # the bevel round each panel
     for (u0, u1) in cols:
@@ -199,7 +204,10 @@ def to_t5(alb):
 strips = {}                      # key -> dict(data (rows, W) uint16, rows)
 quad_tex = [None] * NQ           # (strip key, start row, rows) | None
 quad_col = np.zeros((NQ, 3), np.uint8)
-quad_bias = np.array([1 if faces[order[q[0]]].get("trim") else 0 for q in quads], np.uint8)
+# 1: trim, sorts with its wall; 2: an open door leaf (turned), sorts by its nearest corner
+quad_bias = np.array([1 if faces[order[q[0]]].get("trim") else
+                      2 if faces[order[q[0]]]["kind"] == "door" and faces[order[q[0]]]["axis"] < 0 else 0
+                      for q in quads], np.uint8)
 # Trim sorts with the wall quad behind it: for each trim quad, the parent face's quad under its middle.
 new_of = {k: nf for nf, k in enumerate(order)}
 quad_parent = np.full(NQ, 0xFFFF, np.uint16)
@@ -217,7 +225,8 @@ for qi, (nf, i, j, vq) in enumerate(quads):
     jv = int(np.clip(np.searchsorted(pr["cv"], v) - 1, 0, len(pr["cv"]) - 2))
     pf = new_of[r["parent"]]
     quad_parent[qi] = fqstart[pf] + jv * fnu[pf] + iu
-print(f"trim: {int((quad_parent != 0xFFFF).sum())} of {int(quad_bias.sum())} trim quads sort with their wall")
+print(f"trim: {int((quad_parent != 0xFFFF).sum())} of {int((quad_bias == 1).sum())} trim quads sort with their wall; "
+      f"{int((quad_bias == 2).sum())} open-door quads sort by their nearest corner")
 unique = []                      # per-quad textures for non-axis faces
 
 
@@ -353,6 +362,27 @@ if os.environ.get("COLREPORT"):
                 if k[0] == "unique" and faces[order[quads[k[1]][0]]]["kind"] == "door")
     wide = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values() if st["data"].shape[1] > 32)
     print(f"COL: total {tot//1024} KiB, W>=16 {w16//1024} KiB, doors {doors//1024} KiB, W>32 {wide//1024} KiB")
+if os.environ.get("MATREPORT"):
+    # per material: texture bytes, drawn area, quads (docs/notes/colour-and-resolution.md)
+    rep_ = {}
+    def _mat_of(k):
+        if k[0] == "unique":
+            return faces[order[quads[k[1]][0]]]["mat"]
+        if k[0] == "any":
+            return k[1]
+        return k[0]
+    for k, st in strips.items():
+        d = rep_.setdefault(_mat_of(k), [0, 0.0, 0])
+        d[0] += st["data"].shape[0] * st["data"].shape[1] * 2
+    for qi, (nf, i, j, vq) in enumerate(quads):
+        r = faces[order[nf]]
+        d = rep_.setdefault(r["mat"], [0, 0.0, 0])
+        d[1] += (r["cu"][i + 1] - r["cu"][i]) * (r["cv"][j + 1] - r["cv"][j])
+        d[2] += 1
+    json.dump({m: dict(bytes=v[0], area=round(v[1], 2), quads=v[2], tex=mats.get(m, {}).get("tex"),
+                       rgb=mats.get(m, {}).get("rgb"), flat=m in FLAT) for m, v in rep_.items()},
+              open(os.path.join(SRC, "matreport.json"), "w"), indent=1)
+    print("MATREPORT written")
 # pack strips: RGB1555 words, MSB set (no transparency)
 tex_words, strip_off = [], {}
 off = 0

@@ -35,6 +35,22 @@ TEXTURES = {
     "oak_tread":         ("sheet_c", (1, 1), 0.85, 0.85, 0.10, 512),
 }
 
+# recoloured towards a target (sRGB mean colour, strength), keeping the pattern and grain: each room
+# one clear colour, so the candle's bounce reads on the arm (2026-12-12). Period colours: the bedroom
+# a verditer-blue paper (a favourite 18th-century paper colour), the lumber-room a red-ochre
+# limewash (the cheap red distemper of lesser rooms; Marley's old chamber, let go)
+TINT = {
+    "wallpaper_bedroom": ((88, 128, 166), 0.85),
+    "limewash_plaster": ((126, 56, 40), 0.85),
+}
+
+
+def tint(a, target, strength):
+    lum = a @ np.array([0.299, 0.587, 0.114])
+    rel = lum / max(lum.mean(), 1e-3)
+    t = np.array(target, float)[None, None, :] * rel[..., None]
+    return np.clip(a * (1 - strength) + t * strength, 0, 255)
+
 
 def quadrant(img, q):
     """One swatch of a 2x2 sheet, trimmed clear of the black gaps."""
@@ -159,6 +175,8 @@ def main():
         a = np.asarray(img).astype(float)
         a = seamless(a)
         a = grade(a, contrast, sat, grime, seed=i)
+        if name in TINT:
+            a = tint(a, *TINT[name])
         Image.fromarray(a.astype(np.uint8)).save(os.path.join(OUT, name + ".png"))
     # Delft tiles: a 3x3 panel, used as-is (tiles repeat at their own joints)
     d = Image.open(os.path.join(SRC, "delft_tiles.png")).convert("RGB").resize((768, 768), Image.LANCZOS)
