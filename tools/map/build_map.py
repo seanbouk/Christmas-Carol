@@ -89,7 +89,7 @@ def mat(name, tex=None, rgb=(0.5, 0.5, 0.5), rough=0.75, scale=1.0, emit=None, a
 
 M = dict(
     wp_sitting=mat("Wallpaper: sitting-room (green damask)", "wallpaper_sitting", scale=0.53),
-    wp_hall=mat("Wallpaper: hall and stair (ochre stripe)", "wallpaper_hall", scale=0.53),
+    wp_hall=mat("Wallpaper: hall and stair (ochre stripe)", "wallpaper_hall", scale=0.8),   # twice the old repeat (its fine stripes shimmered)
     wp_bed=mat("Wallpaper: bedroom (verditer blue sprig)", "wallpaper_bedroom", scale=0.53),
     lime=mat("Limewash (lumber-room, red-ochre)", "limewash_plaster", scale=1.4),
     ceiling=mat("Ceiling plaster (smoke-stained)", "ceiling_plaster", scale=1.6),
@@ -122,11 +122,12 @@ M = dict(
     feather=mat("Quill feather", rgb=(0.85, 0.83, 0.78), rough=0.7),
     ink=mat("Ink pot (black glaze)", rgb=(0.02, 0.02, 0.03), rough=0.2),
     gown=mat("Dressing-gown (sprite)", "dressing_gown", scale=1.0),
+    portrait=mat("Portrait of Marley (sprite)", "portrait_marley", scale=1.0),
     label=mat("Label", rgb=(1.0, 0.85, 0.3), emit=((1.0, 0.85, 0.3), 2.0)),
 )
 
 # sprites: a picture with transparency round it, drawn on one plane (the game skips its clear texels)
-for _m in (M["gown"],):
+for _m in (M["gown"], M["portrait"]):
     _m["sprite"] = 1
     _nt = _m.node_tree
     _img = next(nd for nd in _nt.nodes if nd.type == "TEX_IMAGE")
@@ -1090,6 +1091,9 @@ box("Saucepan handle", gx0 - 0.12, OY1 - 0.125, F0 + 0.45, gx0 + 0.06, OY1 - 0.0
 cyl("Brass candlestick (mantel)", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.48, 0.02, M["brass"], C_PROPS)
 cyl("Candlestick base", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.33, 0.045, M["brass"], C_PROPS)
 cyl("Spare candle", BX - 0.08, OY1 + 0.20, OZ1 + 0.48, OZ1 + 0.62, 0.012, M["tallow"], C_PROPS)
+# old Marley's portrait over the mantel, in its gilt frame (these were his chambers): a picture
+# mounted on the breast, 3 cm proud of the paper (a wall mount: drawn just after the wall behind it)
+plane("Portrait of Marley sprite", "x", BX - E - 0.03, 2.55 - 0.31, 2.55 + 0.31, 4.82, 5.635, -1, M["portrait"], cs)
 # the disused bell, high up, on its coiled spring, wired up towards the top floor
 cyl("Disused bell (wired to the top floor)", FX - 0.12, 4.15, F1 - 0.62, F1 - 0.52, 0.055, M["brass"], C_PROPS, r1=0.03)
 box("Bell spring bracket", FX - 0.13, 4.13, F1 - 0.52, FX - 0.002, 4.17, F1 - 0.49, M["iron"], C_PROPS)
@@ -1364,7 +1368,8 @@ solid("Closet", [(4.10, 8.95 + DEEPER, F0, 4.85, 9.75 + DEEPER, F0 + 2.40, M["do
                  (4.85, 9.05 + DEEPER, F0 + 0.15, 4.865, 9.65 + DEEPER, F0 + 2.25, M["door"])], C_BED)
 # the dressing-gown is a sprite: a picture of it (transparent round it) on a plane just in front of
 # the dado rail, which stops behind it (see the bedroom's finish)
-plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 5.75 - 0.40, 5.75 + 0.40, F0 + 0.62, F0 + 2.00, +1,
+# (its picture's proportions: 0.60 x 1.45 m, hung from the hook at its top)
+plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 5.75 - 0.30, 5.75 + 0.30, F0 + 0.55, F0 + 2.00, +1,
       M["gown"], C_BED)
 
 # lumber-room: "Old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."

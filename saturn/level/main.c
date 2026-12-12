@@ -818,6 +818,21 @@ _transform(uint32_t cpu)
 static inline uint32_t
 _trim_zsum(uint32_t q, uint32_t own)
 {
+    const uint32_t mo = level_quad_mount[q];
+    if (mo != 0xFFFF) {
+        /* a wall mount: after every wall quad it touches (the nearest of them) */
+        const uint16_t *e = &level_mount_parents[mo];
+        int32_t best = 0x7FFFFFFF;
+        for (uint32_t k = 1; k <= e[0]; k++) {
+            const uint16_t *pv = &level_quad_verts[e[k] * 4];
+            if (!_face_front[level_vert_face[pv[0]]]) continue;
+            const int32_t z = _v[pv[0]].z + _v[pv[1]].z + _v[pv[2]].z + _v[pv[3]].z;
+            if (z < best) best = z;
+        }
+        if (best == 0x7FFFFFFF) return own;
+        if (best <= (int32_t)TRIM_STEP) return 0;
+        return (uint32_t)best - TRIM_STEP;
+    }
     const uint32_t pq = level_quad_parent[q];
     if (pq == 0xFFFF) return own;
     const uint16_t *pv = &level_quad_verts[pq * 4];

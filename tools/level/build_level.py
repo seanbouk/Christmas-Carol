@@ -195,17 +195,24 @@ SPRITE_DENSITY = 40.0            # texels per metre on a sprite (a picture: fine
 sprite_cache = {}
 
 
-def sprite_image(name):
-    """a sprite material's picture: linear albedo (row 0 = the top) and its opaque mask"""
-    if name not in sprite_cache:
+def sprite_image(name, w, h):
+    """a sprite material's picture, filtered down to w x h texels (the whole face): linear albedo
+    (row 0 = the top) and its opaque mask"""
+    if (name, w, h) not in sprite_cache:
         m = mats[name]
-        im = np.asarray(Image.open(os.path.join(ROOT, "docs", "map", "textures", m["tex"] + ".png")).convert("RGBA"))
-        a = (im[..., :3].astype(np.float64) / 255.0) ** 2.2
+        src = Image.open(os.path.join(ROOT, "docs", "map", "textures", m["tex"] + ".png")).convert("RGBA")
+        im = np.asarray(src.resize((w, h), Image.BOX)).astype(np.float64)
+        al = im[..., 3:] / 255.0
+        # un-premultiply: the box filter mixed the clear texels' colour into the edges
+        pm = np.asarray(Image.fromarray((np.asarray(src).astype(np.float64)[..., :3]
+                                         * (np.asarray(src)[..., 3:] / 255.0)).astype(np.uint8)).resize((w, h), Image.BOX))
+        rgb = pm.astype(np.float64) / np.maximum(al, 1e-3)
+        a = (np.clip(rgb, 0, 255) / 255.0) ** 2.2
         mask = im[..., 3] >= 128
         luma = float((a[mask] @ np.array([0.3, 0.59, 0.11])).mean()) if mask.any() else 1.0
         gain = CFG.get("gain", {}).get(name, min(4.0, max(1.0, MIN_MEAN / max(luma, 1e-4))))
-        sprite_cache[name] = (a * gain, mask)
-    return sprite_cache[name]
+        sprite_cache[(name, w, h)] = (a * gain, mask)
+    return sprite_cache[(name, w, h)]
 
 
 # turned faces in these materials share one texture per size (an even paint: nothing to line up)
@@ -240,6 +247,34 @@ for qi, (nf, i, j, vq) in enumerate(quads):
     jv = int(np.clip(np.searchsorted(pr["cv"], v) - 1, 0, len(pr["cv"]) - 2))
     pf = new_of[r["parent"]]
     quad_parent[qi] = fqstart[pf] + jv * fnu[pf] + iu
+# Wall mounts (sprites: pictures, the gown) sort after every wall quad they touch, edges included:
+# the VDP1 draws a shared edge with both quads, so a neighbouring wall quad drawn later painted over
+# a mount's edge row. level_quad_mount: offset into level_mount_parents ([n, quad...]), or 0xFFFF.
+quad_mount = np.full(NQ, 0xFFFF, np.uint16)
+mount_parents = []
+mount_entry = {}
+for qi, (nf, i, j, vq) in enumerate(quads):
+    r = faces[order[nf]]
+    if "sprite" not in r["obj"] or "parent" not in r or r["parent"] not in new_of:
+        continue
+    if nf not in mount_entry:
+        pr = faces[r["parent"]]
+        o, U, V = np.array(pr["o"]), np.array(pr["U"]), np.array(pr["V"])
+        lu, lv_ = np.linalg.norm(U), np.linalg.norm(V)
+        P = np.array(r["_pts"]) if "_pts" in r else None
+        mo, mU, mV = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
+        corners = [mo, mo + mU, mo + mV, mo + mU + mV]
+        us = [(c - o) @ (U / lu) for c in corners]
+        vs_ = [(c - o) @ (V / lv_) for c in corners]
+        u0, u1, v0, v1 = min(us) - 1e-3, max(us) + 1e-3, min(vs_) - 1e-3, max(vs_) + 1e-3
+        pf = new_of[r["parent"]]
+        lst = [fqstart[pf] + jj * fnu[pf] + ii
+               for jj in range(len(pr["cv"]) - 1) for ii in range(len(pr["cu"]) - 1)
+               if pr["cu"][ii] <= u1 and pr["cu"][ii + 1] >= u0 and pr["cv"][jj] <= v1 and pr["cv"][jj + 1] >= v0]
+        mount_entry[nf] = len(mount_parents)
+        mount_parents += [len(lst)] + lst
+    quad_mount[qi] = mount_entry[nf]
+print(f"mounts: {len(mount_entry)} faces, {len(mount_parents)} parent words")
 print(f"trim: {int((quad_parent != 0xFFFF).sum())} of {int((quad_bias == 1).sum())} trim quads sort with their wall; "
       f"{int((quad_bias == 2).sum())} open-door quads sort by their nearest corner")
 unique = []                      # per-quad textures for non-axis faces
@@ -257,12 +292,13 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         continue
     if m.get("sprite"):
         # a picture across the whole face (no tiling), its clear texels transparent (0x0000)
-        img, mask = sprite_image(r["mat"])
         lu, lv_ = np.linalg.norm(r["U"]), np.linalg.norm(r["V"])
         u0, u1 = r["cu"][i] / lu, r["cu"][i + 1] / lu
         v0, v1 = r["cv"][j] / lv_, r["cv"][j + 1] / lv_
-        W = int(min(504, max(8, 8 * round((u1 - u0) * lu * SPRITE_DENSITY / 8))))
-        H = int(min(255, max(2, round((v1 - v0) * lv_ * SPRITE_DENSITY))))
+        sd = float(DENS_BY_MAT.get(r["mat"], SPRITE_DENSITY))
+        img, mask = sprite_image(r["mat"], max(8, round(lu * sd)), max(2, round(lv_ * sd)))
+        W = int(min(504, max(8, 8 * round((u1 - u0) * lu * sd / 8))))
+        H = int(min(255, max(2, round((v1 - v0) * lv_ * sd))))
         ih, iw = mask.shape
         xs = np.clip(((u0 + (np.arange(W) + 0.5) / W * (u1 - u0)) * iw).astype(int), 0, iw - 1)
         # V runs up the face; the picture's row 0 is its top
@@ -482,7 +518,9 @@ for key, st in strips.items():
     d = st["data"]
     lut = "pal" in st
     cols = d.shape[1] // (16 if lut else 8)
-    if 2 <= cols <= (8 if lut else 6):        # SPLIT_MAX columns at most
+    # copies only of strips at least this wide (the big quads: near walls are what cost the VDP1)
+    min_w = int(os.environ.get("COPY_MIN_W", CFG.get("column_copies_min_width", 0)))
+    if CFG.get("column_copies", True) and d.shape[1] >= min_w and 2 <= cols <= (8 if lut else 6):
         rw = d.shape[1] // 4 if lut else d.shape[1]
         cw_ = 4                               # 8 bytes
         if not lut:
@@ -655,6 +693,8 @@ arrays = [
     ("uint32_t", "level_quad_tex", quad_tex_word.astype(np.uint64)),
     ("uint8_t", "level_quad_trim", quad_bias),
     ("uint16_t", "level_quad_parent", quad_parent),
+    ("uint16_t", "level_quad_mount", quad_mount),
+    ("uint16_t", "level_mount_parents", np.array(mount_parents or [0], np.uint16)),
     ("uint32_t", "level_quad_col", quad_col_word),
     ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
     ("uint8_t", "level_quad_pal", quad_pal),

@@ -50,6 +50,13 @@ Each room has one clear colour so the candle's bounce reads on the arm: yellow i
 - VDP1 VRAM: 424 KiB of textures with column copies, of ~460 KiB. **Faster than before**: over the route 1,105 of 1,111 frames at 30 fps (1,062 at 15-bit), none slower than 20; the VDP1 reads a quarter of the data per texel.
 - What's left (~35 KiB) would take, say, the doors or floors to 48. Dropping the column copies for the papers (the near-quad splitting would then cut only rows on them) would free about another 80 KiB.
 
+## Third pass (2026-12-12)
+
+- Papers at 80 texels per metre (96 needed more memory than the column copies left room for), panelling 48, doors 48 (60 with their extra), Delft tiles 72, the chairs' oxblood 48, the gown 64 and Marley's portrait 80; the rest 24.
+- **Column copies stay.** Without them near walls can only be split into rows: over the route 1,015 frames at 30 fps and 33 under 20, against 1,105 and none with them.
+- The hall paper's repeat is doubled (0.8 m): the same design, broader stripes and vine (its fine stripes shimmered).
+- VDP1 VRAM: **405 KiB of textures with copies, of ~460 KiB: ~55 KiB free** for Marley and the flames. Room to make more: sprites at 4-bit (index 0 clear) would be 4 times smaller; the floors could lose their copies; the hall paper back to 0.4 m repeat saves ~25 KiB.
+
 ## Doors and shadows
 
 Open doors do block the candle (they're shadow casters like the furniture), and they block bounce. But the candle's shadows only exist at vertices, on the 0.8 m wall grid, and an open door's shadow is a narrow wedge mostly behind the door from where you stand, so it rarely darkens a vertex you can see. The sofa's shadow shows because it's big and low against the floor and wall. Sharper door shadows would need more vertices on the walls round the doorways.

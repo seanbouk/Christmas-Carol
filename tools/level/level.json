@@ -1,5 +1,5 @@
 {
-  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead. texture_contrast: texel contrast about each material's mean (1 = as painted). bounce_saturation / bounce_lift: how much more vivid and lighter the colour a patch bounces is than its texture. palette_colours: colours per material (16: 4-bit texels with a palette of their own; 0: 15-bit). density_by_material: texels per metre for those materials instead of density.",
+  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead. texture_contrast: texel contrast about each material's mean (1 = as painted). bounce_saturation / bounce_lift: how much more vivid and lighter the colour a patch bounces is than its texture. palette_colours: colours per material (16: 4-bit texels with a palette of their own; 0: 15-bit). density_by_material: texels per metre for those materials instead of density. column_copies: 8-byte-wide copies of the strips so near quads can be split into columns as well as rows (they double the memory of the strips they copy).",
   "density": 24,
   "flat": [
     "Ceiling plaster (smoke-stained)",
@@ -14,9 +14,15 @@
   "bounce_lift": 1.3,
   "palette_colours": 16,
   "density_by_material": {
-    "Wallpaper: sitting-room (green damask)": 96,
-    "Wallpaper: hall and stair (ochre stripe)": 96,
-    "Wallpaper: bedroom (verditer blue sprig)": 96,
-    "Painted panelling / joinery (drab)": 48
-  }
+    "Wallpaper: sitting-room (green damask)": 80,
+    "Wallpaper: hall and stair (ochre stripe)": 80,
+    "Wallpaper: bedroom (verditer blue sprig)": 80,
+    "Painted panelling / joinery (drab)": 48,
+    "Door paint (dark brown)": 48,
+    "Delft tiles (Scripture)": 72,
+    "Fabric: oxblood (chairs)": 48,
+    "Dressing-gown (sprite)": 64,
+    "Portrait of Marley (sprite)": 80
+  },
+  "column_copies": true
 }

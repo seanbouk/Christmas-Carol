@@ -43,6 +43,9 @@ OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom do
 # sorts each just after the wall behind it, so they never z-fight with it
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
               " architrave", "Fanlight bar", " wall string", " raised board", " sprite")
+# wall mounts: flat pictures hung on a wall (sprites), cut on the wall's grid and sorted piece by
+# piece just after the wall quad behind them
+MOUNT_WORDS = (" sprite",)
 # meshes built face by face in the map (wound the right way, no box to orient)
 EXACT = (" raised board", "(solid")         # (solid: build_map.solid's merged hulls
 # convex solids made of quads in the map (more than a box's six faces): drawn as they are, not as
@@ -371,6 +374,9 @@ def _kept_raw():
             whole, g = whole0, grid
             if is_trim:
                 g = MAX_WHOLE                # long trim: 1.6 m pieces, enough to keep projection sane
+                if any(w in " " + n for w in MOUNT_WORDS):
+                    g = GRID                 # a wall mount: cut on the wall's own grid, so each piece has
+                                             # one wall quad behind it and sorts just after that quad
             elif whole and kind != "door":
                 ext = max((pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts)))
                 if ext > MAX_WHOLE:
@@ -516,7 +522,9 @@ def faces():
         out.append(r)
     # Trim rule: each trim object belongs to the wall (or glass) face it's fixed to; it moves 2 cm
     # proud of that face, and the game sorts it just after it (never through other walls).
-    walls = [(i, r) for i, r in enumerate(out) if (r["kind"] == "finish" and r["axis"] >= 0) or r["kind"] == "door"]
+    # (never trim itself: a flat sprite is a one-face finish too, and it used to pick itself)
+    walls = [(i, r) for i, r in enumerate(out)
+             if not r["trim"] and ((r["kind"] == "finish" and r["axis"] >= 0) or r["kind"] == "door")]
     by_obj = {}
     for i, r in enumerate(out):
         if r["trim"]:

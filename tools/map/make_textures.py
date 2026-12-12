@@ -166,6 +166,29 @@ def dressing_gown(w=160, h=276, seed=3):
     return np.dstack([rgb, a]).astype(np.uint8)
 
 
+def keyed_gown():
+    """the dressing-gown (fal, on flat green): green keyed out, spill removed, cropped to it"""
+    a = np.asarray(Image.open(os.path.join(SRC, "dressing_gown_fal.png")).convert("RGB")).astype(float)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    green = (g > r + 30) & (g > b + 30)
+    alpha = np.where(green, 0, 255).astype(np.uint8)
+    alpha = np.asarray(Image.fromarray(alpha).filter(ImageFilter.MinFilter(3)))     # eat the green fringe
+    a[..., 1] = np.minimum(g, np.maximum(r, b) * 1.05)                              # despill
+    ys, xs = np.where(alpha > 0)
+    out = np.dstack([np.clip(a, 0, 255).astype(np.uint8), alpha])[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    return Image.fromarray(out, "RGBA")
+
+
+def framed_portrait():
+    """Marley's portrait (fal): cropped to its frame (the pale wall round it trimmed off)"""
+    im = Image.open(os.path.join(SRC, "portrait_marley_fal.png")).convert("RGB")
+    a = np.asarray(im).astype(float).mean(2)
+    cols = np.where((a < 200).mean(0) > 0.5)[0]
+    rows = np.where((a < 200).mean(1) > 0.5)[0]
+    t = 6                                    # a little inside, clear of the wall's last pale rows
+    return im.crop((cols[0] + t, rows[0] + t, cols[-1] + 1 - t, rows[-1] + 1 - t))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     Image.fromarray(wicker().astype(np.uint8)).save(os.path.join(OUT, "wicker.png"))
@@ -184,7 +207,11 @@ def main():
     d = Image.open(os.path.join(SRC, "delft_tiles.png")).convert("RGB").resize((768, 768), Image.LANCZOS)
     d = Image.fromarray(grade(np.asarray(d).astype(float), 0.9, 0.9, 0.06, 99).astype(np.uint8))
     d.save(os.path.join(OUT, "delft_tiles.png"))
-    Image.fromarray(dressing_gown(), "RGBA").save(os.path.join(OUT, "dressing_gown.png"))
+    gown = keyed_gown()
+    gown.save(os.path.join(OUT, "dressing_gown.png"))
+    port = framed_portrait()
+    port.save(os.path.join(OUT, "portrait_marley.png"))
+    print("gown", gown.size, "portrait", port.size)
     print("wrote", len(TEXTURES) + 1, "textures to", OUT)
 
 
