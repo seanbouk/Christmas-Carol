@@ -65,12 +65,12 @@ def pack(idx):
     return out
 
 
-def keyed(name, w, h):
+def keyed(name, w, h, margin=40):
     """a fal picture on flat green: keyed, cropped to what's left, resized; indices 1..15 by brightness
     (quantiles, so all fifteen are used), 0 clear"""
     a = np.asarray(Image.open(os.path.join(SRC, name)).convert("RGB")).astype(float)
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
-    keep = ~((g > r + 40) & (g > b + 40))
+    keep = ~((g > r + margin) & (g > b + margin))
     ys, xs = np.where(keep)
     a, keep = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1], keep[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     lum = a @ np.array([0.3, 0.59, 0.11])
@@ -108,6 +108,10 @@ def main():
     candle_cols += [(31, 25 + 6 * t, 12 + 14 * t) for t in np.linspace(0, 1, 9)]
     grate = keyed("grate_fal.png", 64, 36)
     coal = keyed("coal_fal.png", 64, 24)
+    # Marley's ghost (fal, after Leech): standing, and seated; a livid blue engraving, drawn meshed
+    ghost = keyed("ghost_stand_fal.png", 48, 112, margin=24)
+    ghost_sit = keyed("ghost_sit_fal.png", 64, 80, margin=24)
+    ghost_cols = [(0, 0, 0)] + [(3 + i * 1.35, 6 + i * 1.45, 13 + i * 1.3) for i in range(15)]
     # the grate: iron greys; lit, a warm sheen. The coal: cold, black with grey edges; lit, its darkest
     # (the crevices) glow brightest, the lumps a deep red, their edges orange
     grate_cold = [(0, 0, 0)] + [(1 + i * 0.5, 1 + i * 0.5, 1.2 + i * 0.5) for i in range(15)]
@@ -117,7 +121,8 @@ def main():
                               ((10 + (i - 5) * 1.5, 1 + (i - 5) * 0.6, 0) if i < 12 else (28, 10 + (i - 12) * 3, 1))
                               for i in range(15)]
     blob, offs = [], {}
-    for name, frames_ in (("FIRE", fire), ("CANDLE", candle), ("GRATE", [grate]), ("COAL", [coal])):
+    for name, frames_ in (("FIRE", fire), ("CANDLE", candle), ("GRATE", [grate]), ("COAL", [coal]),
+                          ("GHOST", [ghost]), ("GHOST_SIT", [ghost_sit])):
         offs[name] = len(blob)
         for f in frames_:
             blob += pack(f)
@@ -127,6 +132,9 @@ def main():
          f"#define FL_OFF_FIRE {offs['FIRE']}", f"#define FL_OFF_CANDLE {offs['CANDLE']}",
          f"#define FL_OFF_GRATE {offs['GRATE']}", f"#define FL_GRATE_W {grate.shape[1]}", f"#define FL_GRATE_H {grate.shape[0]}",
          f"#define FL_OFF_COAL {offs['COAL']}", f"#define FL_COAL_W {coal.shape[1]}", f"#define FL_COAL_H {coal.shape[0]}",
+         f"#define FL_OFF_GHOST {offs['GHOST']}", f"#define FL_GHOST_W {ghost.shape[1]}", f"#define FL_GHOST_H {ghost.shape[0]}",
+         f"#define FL_OFF_GHOST_SIT {offs['GHOST_SIT']}", f"#define FL_GHOST_SIT_W {ghost_sit.shape[1]}",
+         f"#define FL_GHOST_SIT_H {ghost_sit.shape[0]}",
          f"#define FL_TEX_BYTES {len(blob)}",
          "static const uint8_t fl_tex[] = {",
          ",\n".join("    " + ", ".join(str(v) for v in blob[i:i + 16]) for i in range(0, len(blob), 16)),
@@ -143,6 +151,7 @@ def main():
     pal("fl_cram_grate_lit", grate_lit)
     pal("fl_cram_coal_cold", coal_cold)
     pal("fl_cram_coal_lit", coal_lit)
+    pal("fl_cram_ghost", ghost_cols)
     L.append("#endif")
     out = os.path.join(ROOT, "saturn", "level", "gen", "flames.h")
     open(out, "w", newline="\n").write("\n".join(L) + "\n")
@@ -152,10 +161,12 @@ def main():
         def show(idx, cols):
             return Image.fromarray(np.array([[[min(255, int(c * 8)) for c in cols[i]] for i in row] for row in idx], np.uint8))
         tiles = [show(f, fire_cols) for f in fire[:4]] + [show(f, candle_cols) for f in candle[:4]]
-        S = Image.new("RGB", (8 * (W + 2) * 5, H * 5 + 2 * 36 * 5 + 20), (20, 20, 24))
+        S = Image.new("RGB", (8 * (W + 2) * 5, H * 5 + 112 * 3 + 20), (60, 50, 40))
         for k, t in enumerate(tiles):
             S.paste(t.resize((W * 5, H * 5), Image.NEAREST), (k * (W + 2) * 5, 0))
         y = H * 5 + 10
+        S.paste(show(ghost, ghost_cols).resize((ghost.shape[1] * 3, ghost.shape[0] * 3), Image.NEAREST), (420, H * 5 + 10))
+        S.paste(show(ghost_sit, ghost_cols).resize((ghost_sit.shape[1] * 3, ghost_sit.shape[0] * 3), Image.NEAREST), (580, H * 5 + 10))
         for idx, a, b in ((grate, grate_cold, grate_lit), (coal, coal_cold, coal_lit)):
             S.paste(show(idx, a).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (0, y))
             S.paste(show(idx, b).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (idx.shape[1] * 5 + 20, y))
