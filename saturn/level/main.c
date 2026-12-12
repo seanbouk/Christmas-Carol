@@ -156,16 +156,17 @@ static uint32_t _gouraud_half;
 static uint32_t _grda0;
 static uint32_t _tex_srca0;        /* cmd_srca of the texture area */
 static uint32_t _clut_colr0;        /* cmd_colr of the first palette (VRAM address / 8) */
-static uint32_t _w_tex_ctrl, _w_tex_pmod, _w_poly_ctrl, _w_poly_pmod, _w_lut_pmod;
+static uint32_t _w_tex_ctrl, _w_tex_pmod, _w_poly_ctrl, _w_poly_pmod, _w_lut_pmod, _w_lutc_pmod;
 
 /* a textured quad's draw mode and colour word: 15-bit texels, or 4-bit through its material's
- * palette (16 colours of 16 bytes x 2 = 32 bytes: 4 units of 8 bytes) */
+ * palette (16 colours of 16 bytes x 2 = 32 bytes: 4 units of 8 bytes); bit 7 of the palette: a
+ * sprite, its index 0 clear */
 static inline uint32_t
 _tex_mode_word(uint32_t q)
 {
     const uint32_t pal = level_quad_pal[q];
     if (pal == 0xFF) return (_w_tex_pmod << 16) | 0x8000u;
-    return (_w_lut_pmod << 16) | (_clut_colr0 + pal * 4);
+    return ((pal & 0x80 ? _w_lutc_pmod : _w_lut_pmod) << 16) | (_clut_colr0 + (pal & 0x7F) * 4);
 }
 static uint16_t _link0;
 
@@ -1900,6 +1901,15 @@ _init_vdp1(void)
         vdp1_cmdt_distorted_sprite_set(&t);
         vdp1_cmdt_draw_mode_set(&t, lut_mode);
         _w_lut_pmod = t.cmd_pmod;
+        /* ... and for sprites, index 0 clear (the VDP1 leaves it undrawn) */
+        static const vdp1_cmdt_draw_mode_t lutc_mode = {
+            .cc_mode = 4, .color_mode = VDP1_CMDT_CM_CLUT_16,
+            .trans_pixel_disable = 0, .end_code_disable = 1
+        };
+        memset(&t, 0, sizeof(t));
+        vdp1_cmdt_distorted_sprite_set(&t);
+        vdp1_cmdt_draw_mode_set(&t, lutc_mode);
+        _w_lutc_pmod = t.cmd_pmod;
         memset(&t, 0, sizeof(t));
         vdp1_cmdt_polygon_set(&t);
         vdp1_cmdt_draw_mode_set(&t, mode);

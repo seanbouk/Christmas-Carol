@@ -73,10 +73,12 @@ class Mesh:
             s = unit(np.asarray(side) - np.dot(side, ax) * ax)
             t = np.cross(ax, s)
             row = []
+            rs_, rt_ = (r, r) if np.isscalar(r) else r
             for j in range(k):
                 a = 2 * math.pi * (j + 0.5) / k
-                d = s * math.cos(a) + t * math.sin(a)
-                row.append(self.vert(np.asarray(c) + d * r, d, 1.0 if ws is None else ws[ri]))
+                d = s * math.cos(a) * rs_ + t * math.sin(a) * rt_
+                nrm = s * math.cos(a) / rs_ + t * math.sin(a) / rt_     # an ellipse's normal
+                row.append(self.vert(np.asarray(c) + d, nrm, 1.0 if ws is None else ws[ri]))
             idx.append(row)
         for i in range(len(idx) - 1):
             for j in range(k):
@@ -139,17 +141,33 @@ def build(flame):
     m.block(t0 + toh * 0.030, toh, side, up, 0.030, 0.014, 0.004, BRASS)
     ring = t0 + toh * 0.052 - up * 0.020
     m.loft([(ring - side * 0.007, side, up, 0.016, 6), (ring + side * 0.007, side, up, 0.016, 6)], BRASS)
-    # the hand: index and middle fingers through the ring, curled under; the thumb on the tab
-    fa = unit((ring + toh * 0.05 - up * 0.03) - E)   # the forearm's line, wrist end
-    palm_c = ring + toh * 0.045 - up * 0.020
-    m.block(palm_c, fa, side, np.cross(fa, side), 0.042, 0.038, 0.020, FLESH)
-    m.block(ring - up * 0.004 + toh * 0.004, toh, side, up, 0.020, 0.034, 0.016, FLESH)       # curled fingers
-    m.block(t0 + toh * 0.038 + up * 0.012 - side * 0.022, toh, side, up, 0.030, 0.011, 0.009, FLESH)  # thumb
-    # wrist, cuff and sleeve, from the hand back to the elbow; the elbow end follows the hand's
-    # offsets only a third of the way
-    Wr = palm_c - fa * 0.048                         # the wrist: behind the palm, towards the elbow
-    roll = np.cross(fa, side)
-    m.loft([(Wr - fa * 0.020, fa, roll, 0.031, 6), (Wr + fa * 0.012, fa, roll, 0.029, 6)], FLESH)
+    # the hand (a right hand, Virtua Fighter style): a palm tapering from the wrist to the knuckles,
+    # the fingers as a mitten in two segments curled through the ring and under the tab, and the
+    # thumb in two segments laid along the tab's top. Rounded sections; gouraud does the rest.
+    K = ring + toh * 0.026 + up * 0.012               # the knuckles, just behind the ring
+    fa = unit(K - E)                                  # the forearm's line, into the hand
+    hu = unit(up - np.dot(up, fa) * fa)              # the hand's up (back of the hand)
+    hs = np.cross(fa, hu)                             # across the hand
+    Wp = K - fa * 0.078                               # the heel of the hand
+    m.loft([(Wp, fa, hs, (0.034, 0.020), 6), (Wp + fa * 0.040, fa, hs, (0.040, 0.019), 6),
+            (K, fa, hs, (0.041, 0.015), 6)], FLESH)
+    d1 = unit(-hu * 0.85 + fa * 0.35)                 # fingers: down through the ring...
+    f1 = K + d1 * 0.034
+    m.loft([(K - d1 * 0.004, d1, hs, (0.039, 0.014), 6), (f1, d1, hs, (0.036, 0.013), 6)], FLESH)
+    d2 = unit(-fa * 0.85 - hu * 0.35)                 # ... and curled back under the tab
+    f2 = f1 + d2 * 0.026
+    m.loft([(f1 - d2 * 0.004, d2, hs, (0.035, 0.012), 6), (f2, d2, hs, (0.031, 0.010), 6)], FLESH,
+           cap_end=True)
+    t1a = Wp + fa * 0.030 + hu * 0.012 + hs * 0.026   # thumb: from the heel's inner side...
+    dt1 = unit(fa * 0.8 + hu * 0.25 - hs * 0.35)
+    t1b = t1a + dt1 * 0.034
+    m.loft([(t1a, dt1, hu, (0.013, 0.011), 6), (t1b, dt1, hu, (0.012, 0.010), 6)], FLESH)
+    dt2 = unit(fa * 0.9 - hs * 0.2 - hu * 0.15)       # ... over onto the tab
+    m.loft([(t1b - dt2 * 0.003, dt2, hu, (0.012, 0.010), 6), (t1b + dt2 * 0.026, dt2, hu, (0.010, 0.008), 6)],
+           FLESH, cap_end=True)
+    Wr = Wp - fa * 0.018                              # the wrist, behind the heel of the hand
+    roll = hu
+    m.loft([(Wr - fa * 0.020, fa, roll, 0.031, 6), (Wr + fa * 0.024, fa, roll, 0.030, 6)], FLESH)   # into the heel: no seam
     cuff0 = Wr - fa * 0.012                          # the frilled cuff flares back over the wrist
     m.loft([(cuff0 - fa * 0.040, fa, roll, 0.046, 8), (cuff0 - fa * 0.034, fa, roll, 0.052, 8),
             (cuff0, fa, roll, 0.040, 8)], CUFF)

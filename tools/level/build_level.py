@@ -297,7 +297,7 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         v0, v1 = r["cv"][j] / lv_, r["cv"][j + 1] / lv_
         sd = float(DENS_BY_MAT.get(r["mat"], SPRITE_DENSITY))
         img, mask = sprite_image(r["mat"], max(8, round(lu * sd)), max(2, round(lv_ * sd)))
-        W = int(min(504, max(8, 8 * round((u1 - u0) * lu * sd / 8))))
+        W = int(min(496, max(16, 16 * round((u1 - u0) * lu * sd / 16))))
         H = int(min(255, max(2, round((v1 - v0) * lv_ * sd))))
         ih, iw = mask.shape
         xs = np.clip(((u0 + (np.arange(W) + 0.5) / W * (u1 - u0)) * iw).astype(int), 0, iw - 1)
@@ -424,38 +424,49 @@ palettes = []                    # [16 x 3] per palette
 if PALETTE:
     by_mat = {}
     for k, st in strips.items():
-        if "mask" in st:
-            continue                 # sprites stay 15-bit (their clear texels)
         assert st["data"].shape[1] % 16 == 0, (k, st["data"].shape)
         by_mat.setdefault(strip_mat(k), []).append(k)
     rng = np.random.default_rng(5)
     for mname, ks in sorted(by_mat.items()):
-        allp = np.concatenate([strips[k]["data"].reshape(-1, 3) for k in ks]).astype(np.float64)
+        # a sprite: 15 colours from its opaque texels, index 0 clear (the VDP1 skips it)
+        clear = "mask" in strips[ks[0]]
+        ncol = PALETTE - (1 if clear else 0)
+        if clear:
+            allp = np.concatenate([strips[k]["data"][strips[k]["mask"]] for k in ks]).astype(np.float64)
+        else:
+            allp = np.concatenate([strips[k]["data"].reshape(-1, 3) for k in ks]).astype(np.float64)
         fit = allp[rng.choice(len(allp), min(len(allp), 30000), replace=False)]
         uniq = np.unique(fit, axis=0)
-        c = uniq[rng.choice(len(uniq), min(PALETTE, len(uniq)), replace=False)].copy()
+        c = uniq[rng.choice(len(uniq), min(ncol, len(uniq)), replace=False)].copy()
         for _ in range(15):
             lab = np.argmin(((fit[:, None, :] - c[None]) ** 2).sum(-1), 1)
             for i in range(len(c)):
                 if (lab == i).any():
                     c[i] = fit[lab == i].mean(0)
         c = np.clip(np.round(c), 0, 31)
-        if len(c) < PALETTE:
-            c = np.vstack([c, np.repeat(c[:1], PALETTE - len(c), 0)])
+        if len(c) < ncol:
+            c = np.vstack([c, np.repeat(c[:1], ncol - len(c), 0)])
         pi = len(palettes)
-        palettes.append(c.astype(np.uint16))
+        palettes.append(np.vstack([np.zeros((1, 3)), c]).astype(np.uint16) if clear else c.astype(np.uint16))
         for k in ks:
             d = strips[k]["data"]
             idx = np.argmin(((d.reshape(-1, 3)[:, None, :].astype(np.float64) - c[None]) ** 2).sum(-1), 1)
-            strips[k]["idx"] = idx.reshape(d.shape[:2]).astype(np.uint8)
-            strips[k]["data"] = c[idx].reshape(d.shape).astype(d.dtype)
-            strips[k]["pal"] = pi
+            idx = idx.reshape(d.shape[:2])
+            if clear:
+                idx = np.where(strips[k]["mask"], idx + 1, 0)
+            strips[k]["idx"] = idx.astype(np.uint8)
+            strips[k]["data"] = np.where(idx[..., None] > 0, np.vstack([np.zeros((1, 3)), c])[idx], 0).astype(d.dtype) if clear                 else c[idx].reshape(d.shape).astype(d.dtype)
+            strips[k]["pal"] = pi | (0x80 if clear else 0)
     for qi, t in enumerate(quad_tex):
         if t is not None and "pal" in strips[t[0]]:
             key, start, H = t
             win = strips[key]["data"][start:start + H]
-            quad_col[qi] = np.clip(np.round(win.reshape(-1, 3).mean(0) / 2), 0, 31)
-    assert len(palettes) <= 256
+            if "mask" in strips[key]:
+                mk = strips[key]["mask"][start:start + H]
+                quad_col[qi] = np.clip(np.round(win[mk].mean(0) / 2 if mk.any() else 0), 0, 31)
+            else:
+                quad_col[qi] = np.clip(np.round(win.reshape(-1, 3).mean(0) / 2), 0, 31)
+    assert len(palettes) <= 127               # bit 7 of level_quad_pal: index 0 clear (sprites)
     print(f"palettes: {len(palettes)} of {PALETTE} colours")
 
 
@@ -520,7 +531,7 @@ for key, st in strips.items():
     cols = d.shape[1] // (16 if lut else 8)
     # copies only of strips at least this wide (the big quads: near walls are what cost the VDP1)
     min_w = int(os.environ.get("COPY_MIN_W", CFG.get("column_copies_min_width", 0)))
-    if CFG.get("column_copies", True) and d.shape[1] >= min_w and 2 <= cols <= (8 if lut else 6):
+    if CFG.get("column_copies", True) and "mask" not in st and d.shape[1] >= min_w and 2 <= cols <= (8 if lut else 6):
         rw = d.shape[1] // 4 if lut else d.shape[1]
         cw_ = 4                               # 8 bytes
         if not lut:
@@ -698,6 +709,7 @@ arrays = [
     ("uint32_t", "level_quad_col", quad_col_word),
     ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
     ("uint8_t", "level_quad_pal", quad_pal),
+    # (a sprite's index 0 is clear: its entry is never drawn)
     ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
                                          for pal in palettes for c in pal] or [0], np.uint16)),
     ("uint32_t", "level_pvs", pvs_words.ravel()),
