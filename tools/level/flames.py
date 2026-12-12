@@ -112,6 +112,15 @@ def main():
     ghost = keyed("ghost_stand_fal.png", 48, 112, margin=24)
     ghost_sit = keyed("ghost_sit_fal.png", 64, 80, margin=24)
     ghost_cols = [(0, 0, 0)] + [(3 + i * 1.35, 6 + i * 1.45, 13 + i * 1.3) for i in range(15)]
+    # ... and as a VDP1 palette for the half-transparent blend (15-bit, MSB set; the scene's colours
+    # are stored doubled, so these are too: pale, near white at the top)
+    ghost_lut = [(0, 0, 0)] + [(min(31, (3 + i * 1.35) * 2.1), min(31, (6 + i * 1.45) * 2.1), min(31, (13 + i * 1.3) * 2.2))
+                               for i in range(15)]
+    # the bell's orb: a soft round glow, blue-white at the heart
+    yy, xx = np.mgrid[0:16, 0:16]
+    r2 = ((xx + 0.5) / 16 * 2 - 1) ** 2 + ((yy + 0.5) / 16 * 2 - 1) ** 2
+    orb = np.where(r2 < 1, np.clip(np.round(1 + np.clip(1 - r2, 0, 1) ** 1.2 * 14), 1, 15), 0).astype(np.uint8)
+    orb_cols = [(0, 0, 0)] + [(2 + i * 2.0, 5 + i * 1.8, 14 + i * 1.2) for i in range(15)]
     # the grate: iron greys; lit, a warm sheen. The coal: cold, black with grey edges; lit, its darkest
     # (the crevices) glow brightest, the lumps a deep red, their edges orange
     grate_cold = [(0, 0, 0)] + [(1 + i * 0.5, 1 + i * 0.5, 1.2 + i * 0.5) for i in range(15)]
@@ -122,7 +131,7 @@ def main():
                               for i in range(15)]
     blob, offs = [], {}
     for name, frames_ in (("FIRE", fire), ("CANDLE", candle), ("GRATE", [grate]), ("COAL", [coal]),
-                          ("GHOST", [ghost]), ("GHOST_SIT", [ghost_sit])):
+                          ("GHOST", [ghost]), ("GHOST_SIT", [ghost_sit]), ("ORB", [orb])):
         offs[name] = len(blob)
         for f in frames_:
             blob += pack(f)
@@ -135,6 +144,7 @@ def main():
          f"#define FL_OFF_GHOST {offs['GHOST']}", f"#define FL_GHOST_W {ghost.shape[1]}", f"#define FL_GHOST_H {ghost.shape[0]}",
          f"#define FL_OFF_GHOST_SIT {offs['GHOST_SIT']}", f"#define FL_GHOST_SIT_W {ghost_sit.shape[1]}",
          f"#define FL_GHOST_SIT_H {ghost_sit.shape[0]}",
+         f"#define FL_OFF_ORB {offs['ORB']}",
          f"#define FL_TEX_BYTES {len(blob)}",
          "static const uint8_t fl_tex[] = {",
          ",\n".join("    " + ", ".join(str(v) for v in blob[i:i + 16]) for i in range(0, len(blob), 16)),
@@ -152,6 +162,9 @@ def main():
     pal("fl_cram_coal_cold", coal_cold)
     pal("fl_cram_coal_lit", coal_lit)
     pal("fl_cram_ghost", ghost_cols)
+    pal("fl_cram_orb", orb_cols)
+    L.append("static const uint16_t fl_lut_ghost[16] = { " +
+             ", ".join(f"0x{(0x8000 | rgb555(c)) if i else 0:04X}" for i, c in enumerate(ghost_lut)) + " };")
     L.append("#endif")
     out = os.path.join(ROOT, "saturn", "level", "gen", "flames.h")
     open(out, "w", newline="\n").write("\n".join(L) + "\n")

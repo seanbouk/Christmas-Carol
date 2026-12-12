@@ -143,6 +143,7 @@ static int32_t _face_gnd[NF];      /* ... and of the ghost's light */
 #define FL_CB_GRATE 0x150          /* the grate and the coal: blended cold..lit each frame */
 #define FL_CB_COAL 0x160
 #define FL_CB_GHOST 0x170          /* Marley: a livid blue */
+#define FL_CB_ORB 0x180            /* the bell's orb */
 static bool _fire_on;              /* the fire lit and the sitting-room in view: its light this frame */
 #ifdef TEST_CANDLE_OUT
 static bool _candle_out = true;    /* test builds */
@@ -157,7 +158,7 @@ static int32_t _ghost_t = -1;      /* vblanks since he came, or -1 */
 static bool _ghost_on;             /* his light this frame */
 static int32_t _gpos[3];           /* his light: his chest, game Q10 */
 static int32_t _ghost_i8;
-static const uint32_t _ghost_col[3] = { 90, 140, 256 };
+static const uint32_t _ghost_col[3] = { 64, 118, 256 };
 static int32_t _leap;              /* vblanks left of the fire's leap */
 static uint32_t _n_fx;             /* depth-sorted flame sprites this frame */
 static int32_t _flean_x, _flean_y;  /* the candle flame's lean (view space, Q10), for its reflections */
@@ -506,6 +507,8 @@ _prompt_action(uint32_t ia)
     } else if (ia == PR_IA_PORTRAIT) {
         _marley_called = true;
         if (_ghost_t < 0) _ghost_t = 0;
+        _candle_out = true;                   /* he's the only light */
+        _fire_lit = false;
     }
 }
 
@@ -556,6 +559,7 @@ _prompt_update(uint32_t dt)
             if (best < 0 || (int64_t)fwd * fwd * bd2 > bf2 * d2) { bf2 = (int64_t)fwd * fwd; bd2 = d2 > 0 ? d2 : 1; best = (int32_t)i; }
         }
     }
+    if (_marley_called) best = -1;            /* once he's called, nothing else */
     _pr_seen = best;
     const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
     const int32_t panel = a == NULL ? -1 : (_seated && best == PR_IA_CHAIR ? a->alt : a->panel);
@@ -1891,7 +1895,7 @@ typedef struct {
 typedef struct {
     int16_vec2_t pts[4];
     uint16_t srca, size, colr, bucket;
-    uint8_t mesh;                  /* the ghost: drawn meshed */
+    uint8_t mesh;                  /* the ghost: half-transparent through its VDP1 palette */
 } fx_t;
 static fx_t _fx[FX_MAX];
 static uint32_t _fl_srca0;         /* cmd_srca of the flame's frames */
@@ -1936,6 +1940,7 @@ _arm_init(void)
         cram[FL_CB_CANDLE - FLAME_CRAM + i] = fl_cram_candle[i];
         cram[FL_CB_CANDLE_DIM - FLAME_CRAM + i] = fl_cram_candle_dim[i];
         cram[FL_CB_GHOST - FLAME_CRAM + i] = fl_cram_ghost[i];
+        cram[FL_CB_ORB - FLAME_CRAM + i] = fl_cram_orb[i];
     }
     cram[0] = RGB1555(1, 31, 12, 2).raw;
     cram[1] = RGB1555(1, 31, 24, 6).raw;
@@ -2177,8 +2182,12 @@ _isqrt(uint32_t v)
 /* Marley's path (map metres: x, y): in at the heavy door, across the lobby, through the sitting-room
  * door, to the chair across the fire; then he sits */
 static const int16_t _gpath[][2] = {
-    { 1126, -4659 }, { 1331, -3942 }, { 2458, -3942 }, { 3891, -3789 }, { 6349, -3686 }, { 7271, -3953 } };
-#define GPATH_N 6
+    { 1587, -3994 }, { 2509, -4035 }, { 3891, -3789 }, { 6349, -3686 }, { 7271, -3953 } };
+#define GPATH_N 5
+#define EV_BELL 90                  /* vblanks: the bell's glow gathers */
+#define EV_ORB 150                  /* ... the orb flies to the door; then he comes */
+static const int32_t _bell[3] = { 7839, 6072, -4250 };      /* the disused bell (map 7.655, 4.15, 5.93) */
+static const int32_t _door[3] = { 2509, 4506, -3942 };      /* the sitting-room door (map 2.45, 3.85, 4.40) */
 #define GHOST_SPEED 10              /* Q10 per vblank: 0.6 m/s */
 
 static void
@@ -2186,11 +2195,35 @@ _ghost_update(void)
 {
     _ghost_on = false;
 #ifdef TEST_GHOST_T
-    _ghost_t = TEST_GHOST_T;               /* test builds: held at this point of his walk */
+    _ghost_t = TEST_GHOST_T;               /* test builds: held at this point of the event */
 #endif
     if (_ghost_t < 0) return;
+    if (_ghost_t < EV_ORB) {
+        /* the bell's orb: it gathers at the bell, then shoots to the door, carrying the light */
+        int32_t p[3];
+        int32_t size = 60 + _ghost_t;                                   /* grows as it gathers (Q10 m) */
+        if (_ghost_t < EV_BELL) {
+            p[0] = _bell[0]; p[1] = _bell[1]; p[2] = _bell[2];
+            _ghost_i8 = 8 * _ghost_t;
+        } else {
+            const int32_t f = ((_ghost_t - EV_BELL) * 256) / (EV_ORB - EV_BELL);   /* Q8 */
+            const int32_t e = (f * f * (768 - 2 * f)) >> 16;                     /* smoothstep */
+            for (uint32_t k = 0; k < 3; k++) p[k] = _bell[k] + (((_door[k] - _bell[k]) * e) >> 8);
+            p[1] += (_sin(f * 2) * 300) >> 14;                                    /* an arc */
+            size = 150;
+            _ghost_i8 = 720;
+        }
+        _gpos[0] = p[0]; _gpos[1] = p[1]; _gpos[2] = p[2];
+        _ghost_on = true;
+        const int32_t rx = _m[0][0], rz = _m[0][2];
+        const int32_t ox = (int32_t)(((int64_t)rx * size) >> 16), oz = (int32_t)(((int64_t)rz * size) >> 16);
+        const int32_t c[4][3] = { { p[0] - ox, p[1] + size, p[2] - oz }, { p[0] + ox, p[1] + size, p[2] + oz },
+                                  { p[0] + ox, p[1] - size, p[2] + oz }, { p[0] - ox, p[1] - size, p[2] - oz } };
+        _fx_quad(c, FL_OFF_ORB, 16, 16, FL_CB_ORB);
+        return;
+    }
     /* where along the path, from the time since he came (a glide) */
-    int32_t dist = _ghost_t * GHOST_SPEED, gx = _gpath[GPATH_N - 1][0], gz = _gpath[GPATH_N - 1][1];
+    int32_t dist = (_ghost_t - EV_ORB) * GHOST_SPEED, gx = _gpath[GPATH_N - 1][0], gz = _gpath[GPATH_N - 1][1];
     bool seated = true;
     for (uint32_t i = 0; i + 1 < GPATH_N; i++) {
         const int32_t dx = _gpath[i + 1][0] - _gpath[i][0], dz = _gpath[i + 1][1] - _gpath[i][1];
@@ -2209,7 +2242,7 @@ _ghost_update(void)
     const int32_t bob = seated ? 0 : (_sin((int32_t)(_ghost_t * 6) & 1023) * 25) >> 14;   /* +-2.5 cm */
     const int32_t floor_y = 3379;                       /* the first floor */
     _gpos[0] = gx; _gpos[1] = floor_y + (seated ? 900 : 1150); _gpos[2] = gz;
-    _ghost_i8 = 620 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 120) >> 14);   /* a slow pulse */
+    _ghost_i8 = 900 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 160) >> 14);   /* a slow pulse */
     _ghost_on = true;
     /* the sprite: standing upright, facing you (the view's right across, up the world's up) */
     const int32_t hw = seated ? 532 : 389, h = seated ? 1331 : 1823, base = floor_y + 40 + bob;
@@ -2220,10 +2253,10 @@ _ghost_update(void)
     const uint32_t n0 = _n_fx;
     if (seated) _fx_quad(c, FL_OFF_GHOST_SIT, FL_GHOST_SIT_W, FL_GHOST_SIT_H, FL_CB_GHOST);
     else _fx_quad(c, FL_OFF_GHOST, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
-    for (uint32_t i = 0; i < _n_fx; i++) {
-        if (_n_fx > n0 && _fx[i].colr == (uint16_t)((1u << 14) | FL_CB_GHOST)) {
-            _fx[i].mesh = 1;
-            if (_vb_total & 2) for (uint32_t k = 0; k < 4; k++) _fx[i].pts[k].x++;   /* the mesh's phase flips */
+    for (uint32_t i = 0; _n_fx > n0 && i < _n_fx; i++) {
+        if (_fx[i].colr == (uint16_t)((1u << 14) | FL_CB_GHOST)) {
+            _fx[i].mesh = 1;                                  /* blended, through his VDP1 palette */
+            _fx[i].colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
         }
     }
 }
@@ -2368,8 +2401,8 @@ _emit(uint32_t e0, uint32_t e1)
         .cc_mode = 0, .color_mode = VDP1_CMDT_CM_CB_16, .trans_pixel_disable = 0, .end_code_disable = 1
     };
     static const vdp1_cmdt_draw_mode_t ghost_mode = {
-        .cc_mode = 0, .color_mode = VDP1_CMDT_CM_CB_16, .trans_pixel_disable = 0, .end_code_disable = 1,
-        .mesh_enable = 1
+        .cc_mode = VDP1_CMDT_CC_HALF_TRANSPARENT, .color_mode = VDP1_CMDT_CM_CLUT_16,
+        .trans_pixel_disable = 0, .end_code_disable = 1
     };
     for (uint32_t i = 0; i < _n_fx; i++) {
         const fx_t *f = &_fx[i];
@@ -2481,6 +2514,7 @@ _init_vdp1(void)
     /* the materials' palettes (16 colours each) */
     _Static_assert(LEVEL_NUM_PAL <= 256, "more palettes than the colour-table area holds");
     memcpy(_vram.clut_base, level_clut, LEVEL_NUM_PAL * 32);
+    memcpy(&_vram.clut_base[LEVEL_NUM_PAL], fl_lut_ghost, 32);    /* Marley's (half-transparent) */
     _clut_colr0 = (((uintptr_t)_vram.clut_base) >> 3) & 0xFFFF;
 
     /* our own list: libyaul's allocator draws from a small fixed pool */
