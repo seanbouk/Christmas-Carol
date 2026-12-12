@@ -375,8 +375,8 @@ def _kept_raw():
             if is_trim:
                 g = MAX_WHOLE                # long trim: 1.6 m pieces, enough to keep projection sane
                 if any(w in " " + n for w in MOUNT_WORDS):
-                    g = GRID                 # a wall mount: cut on the wall's own grid, so each piece has
-                                             # one wall quad behind it and sorts just after that quad
+                    whole = True             # a wall mount: one quad, sorted after every wall quad it
+                                             # touches (build_level: level_mount_parents)
             elif whole and kind != "door":
                 ext = max((pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts)))
                 if ext > MAX_WHOLE:

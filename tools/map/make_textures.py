@@ -186,7 +186,12 @@ def framed_portrait():
     cols = np.where((a < 200).mean(0) > 0.5)[0]
     rows = np.where((a < 200).mean(1) > 0.5)[0]
     t = 6                                    # a little inside, clear of the wall's last pale rows
-    return im.crop((cols[0] + t, rows[0] + t, cols[-1] + 1 - t, rows[-1] + 1 - t))
+    im = im.crop((cols[0] + t, rows[0] + t, cols[-1] + 1 - t, rows[-1] + 1 - t))
+    a = np.asarray(im).astype(float).mean(2)
+    b = im.height
+    while b > im.height * 0.9 and a[b - 1].mean() > 135:   # the photo's pale wall under the frame
+        b -= 1
+    return im.crop((0, 0, im.width, b))
 
 
 def main():
@@ -211,6 +216,8 @@ def main():
     gown.save(os.path.join(OUT, "dressing_gown.png"))
     port = framed_portrait()
     port.save(os.path.join(OUT, "portrait_marley.png"))
+    belle = Image.open(os.path.join(SRC, "portrait_belle_fal.png")).convert("RGB")
+    belle.crop((4, 4, belle.width - 4, belle.height - 4)).save(os.path.join(OUT, "portrait_belle.png"))
     print("gown", gown.size, "portrait", port.size)
     print("wrote", len(TEXTURES) + 1, "textures to", OUT)
 

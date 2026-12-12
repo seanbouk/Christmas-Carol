@@ -123,11 +123,12 @@ M = dict(
     ink=mat("Ink pot (black glaze)", rgb=(0.02, 0.02, 0.03), rough=0.2),
     gown=mat("Dressing-gown (sprite)", "dressing_gown", scale=1.0),
     portrait=mat("Portrait of Marley (sprite)", "portrait_marley", scale=1.0),
+    belle=mat("Portrait of Belle (sprite)", "portrait_belle", scale=1.0),
     label=mat("Label", rgb=(1.0, 0.85, 0.3), emit=((1.0, 0.85, 0.3), 2.0)),
 )
 
 # sprites: a picture with transparency round it, drawn on one plane (the game skips its clear texels)
-for _m in (M["gown"], M["portrait"]):
+for _m in (M["gown"], M["portrait"], M["belle"]):
     _m["sprite"] = 1
     _nt = _m.node_tree
     _img = next(nd for nd in _nt.nodes if nd.type == "TEX_IMAGE")
@@ -1364,12 +1365,15 @@ for (ax, a0, a1, fixed, out) in (("y", bx0 - CO, bx1, by0 - CO - 0.04, -1), ("y"
             row.append((t, fixed + o, zz) if ax == "y" else (fixed + o, t, zz))
         rows.append(row)
     sheet("Bed valance", rows, M["greenwool"], C_BED)
+# a small portrait of Belle beside the door, "a fair young girl in a mourning-dress" (Stave 2): the
+# girl he gave up for gain, kept where only he would see it
+plane("Portrait of Belle sprite", "y", 4.975 + E + 0.02, 6.85 - 0.17, 6.85 + 0.17, F0 + 1.65, F0 + 2.105, +1, M["belle"], C_BED)
 solid("Closet", [(4.10, 8.95 + DEEPER, F0, 4.85, 9.75 + DEEPER, F0 + 2.40, M["door"]),
                  (4.85, 9.05 + DEEPER, F0 + 0.15, 4.865, 9.65 + DEEPER, F0 + 2.25, M["door"])], C_BED)
 # the dressing-gown is a sprite: a picture of it (transparent round it) on a plane just in front of
 # the dado rail, which stops behind it (see the bedroom's finish)
 # (its picture's proportions: 0.60 x 1.45 m, hung from the hook at its top)
-plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 5.75 - 0.30, 5.75 + 0.30, F0 + 0.55, F0 + 2.00, +1,
+plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 6.02 - 0.30, 6.02 + 0.30, F0 + 0.55, F0 + 2.00, +1,
       M["gown"], C_BED)
 
 # lumber-room: "Old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."
