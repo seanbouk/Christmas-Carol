@@ -140,6 +140,8 @@ def load_obstacles():
     for o in g["obstacles"]:
         lvl = min(FLOOR_LEVELS, key=lambda k: abs(FLOOR_LEVELS[k] - o["level"]))
         hull = shapely.MultiPoint(o["pts"]).convex_hull
+        if hull.geom_type != "Polygon":       # flat things (a surround flush with its breast): a sliver
+            hull = hull.buffer(0.02, cap_style=3)
         obs[lvl].append(hull)
         named[lvl].append((o["name"], hull))
     return obs, named

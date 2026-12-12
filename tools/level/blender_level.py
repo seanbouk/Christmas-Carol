@@ -44,7 +44,7 @@ OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom do
 TRIM_WORDS = (" skirting", " dado rail", " cornice", " frame", " bar", " window board", " shutter",
               " architrave", "Fanlight bar", " wall string", " raised board", " sprite")
 # meshes built face by face in the map (wound the right way, no box to orient)
-EXACT = (" raised board",)
+EXACT = (" raised board", "(solid")         # (solid: build_map.solid's merged hulls
 # convex solids made of quads in the map (more than a box's six faces): drawn as they are, not as
 # their bounding box
 WHOLE_SHAPES = ("Top hat",)
@@ -130,7 +130,16 @@ def split_rows(pts, n, grid):
     return out
 
 
-def split_poly(pts, n, grid, zorg=0.0):
+F1 = 6.50
+
+
+def zorg_of(z0, z1):
+    """Where a wall's rows start: a first-floor room's walls from its floor (rows of the grid up
+    from 3.30 end at the ceiling, 6.50: no 10 cm strip at the top), everything else from 0."""
+    return F0 if z0 >= F0 - 0.01 and z1 <= F1 + 0.01 else 0.0
+
+
+def split_poly(pts, n, grid, zorg=None):
     """Split a planar polygon on a world-aligned grid (for axis-aligned planes) or on its own
     grid (otherwise). Returns quads as 4 corner lists. Rectangles split exactly; other shapes are
     approximated by their bounding rectangle in-plane."""
@@ -147,6 +156,9 @@ def split_poly(pts, n, grid, zorg=0.0):
             k0, k1 = math.floor((lo - org) / grid + 1e-6), math.ceil((hi - org) / grid - 1e-6)
             xs = [lo] + [org + k * grid for k in range(k0 + 1, k1) if lo + 0.05 < org + k * grid < hi - 0.05] + [hi]
             return xs
+        if zorg is None:
+            zs = [p[2] for p in pts]
+            zorg = zorg_of(min(zs), max(zs))
         cu = cuts(min(us), max(us), zorg if u == 2 else 0.0)
         cv = cuts(min(vs), max(vs), zorg if v == 2 else 0.0)
         quads = []
@@ -300,7 +312,8 @@ def _kept_raw():
                     # (where there's no ceiling finish), its underside; the rest is behind finishes
                     c = sum(pts, Vector()) / len(pts)
                     well_edge = nn.y > 0.9 and abs(c.y - LAND_Y_MAP) < 0.06
-                    stair_ceiling = nn.z < -0.9 and c.x < 4.0 and c.y > 4.9
+                    # (not the roof slab: the stair hall has a ceiling finish up there, 2 mm under it)
+                    stair_ceiling = nn.z < -0.9 and c.x < 4.0 and c.y > 4.9 and "roof" not in n
                     if not (well_edge or stair_ceiling):
                         continue
                 keep.append((pts, nn))
@@ -319,6 +332,9 @@ def _kept_raw():
                     if " wall string" in n and nn.x * wall_dir > 0.9:
                         continue
                     keep.append((pts, nn))
+        elif re.fullmatch(r"Half landing \w+", n):
+            # the landing's structure: only its front edge shows (boards on top, a ceiling under it)
+            keep = [(p, nn) for (p, nn, area) in polys if nn.y < -0.9]
         elif kind == "door":
             # the whole slab (its edges show the door's thickness), but not its underside
             keep = [(p, nn) for (p, nn, area) in polys if area >= 0.002 and nn.z > -0.9]
@@ -400,10 +416,10 @@ def export():
     print("EXPORT", len(quads), "quads", len(obstacles), "obstacle groups")
 
 
-def _grid_cuts(lo, hi, grid):
+def _grid_cuts(lo, hi, grid, org=0.0):
     """Cut positions along one world axis: the interval ends plus world grid lines inside it."""
-    k0, k1 = math.floor(lo / grid + 1e-6), math.ceil(hi / grid - 1e-6)
-    return [lo] + [k * grid for k in range(k0 + 1, k1) if lo + 0.05 < k * grid < hi - 0.05] + [hi]
+    k0, k1 = math.floor((lo - org) / grid + 1e-6), math.ceil((hi - org) / grid - 1e-6)
+    return [lo] + [org + k * grid for k in range(k0 + 1, k1) if lo + 0.05 < org + k * grid < hi - 0.05] + [hi]
 
 
 def face_record(pts, n, whole, grid):
@@ -432,7 +448,8 @@ def face_record(pts, n, whole, grid):
         V[va] = vs * (hi[va] - lo[va])
 
         def cuts(axis, sign, g):
-            c = [lo[axis], hi[axis]] if whole else _grid_cuts(lo[axis], hi[axis], g)
+            org = zorg_of(lo[2], hi[2]) if axis == 2 else 0.0
+            c = [lo[axis], hi[axis]] if whole else _grid_cuts(lo[axis], hi[axis], g, org)
             d = [x - lo[axis] for x in c] if sign > 0 else [hi[axis] - x for x in reversed(c)]
             return [round(x, 4) for x in d]
         return dict(o=o, U=U, V=V, cu=cuts(ua, us, grid), cv=cuts(va, vs, grid), axis=a)

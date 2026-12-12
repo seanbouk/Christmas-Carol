@@ -153,16 +153,21 @@ def sample(img, period, u, v):
 
 def door_shade(across, up, w, h, heavy):
     """Six-panel door (as build_map.door_leaf): brightness factor at (across, up) metres on a leaf
-    w x h. The stiles and rails are real raised boards now; the slab shows in the panels, a little
-    darker (recessed, in their shadow)."""
+    w x h. The leaf is one flat face (build_map.door_flat), so the panels are painted in: recessed
+    a little darker, with a shadow along the top and one side of each and a lit edge opposite."""
     rail = 0.13 if heavy else 0.11
     cols = [(rail, w / 2 - 0.04), (w / 2 + 0.04, w - rail)]
     rows = [(rail, h * 0.30), (h * 0.36, h * 0.62), (h * 0.68, h - rail)]
     f = np.ones_like(across)
+    b = 0.025                                        # the bevel round each panel
     for (u0, u1) in cols:
         for (v0, v1) in rows:
             inside = (across > u0) & (across < u1) & (up > v0) & (up < v1)
-            f = np.where(inside, 0.85, f)
+            f = np.where(inside, 0.78, f)
+            shade = inside & ((up > v1 - b) | (across < u0 + b))
+            lit = inside & ~shade & ((up < v0 + b) | (across > u1 - b))
+            f = np.where(shade, 0.5, f)
+            f = np.where(lit, 1.15, f)
     return f
 
 

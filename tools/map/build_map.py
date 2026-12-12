@@ -314,6 +314,70 @@ def sheet(name, rows, material, collection):
     return finish_mesh(name, v, f, material, collection)
 
 
+def solid(name, boxes, collection, xf=None):
+    """Axis-aligned boxes (x0, y0, z0, x1, y1, z1, material) merged into one closed hull: only the
+    faces between the solid and the air, merged into the largest rectangles (no buried or doubled
+    faces to z-fight). One mesh per material, named "<name> (solid, <material>)"; xf places it."""
+    xs = sorted({round(c, 5) for b in boxes for c in (b[0], b[3])})
+    ys = sorted({round(c, 5) for b in boxes for c in (b[1], b[4])})
+    zs = sorted({round(c, 5) for b in boxes for c in (b[2], b[5])})
+    ax = (xs, ys, zs)
+    mats = []
+    occ = {}
+    for i in range(len(xs) - 1):
+        cx = (xs[i] + xs[i + 1]) / 2
+        for j in range(len(ys) - 1):
+            cy = (ys[j] + ys[j + 1]) / 2
+            for k in range(len(zs) - 1):
+                cz = (zs[k] + zs[k + 1]) / 2
+                for b in boxes:
+                    if b[0] < cx < b[3] and b[1] < cy < b[4] and b[2] < cz < b[5]:
+                        if b[6] not in mats:
+                            mats.append(b[6])
+                        occ[(i, j, k)] = mats.index(b[6])
+                        break
+    quads = {m: [] for m in range(len(mats))}
+    names = "xyz"
+    for a in range(3):
+        ua, va = [t for t in range(3) if t != a]
+        nu, nv = len(ax[ua]) - 1, len(ax[va]) - 1
+        for p in range(len(ax[a])):
+            for sg in (-1, 1):
+                # face at plane p facing sg: the cell on the -sg side filled, the +sg side empty
+                grid = {}
+                for iu in range(nu):
+                    for iv in range(nv):
+                        def cell(q):
+                            c = [0, 0, 0]
+                            c[a], c[ua], c[va] = q, iu, iv
+                            return occ.get(tuple(c))
+                        inside = cell(p - 1) if sg > 0 else cell(p)
+                        outside = cell(p) if sg > 0 else cell(p - 1)
+                        if inside is not None and outside is None:
+                            grid[(iu, iv)] = inside
+                done = set()
+                for iu in range(nu):
+                    for iv in range(nv):
+                        if (iu, iv) not in grid or (iu, iv) in done:
+                            continue
+                        m = grid[(iu, iv)]
+                        ok = lambda u_, v_: (u_, v_) in grid and grid[(u_, v_)] == m and (u_, v_) not in done
+                        v1 = iv
+                        while v1 + 1 < nv and ok(iu, v1 + 1):
+                            v1 += 1
+                        u1 = iu
+                        while u1 + 1 < nu and all(ok(u1 + 1, t) for t in range(iv, v1 + 1)):
+                            u1 += 1
+                        for uu in range(iu, u1 + 1):
+                            for vv in range(iv, v1 + 1):
+                                done.add((uu, vv))
+                        quads[m].append(rect_quad(names[a], ax[a][p], ax[ua][iu], ax[ua][u1 + 1],
+                                                  ax[va][iv], ax[va][v1 + 1], sg))
+    for m, qs in quads.items():
+        if qs:
+            quad_mesh(f"{name} (solid, {mats[m].name})", qs, mats[m], collection, xf)
+
+
 def subtract(rect, hole):
     u0, v0, u1, v1 = rect
     h0, k0, h1, k1 = max(u0, hole[0]), max(v0, hole[1]), min(u1, hole[2]), min(v1, hole[3])
@@ -384,6 +448,10 @@ BED_DOOR = (5.40, 6.30, F0, F0 + 2.25)
 # that meet trim (door linings, window reveals and boards) run out GAP to meet it
 E = 0.002
 GAP = 0.02
+# 2026-12-12: the game has no trim (skirting, dado rails, cornices, architraves, stair wall strings,
+# window board lips): z sorting and quad count matter more than hiding joints. TRIM = True puts it back.
+TRIM = False
+GRID = 0.8                                  # the game's wall grid (tools/level): rows from each floor
 ARCHI_W, ARCHI_D = 0.08, 0.035              # door architraves: width, depth (proud of skirting and dado)
 WIN_ARCHI_W = 0.07
 SURROUND = {}                                # opening -> width of the architrave round it
@@ -433,7 +501,7 @@ box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, BACK, S1 + 0.3, M["structure"], C
 
 def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, ceil_coll,
                 panel_mat=None, openings=None, dado=0.95, skirt=0.18, cornice=0.12, floor=True, ceiling=True,
-                trim_holes=None, breasts=None):
+                trim_holes=None, breasts=None, floor_holes=()):
     """Walls run the full height, floor to ceiling, behind the skirting, dado rail and cornice (the
     room is whole without its trim). Trim floats GAP off the wall. In a concave corner the trim on
     the walls along y (W, E) runs to the other wall's finish and the trim on the walls along x
@@ -448,13 +516,18 @@ def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, c
     breasts = breasts or {}
     e = E
     if panel_mat:     # the panelling and the paper meet behind the middle of the dado rail
-        bands = [(z0, z0 + dado + 0.025, panel_mat), (z0 + dado + 0.025, z1, wall_mat)]
+        top = z0 + dado + 0.025
+        if not TRIM:  # no rail to hide the join: on the game's grid line nearest the rail (no extra row)
+            top = z0 + max(1, round((dado + 0.025) / GRID)) * GRID
+        bands = [(z0, top, panel_mat), (top, z1, wall_mat)]
     else:
         bands = [(z0, z1, wall_mat)]
     trims = [("skirting", z0, z0 + skirt, 0.022)]
     if panel_mat or dado:
         trims.append(("dado rail", z0 + dado, z0 + dado + 0.05, 0.03))
     trims.append(("cornice", z1 - cornice, z1, 0.07))
+    if not TRIM:
+        trims = []
 
     def finish(tag, ax, at, u0, u1, sg, holes):
         for bi, (b0, b1, bm) in enumerate(bands):
@@ -507,8 +580,9 @@ def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, c
                     run(f"breast {k} side", "y", yy, ys, lambda dp: X + e + dp, lambda dp: fx + GAP, [])
                 else:
                     run(f"breast {k} side", "y", yy, ys, lambda dp: fx - GAP, lambda dp: X - e - dp, [])
-    if floor:
-        plane(f"{name} floor", "z", z0 + e, x0, x1, y0, y1, +1, floor_mat, collection)
+    if floor:    # floor_holes (x0, x1, y0, y1): hearths, the foot of a chimney breast
+        for i, (a, c, b, d) in enumerate(cut([(x0, y0, x1, y1)], [(h[0], h[1], h[2], h[3]) for h in floor_holes])):
+            plane(f"{name} floor{'' if i == 0 else f' {i}'}", "z", z0 + e, a, b, c, d, +1, floor_mat, collection)
     if ceiling:
         plane(f"{name} ceiling", "z", z1 - e, x0, x1, y0, y1, -1, M["ceiling"], ceil_coll)
 
@@ -522,9 +596,14 @@ OY0, OY1 = 2.10, 3.00        # fire opening
 OZ1 = F0 + 0.95
 LX = 0.225                   # left party wall face
 lby0, lby1, loy0, loy1, loz = 0.95, 2.25, 1.30, 1.90, F0 + 0.75
+# without trim the surrounds are stone faces flush with the breast, its full width (no paper behind
+# them, no narrow strips beside them), up to these heights; the sitting-room's mantel shelf sits on top
+SURR_TOP, SHELF_TOP = OZ1 + 0.26, OZ1 + 0.31
+LSURR_TOP = F0 + 1.05
 room_finish("Hall", 0.225, 0.225, 2.925, 4.825, G0, G1, M["wp_hall"], C_HALL, M["flags"], C_CEIL_G,
             panel_mat=M["panel"],
-            openings={"S": [FRONT_DOOR, FANLIGHT], "E": [HALL_OFFICE_DOOR], "N": [ARCH]})
+            openings={"S": [FRONT_DOOR, FANLIGHT] if TRIM else [(FRONT_DOOR[0], FRONT_DOOR[1], G0, FANLIGHT[3])],
+                      "E": [HALL_OFFICE_DOOR], "N": [ARCH]})
 # stair hall: one tall space, wallpaper above a dado at ground level only (stair walls plain papered)
 room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_STAIR, M["flags"], C_CEIL_S,
             panel_mat=None, dado=0, cornice=0.14,
@@ -538,6 +617,8 @@ room_finish("Stair hall", 0.225, 4.975, 3.925, BACK_IN, G0, S1, M["wp_hall"], C_
             trim_holes={"W": [(LAND_Y, HALF_Y, G0 - 1.0, G0 + 1.0)]})
 for lvl, zz in (("first", F0), ("second", S0)):    # landing floors, with skirtings
     plane(f"{lvl} floor landing", "z", zz + 0.002, 0.225, 3.925, 4.975, LAND_Y, +1, M["boards"], C_STAIR)
+    if not TRIM:
+        continue
     sd = E + GAP + 0.022                         # skirting front, off the structure face
     box(f"{lvl} landing skirting W", 0.225 + E + GAP, 4.975, zz, 0.225 + sd, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
     box(f"{lvl} landing skirting E", 3.925 - sd, 4.975, zz, 3.925 - E - GAP, LAND_Y, zz + 0.18, M["panel"], C_STAIR)
@@ -548,14 +629,16 @@ room_finish("Lobby", 0.225, 2.975, 2.325, 4.825, F0, F1, M["wp_sitting"], C_LOBB
             panel_mat=M["panel"], openings={"N": [HEAVY_DOOR], "E": [SIT_DOOR], "S": [LUMBER_DOOR]})
 room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMBER, M["boards"], C_CEIL_F,
             panel_mat=None, dado=0, openings={"S": [WIN_F(BAYS[0])], "N": [LUMBER_DOOR]},
-            breasts={"W": [(lby0, lby1, 0.32, [(loy0, loy1, F0, loz)],
-                            [(loy0 - 0.14, loy1 + 0.14, F0 - 1.0, loz + 0.15)])]})
+            breasts={"W": [(lby0, lby1, 0.32, [(loy0, loy1, F0, loz)] if TRIM else [(lby0 - 0.01, lby1 + 0.01, F0 - 1.0, LSURR_TOP)],
+                            [(loy0 - 0.14, loy1 + 0.14, F0 - 1.0, loz + 0.15)])]},
+            floor_holes=() if TRIM else [(LX, LX + 0.62, lby0 - E, lby1 + E)])
 room_finish("Sitting-room", 2.475, 0.225, 7.775, 4.825, F0, F1, M["wp_sitting"], C_SIT, M["boards"], C_CEIL_F,
             panel_mat=M["panel"],
             openings={"S": [WIN_F(b) for b in BAYS[1:]], "W": [SIT_DOOR], "N": [BED_DOOR]},
             # the trim stops at the stone surround and runs under the mantel shelf
-            breasts={"E": [(FY0, FY1, 0.45, [(OY0, OY1, F0, OZ1)],
-                            [(OY0 - 0.24, OY1 + 0.24, F0 - 1.0, OZ1 + 0.31)])]})
+            breasts={"E": [(FY0, FY1, 0.45, [(OY0, OY1, F0, OZ1)] if TRIM else [(FY0 - 0.01, FY1 + 0.01, F0 - 1.0, SHELF_TOP)],
+                            [(OY0 - 0.24, OY1 + 0.24, F0 - 1.0, OZ1 + 0.31)])]},
+            floor_holes=() if TRIM else [(BX - 0.45, FX, FY0 - E, FY1 + E)])
 room_finish("Bedroom", 4.075, 4.975, 7.775, BACK_IN, F0, F1, M["wp_bed"], C_BED, M["boards"], C_CEIL_F,
             panel_mat=None, openings={"S": [BED_DOOR], "N": [BED_WIN]},
             # the dado rail stops at the dressing-gown's sides (it hangs over it; a sprite can't sort
@@ -563,6 +646,12 @@ room_finish("Bedroom", 4.075, 4.975, 7.775, BACK_IN, F0, F1, M["wp_bed"], C_BED,
             trim_holes={"W": [(5.75 - 0.32, 5.75 + 0.32, F0 + 0.90, F0 + 1.05)]})
 
 # ------------------------------------------------------------------ doors and windows
+
+
+def door_flat(name, w, h, xf, material, collection, faces=((0.001, 1), (-0.001, -1))):
+    """The game's door leaf: a single face each way it can be seen, paper thin, its panels painted
+    in (tools/level/build_level.py door_shade). faces: (offset along the leaf's normal, facing)."""
+    quad_mesh(name, [rect_quad("y", t, 0, w, 0, h, sd) for (t, sd) in faces], material, collection, xf)
 
 
 def door_leaf(name, w, h, t, xf, material, collection, heavy=False):
@@ -609,7 +698,7 @@ def linings(name, axis, at, opening, wall_t, c, head_z=None, ext=None):
     u0, u1, z0, z1 = opening
     hz = z1 if head_z is None else head_z
     if ext is None:
-        ext = GAP + ARCHI_D                 # out to the front of the architrave: its inner side
+        ext = GAP + ARCHI_D if TRIM else 0.0   # out to the front of the architrave: its inner side
     w0, w1 = at - wall_t / 2, at + wall_t / 2
     a0, a1 = w0 - E - ext, w1 + E + ext
     if any(abs(z0 - f) < 1e-6 for f in (G0, F0, S0)):
@@ -662,20 +751,26 @@ def architraves(name, axis, at, opening, wall_t, c, hz, w=ARCHI_W):
     """The architrave on both faces of an opening, floating GAP off the wall finish: front and
     outer faces only; the linings run out to its front and form its inner side."""
     u0, u1, z0, _ = opening
+    if not TRIM:
+        return
     for sd in (-1, 1):
         nf = at + sd * (wall_t / 2 + E + GAP)
         quad_mesh(f"{name} architrave", frame_quads(axis, nf, sd, u0, u1, z0, hz, w, ARCHI_D), M["panel"], c)
 
 
 def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, heavy=False, collection=None,
-               knocker=False, bolts=0, head_z=None):
+               knocker=False, bolts=0, head_z=None, seen=0):
     """Door in a wall opening. axis 'x' = wall runs along x (plane y=at); open_angle in radians,
-    swinging towards +normal of the plane."""
+    swinging towards +normal of the plane. seen (+1 / -1): a closed door seen from that side only:
+    without trim it's a face flush with that side's wall finish, filling the hole (no linings);
+    seen 0 keeps it in the middle of the wall, lined (the front door's deep reveal)."""
     c = collection or C_DOORS
     u0, u1, z0, z1 = opening
     w, h = u1 - u0, z1 - z0
     t = 0.05 if heavy else 0.04                       # the slab; raised boards add 2.5-3 cm a side
     hb = t / 2 + (0.03 if heavy else 0.025)           # half the leaf's thickness, boards included
+    if not TRIM:
+        hb = 0.001                                    # paper thin
     hu = u0 if hinge_end == 0 else u1
     sgn = 1 if hinge_end == 0 else -1
     a = open_angle
@@ -690,7 +785,8 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
     else:
         side = 1 if math.sin(a) > 0 else -1
         past = abs(a) - math.pi / 2                   # how far it swings past square to the wall
-        inset = hb if past <= 0 else (hb * math.cos(past) + (E + GAP + ARCHI_D + hb * math.sin(past)) * math.tan(past))
+        proud = E + GAP + ARCHI_D if TRIM else E
+        inset = hb if past <= 0 else (hb * math.cos(past) + (proud + hb * math.sin(past)) * math.tan(past))
         pu, pn = hu + sgn * inset, at + side * wall_t / 2
 
     def xf(p):
@@ -700,11 +796,22 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
         if axis == "x":
             return (pu + du, pn + dn, z0 + lv)
         return (pn + dn, pu + du, z0 + lv)
-    door_leaf(name, w, h, t, xf, M["door"], c, heavy)
-    linings(f"{name} lining", axis, at, opening, wall_t, c, head_z)
+    if TRIM:
+        door_leaf(name, w, h, t, xf, M["door"], c, heavy)
+    elif a != 0.0:
+        door_flat(name, w, h, xf, M["door"], c)
+    elif seen:
+        hb = wall_t / 2 + E                           # flush with the seen side's wall finish
+        door_flat(name, w, h, xf, M["door"], c, faces=((seen * hb, seen),))
+    else:
+        door_flat(name, w, h, xf, M["door"], c, faces=((0.0, 1),))
+    if TRIM or a != 0.0 or not seen:
+        linings(f"{name} lining", axis, at, opening, wall_t, c, head_z)
     architraves(name, axis, at, opening, wall_t, c, z1 if head_z is None else head_z)
     if open_angle == 0.0:
-        # rim lock and knob on the +normal face
+        # rim lock and knob on the seen face (+normal unless seen says otherwise)
+        if seen < 0:
+            at, hb = at - 2 * hb - 0.03, hb
         lu = u1 - 0.12 if hinge_end == 0 else u0 + 0.12
         if axis == "x":
             box(f"{name} rim lock", lu - 0.10, at + hb, z0 + 0.95, lu + 0.04, at + hb + 0.03, z0 + 1.10, M["iron"], c)
@@ -734,6 +841,8 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
     yi = wall_y + inner_sign * 0.225      # inner face of the wall
     yg = yi + inner_sign * (E + GAP)      # where the floating trim starts
     ya = yg + inner_sign * ARCHI_D        # the front of the trim: reveals and sill run out to it
+    if not TRIM:
+        ya = yi + inner_sign * E          # no trim: the reveals stop at the wall finish
     c = collection
     plane(f"{name} night", "y", wall_y - inner_sign * 0.22, u0, u1, z0, z1, inner_sign, M["night"], c)
     plane(f"{name} glass", "y", yf, u0, u1, z0, z1, inner_sign, M["glass"], c)
@@ -757,10 +866,12 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
     plane(f"{name} reveal head", "z", z1 - 0.001, u0, u1, r0, r1, -1, M["panel"], c)
     plane(f"{name} reveal sill", "z", z0 + 0.001, u0, u1, r0, r1, +1, M["panel"], c)
     # trim: a lip under the sill's front, a little wider, and the frame's front and outer faces
-    box(f"{name} window board lip", u0 - 0.09, yg, z0 - 0.06, u1 + 0.09, ya + inner_sign * 0.025, z0 - 0.002,
-        M["panel"], c)
-    quad_mesh(f"{name} architrave", frame_quads("x", yg, inner_sign, u0, u1, z0, z1, WIN_ARCHI_W, ARCHI_D),
-              M["panel"], c)
+    if TRIM:
+        box(f"{name} window board lip", u0 - 0.09, yg, z0 - 0.06, u1 + 0.09, ya + inner_sign * 0.025, z0 - 0.002,
+            M["panel"], c)
+    if TRIM:
+            quad_mesh(f"{name} architrave", frame_quads("x", yg, inner_sign, u0, u1, z0, z1, WIN_ARCHI_W, ARCHI_D),
+                  M["panel"], c)
     if not shutters_closed:
         for (sa, sb) in ((u0, u0 + 0.05), (u1 - 0.05, u1)):
             box(f"{name} shutter", sa, yf + inner_sign * 0.05, z0, sb, yi, z1, M["panel"], c)
@@ -779,20 +890,21 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
 place_door("Front door", "x", 0.0, FRONT_DOOR, 0.45, heavy=True, collection=C_HALL, knocker=True, bolts=2,
            head_z=FANLIGHT[3])
 # the transom runs from the fanlight glass to the front of the architrave; its underside is lined
-_tf = 0.225 + E + GAP + ARCHI_D
+_tf = 0.225 + E + GAP + ARCHI_D if TRIM else 0.225 + E
 box("Front door transom", FRONT_DOOR[0], -0.05, FRONT_DOOR[3], FRONT_DOOR[1], _tf, FANLIGHT[2], M["panel"], C_HALL)
-plane("Front door transom lining", "z", FRONT_DOOR[3] - 0.001, FRONT_DOOR[0], FRONT_DOOR[1], -0.05, _tf, -1,
-      M["panel"], C_HALL)
+if TRIM:
+    plane("Front door transom lining", "z", FRONT_DOOR[3] - 0.001, FRONT_DOOR[0], FRONT_DOOR[1], -0.05, _tf, -1,
+          M["panel"], C_HALL)
 plane("Fanlight glass", "y", -0.05, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["glass"], C_HALL)
 plane("Fanlight night", "y", -0.20, *FANLIGHT[:2], *FANLIGHT[2:], +1, M["night"], C_HALL)
 for k in range(1, 6):
     uu = FANLIGHT[0] + (FANLIGHT[1] - FANLIGHT[0]) * k / 6
     box("Fanlight bar", uu - 0.012, -0.06, FANLIGHT[2], uu + 0.012, -0.04, FANLIGHT[3], M["panel"], C_HALL)
-place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL)
+place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_HALL, seen=-1)
 linings("Hall arch lining", "x", 4.9, ARCH, 0.15, C_HALL)
 architraves("Hall arch", "x", 4.9, ARCH, 0.15, C_HALL, ARCH[3], w=SURROUND[ARCH])
-place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR)
-place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR)
+place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR, seen=-1)
+place_door("Second floor office door", "x", 4.9, OFFICE2_DOOR, 0.15, collection=C_STAIR, seen=1)
 # Scrooge's heavy door: standing open into the lobby (every door you can walk through is open)
 place_door("Scrooge's heavy door (open)", "x", 4.9, HEAVY_DOOR, 0.15, open_angle=-math.radians(100), heavy=True,
            collection=C_LOBBY)
@@ -827,10 +939,14 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
     if x0 < 1.0:                                    # wall on the left (flight A)
         wall_xs, well_xs = x0 + E + GAP, x1
         sx0, sx1 = wall_xs + st, x1                 # steps run from the wall string to the well
+        if not TRIM:
+            sx0 = x0 + E                            # no wall string: from the wall finish
         fx0, fx1 = x0, x1 + st                      # soffit: wall to the well string's outer face
     else:                                           # wall on the right (flight B)
         wall_xs, well_xs = x1 - E - GAP - st, x0 - st
         sx0, sx1 = x0, wall_xs
+        if not TRIM:
+            sx1 = x1 - E
         fx0, fx1 = x0 - st, x1
     under = 0.03                                    # string bottom and soffit: this far under the root line
     for s in range(n):
@@ -843,7 +959,7 @@ def flight(name, x0, x1, y_bottom, y_top, z_bottom, z_top, collection, broken=()
         # face, so the game's riser fronts and tread tops meet edge to edge (watertight)
         box(f"{name} riser {s}", sx0, ya - d * 0.012, zr0, sx1, ya + d * 0.012, zr1, M["panel"], collection)
         box(f"{name} tread {s}", sx0, ya - d * 0.012, zr1 - 0.03, sx1, yb - d * 0.012, zr1, M["oak"], collection)
-    for xs, nm in ((wall_xs, "wall string"), (well_xs, "well string")):
+    for xs, nm in ((wall_xs, "wall string"), (well_xs, "well string")) if TRIM else ((well_xs, "well string"),):
         pts = [(y_bottom, z_bottom - under), (y_top, z_top - under),
                (y_top, z_top + rise + 0.15), (y_bottom, z_bottom + rise + 0.15)]
         prism(f"{name} {nm}", pts, "x", xs, xs + st, M["panel"], collection)
@@ -930,12 +1046,23 @@ box("Chimney breast (over the opening)", BX, OY0, OZ1, FX, OY1, F1, M["structure
 box("Firebox back", FX - 0.08, OY0, F0, FX, OY1, OZ1, M["structure"], cs)
 # (the breast's paper, panelling and trim are part of the sitting-room's finish)
 # Portland stone bolection surround and mantel
-box("Surround jamb L", BX - 0.06, OY0 - 0.22, F0, BX - E, OY0, OZ1, M["portland"], cs)
-box("Surround jamb R", BX - 0.06, OY1, F0, BX - E, OY1 + 0.22, OZ1, M["portland"], cs)
-box("Surround lintel", BX - 0.06, OY0 - 0.22, OZ1, BX - E, OY1 + 0.22, OZ1 + 0.24, M["portland"], cs)
-box("Surround bolection roll", BX - 0.09, OY0 - 0.24, OZ1 + 0.18, BX - 0.06, OY1 + 0.24, OZ1 + 0.24, M["portland"], cs)
-box("Mantel shelf", BX - 0.16, OY0 - 0.32, OZ1 + 0.26, BX - E, OY1 + 0.32, OZ1 + 0.31, M["portland"], cs)
-box("Hearth stone", BX - 0.45, OY0 - 0.35, F0, BX - E, OY1 + 0.35, F0 + 0.03, M["portland"], cs)
+if TRIM:
+    box("Surround jamb L", BX - 0.06, OY0 - 0.22, F0, BX - E, OY0, OZ1, M["portland"], cs)
+    box("Surround jamb R", BX - 0.06, OY1, F0, BX - E, OY1 + 0.22, OZ1, M["portland"], cs)
+    box("Surround lintel", BX - 0.06, OY0 - 0.22, OZ1, BX - E, OY1 + 0.22, OZ1 + 0.24, M["portland"], cs)
+    box("Surround bolection roll", BX - 0.09, OY0 - 0.24, OZ1 + 0.18, BX - 0.06, OY1 + 0.24, OZ1 + 0.24, M["portland"], cs)
+    box("Mantel shelf", BX - 0.16, OY0 - 0.32, OZ1 + 0.26, BX - E, OY1 + 0.32, OZ1 + 0.31, M["portland"], cs)
+    box("Hearth stone", BX - 0.45, OY0 - 0.35, F0, BX - E, OY1 + 0.35, F0 + 0.03, M["portland"], cs)
+else:
+    # the breast's face below the shelf is the stone surround (the paper stops above the shelf)
+    plane("Surround jamb L", "x", BX - E, FY0 - E, OY0, F0, SURR_TOP, -1, M["portland"], cs)
+    plane("Surround jamb R", "x", BX - E, OY1, FY1 + E, F0, SURR_TOP, -1, M["portland"], cs)
+    plane("Surround lintel", "x", BX - E, OY0, OY1, OZ1, SURR_TOP, -1, M["portland"], cs)
+    # the shelf runs a little past the breast's sides (its ends clear of their paper)
+    box("Mantel shelf", BX - 0.16, FY0 - 0.04, SURR_TOP, BX - E, FY1 + 0.04, SHELF_TOP, M["portland"], cs)
+    # hearth and the firebox floor, set into the boards (the floor has a hole for them)
+    plane("Hearth stone", "z", F0 + E, BX - 0.45, BX - E, FY0 - E, FY1 + E, +1, M["portland"], cs)
+    plane("Hearth stone (firebox)", "z", F0 + E, BX - E, FX - 0.08, OY0, OY1, +1, M["portland"], cs)
 # firebox lined with Dutch tiles ("paved all round with quaint Dutch tiles")
 plane("Dutch tiles, back", "x", FX - 0.08, OY0, OY1, F0, OZ1, -1, M["tiles"], cs)
 plane("Dutch tiles, left cheek", "y", OY0 + 0.001, BX, FX - 0.08, F0, OZ1, +1, M["tiles"], cs)
@@ -1072,16 +1199,16 @@ def chair_wing_game(name, cx, cy, ang):
     R = rot_z(cx, cy, ang)
     z = F0
     U = M["oxblood"]
-    box(f"{name} seat", -0.40, -0.35, z + 0.18, 0.40, 0.35, z + 0.46, U, C_GAME, R)
-    box(f"{name} back", -0.31, 0.20, z + 0.46, 0.31, 0.36, z + 1.15, U, C_GAME, R)
+    bx = [(-0.40, -0.35, z + 0.18, 0.40, 0.35, z + 0.46, U), (-0.31, 0.20, z + 0.46, 0.31, 0.36, z + 1.15, U)]
     for sd in (-1, 1):
         x0, x1 = sorted((sd * 0.31, sd * 0.40))
-        box(f"{name} arm {sd}", x0, -0.35, z + 0.46, x1, 0.36, z + 0.66, U, C_GAME, R)
-        box(f"{name} wing {sd}", x0, 0.02, z + 0.66, x1, 0.36, z + 1.05, U, C_GAME, R)
+        bx.append((x0, -0.35, z + 0.46, x1, 0.36, z + 0.66, U))       # arm
+        bx.append((x0, 0.02, z + 0.66, x1, 0.36, z + 1.05, U))        # wing
     for sx in (-1, 1):
         for sy in (-1, 1):
-            box(f"{name} leg", sx * 0.33 - 0.025, sy * 0.28 - 0.025, z, sx * 0.33 + 0.025, sy * 0.28 + 0.025, z + 0.18,
-                M["mahog"], C_GAME, R)
+            bx.append((sx * 0.33 - 0.025, sy * 0.28 - 0.025, z, sx * 0.33 + 0.025, sy * 0.28 + 0.025, z + 0.18,
+                       M["mahog"]))
+    solid(name, bx, C_GAME, R)
 
 
 def chair_side(name, cx, cy, ang, c):
@@ -1131,12 +1258,13 @@ box("Quill vane", 0.10, -0.02, 0.0, 0.26, 0.02, 0.002, M["feather"], cp, quill)
 # the sofa ("nobody under the sofa") against the lobby wall
 sx0 = 2.475
 # (0.15 m along from where it was: it clipped the writing table)
-box("Sofa seat", sx0 + 0.02, 1.15, F0 + 0.16, sx0 + 0.72, 2.85, F0 + 0.44, M["charcoal"], cs)
-box("Sofa back", sx0 + 0.02, 1.15, F0 + 0.44, sx0 + 0.20, 2.85, F0 + 0.95, M["charcoal"], cs)
+_sofa = [(sx0 + 0.02, 1.15, F0 + 0.16, sx0 + 0.72, 2.85, F0 + 0.44, M["charcoal"]),
+         (sx0 + 0.02, 1.15, F0 + 0.44, sx0 + 0.20, 2.85, F0 + 0.95, M["charcoal"])]
 for yy in (1.15, 2.71):
-    box("Sofa arm", sx0 + 0.02, yy, F0 + 0.44, sx0 + 0.72, yy + 0.14, F0 + 0.66, M["charcoal"], cs)
+    _sofa.append((sx0 + 0.02, yy, F0 + 0.44, sx0 + 0.72, yy + 0.14, F0 + 0.66, M["charcoal"]))
 for (lx, ly) in ((0.06, 1.19), (0.66, 1.19), (0.06, 2.81), (0.66, 2.81)):
-    box("Sofa leg", sx0 + lx - 0.025, ly - 0.025, F0, sx0 + lx + 0.025, ly + 0.025, F0 + 0.16, M["mahog"], cs)
+    _sofa.append((sx0 + lx - 0.025, ly - 0.025, F0, sx0 + lx + 0.025, ly + 0.025, F0 + 0.16, M["mahog"]))
+solid("Sofa", _sofa, cs)
 
 # lobby: coat pegs by the heavy door, his great-coat and hat
 box("Peg rail", 0.227, 3.30, F0 + 1.70, 0.25, 4.60, F0 + 1.80, M["mahog"], C_LOBBY)
@@ -1166,12 +1294,14 @@ hat_part("Top hat crown", 0.02, 0.18, 0.095, 0.105)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
 bx0, bx1, by0, by1 = 5.70, 7.72, 7.30 + DEEPER, 8.90 + DEEPER
-box("Bed frame", bx0, by0, F0 + 0.25, bx1, by1, F0 + 0.50, M["mahog"], C_BED)
-box("Mattress and coverlet", bx0 + 0.03, by0 + 0.03, F0 + 0.50, bx1 - 0.03, by1 - 0.03, F0 + 0.72, M["greenwool"], C_BED)
-box("Bolster", bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0.86, M["ceiling"], C_BED)
+# one solid: frame, mattress, bolster, posts and tester (overlapping boxes z-fought on the Saturn)
+_bed = [(bx0, by0, F0 + 0.25, bx1, by1, F0 + 0.50, M["mahog"]),
+        (bx0 + 0.03, by0 + 0.03, F0 + 0.50, bx1 - 0.03, by1 - 0.03, F0 + 0.72, M["greenwool"]),
+        (bx1 - 0.40, by0 + 0.10, F0 + 0.72, bx1 - 0.10, by1 - 0.10, F0 + 0.86, M["ceiling"]),
+        (bx0 - 0.06, by0 - 0.06, F0 + 2.30, bx1 + 0.06, by1 + 0.06, F0 + 2.45, M["greenwool"])]
 for (px, py) in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
-    box("Bed post", px - 0.045, py - 0.045, F0, px + 0.045, py + 0.045, F0 + 2.35, M["mahog"], C_BED)
-box("Tester (canopy)", bx0 - 0.06, by0 - 0.06, F0 + 2.30, bx1 + 0.06, by1 + 0.06, F0 + 2.45, M["greenwool"], C_BED)
+    _bed.append((px - 0.045, py - 0.045, F0, px + 0.045, py + 0.045, F0 + 2.30, M["mahog"]))
+solid("Bed", _bed, C_BED)
 def tied_curtain(name, px, py, ux, uy, nx, ny, tie, w_top, w_tie, w_bot, folds, depth, coll_):
     """Gathered curtain hanging from the tester rail at a post: (u) runs along the rail away from
     the post, (n) is the pleat depth direction. It's pinched in tight at the tie-back and falls
@@ -1221,11 +1351,11 @@ for (ax, a0, a1, fixed, out) in (("y", bx0, bx1, by0 - 0.07, -1), ("y", bx0, bx1
             row.append((t, fixed + o, zz) if ax == "y" else (fixed + o, t, zz))
         rows.append(row)
     sheet("Bed valance", rows, M["greenwool"], C_BED)
-box("Closet", 4.10, 8.95 + DEEPER, F0, 4.85, 9.75 + DEEPER, F0 + 2.40, M["door"], C_BED)
-box("Closet door panel", 4.85, 9.05 + DEEPER, F0 + 0.15, 4.865, 9.65 + DEEPER, F0 + 2.25, M["door"], C_BED)
+solid("Closet", [(4.10, 8.95 + DEEPER, F0, 4.85, 9.75 + DEEPER, F0 + 2.40, M["door"]),
+                 (4.85, 9.05 + DEEPER, F0 + 0.15, 4.865, 9.65 + DEEPER, F0 + 2.25, M["door"])], C_BED)
 # the dressing-gown is a sprite: a picture of it (transparent round it) on a plane just in front of
 # the dado rail, which stops behind it (see the bedroom's finish)
-plane("Dressing-gown sprite", "x", 4.075 + E + 0.06, 5.75 - 0.40, 5.75 + 0.40, F0 + 0.62, F0 + 2.00, +1,
+plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 5.75 - 0.40, 5.75 + 0.40, F0 + 0.62, F0 + 2.00, +1,
       M["gown"], C_BED)
 
 # lumber-room: "Old fire-guard, old shoes, two fish-baskets, washing-stand on three legs, and a poker."
@@ -1245,11 +1375,19 @@ for yy, sg in ((loy0 + 0.001, +1), (loy1 - 0.001, -1)):
     plane("Lumber-room fire opening cheek", "y", yy, LX + 0.06, LX + 0.32, F0, loz, sg, M["coal"], cl)
 plane("Lumber-room fire opening throat", "z", loz - 0.001, LX + 0.06, LX + 0.32, loy0, loy1, -1, M["coal"], cl)
 plane("Lumber-room fire back", "x", LX + 0.06, loy0, loy1, F0, loz, +1, M["coal"], cl)
-box("Plain stone surround jamb", LX + 0.322, loy0 - 0.14, F0, LX + 0.362, loy0, loz, M["portland"], cl)
-box("Plain stone surround jamb", LX + 0.322, loy1, F0, LX + 0.362, loy1 + 0.14, loz, M["portland"], cl)
-box("Plain stone surround head", LX + 0.322, loy0 - 0.14, loz, LX + 0.362, loy1 + 0.14, loz + 0.15, M["portland"], cl)
-box("Cold hearth", LX + 0.362, loy0 - 0.2, F0, LX + 0.62, loy1 + 0.2, F0 + 0.04, M["portland"], cl)
-plane("Lumber-room hearth in the opening", "z", F0 + 0.04, LX + 0.06, LX + 0.322, loy0, loy1, +1, M["portland"], cl)
+if TRIM:
+    box("Plain stone surround jamb", LX + 0.322, loy0 - 0.14, F0, LX + 0.362, loy0, loz, M["portland"], cl)
+    box("Plain stone surround jamb", LX + 0.322, loy1, F0, LX + 0.362, loy1 + 0.14, loz, M["portland"], cl)
+    box("Plain stone surround head", LX + 0.322, loy0 - 0.14, loz, LX + 0.362, loy1 + 0.14, loz + 0.15, M["portland"], cl)
+    box("Cold hearth", LX + 0.362, loy0 - 0.2, F0, LX + 0.62, loy1 + 0.2, F0 + 0.04, M["portland"], cl)
+    plane("Lumber-room hearth in the opening", "z", F0 + 0.04, LX + 0.06, LX + 0.322, loy0, loy1, +1, M["portland"], cl)
+else:
+    _lf = LX + 0.32 + E                       # the breast's face: the surround, flush, its full width
+    plane("Plain stone surround jamb L", "x", _lf, lby0 - E, loy0, F0, LSURR_TOP, +1, M["portland"], cl)
+    plane("Plain stone surround jamb R", "x", _lf, loy1, lby1 + E, F0, LSURR_TOP, +1, M["portland"], cl)
+    plane("Plain stone surround head", "x", _lf, loy0, loy1, loz, LSURR_TOP, +1, M["portland"], cl)
+    plane("Cold hearth", "z", F0 + E, _lf, LX + 0.62, lby0 - E, lby1 + E, +1, M["portland"], cl)
+    plane("Lumber-room hearth in the opening", "z", F0 + E, LX + 0.06, _lf, loy0, loy1, +1, M["portland"], cl)
 box("Cold grate (empty)", LX + 0.10, loy0 + 0.08, F0 + 0.10, LX + 0.26, loy1 - 0.08, F0 + 0.13, M["iron"], cl)
 for k in range(4):
     zz = F0 + 0.15 + k * 0.05
