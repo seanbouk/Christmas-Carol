@@ -1,21 +1,29 @@
-"""Flame sprites: an animated flame (8 frames, 16 x 32, 4-bit) for the candle, the grate's fire and
-the candle's reflections in the windows. Drawn by the VDP1 in colour-bank mode through VDP2 CRAM
-(sprite register 1, priority 7), so they skip the scene's halving and burn at full brightness.
+"""Fire and flame sprites, drawn by the VDP1 in 4-bit colour-bank mode through VDP2 CRAM (sprite
+register 1, priority 7): they skip the scene's halving and burn at full brightness, and their colours
+can change at run time (the coal and grate glow as the fire takes).
 
     python tools/level/flames.py [preview.png]
 
-Writes saturn/level/gen/flames.h: the frames (index 0 clear), a 16-colour ramp and a dim copy of
-it (for reflections).
+  fire     8 frames, 16 x 32: the grate's flames (heat: red edges to a white-yellow core)
+  candle   8 frames, 16 x 32: slimmer; blue at the foot, pale yellow almost all the way up, a little
+           orange at the tip (coloured by place in the flame, not heat)
+  grate    the iron grate's front (fal, keyed off green), 64 x 36
+  coal     the heap of coal behind it (fal, keyed), 64 x 24
+Each sprite's index 0 is clear. Palettes: fire, fire dim (reflections), candle, candle dim, and the
+grate's and coal's cold and lit colours (the game blends between them).
+
+Writes saturn/level/gen/flames.h.
 """
 import math
 import os
 import sys
 
 import numpy as np
+from PIL import Image
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+SRC = os.path.join(ROOT, "docs", "map", "textures", "source")
 W, H, FRAMES = 16, 32, 8
-# the ramp, index 1 (coolest, the edge) .. 15 (hottest, the core): deep red, orange, yellow, white
 KEYS = [(0.0, (10, 1, 0)), (0.30, (26, 6, 0)), (0.55, (31, 14, 1)), (0.78, (31, 24, 5)), (1.0, (31, 31, 22))]
 
 
@@ -27,65 +35,131 @@ def ramp(t):
     return KEYS[-1][1]
 
 
-def frame(k):
-    """heat 0..1 per texel: a teardrop, its upper part licking side to side and the tip flickering"""
+def frame(k, slim=1.0):
+    """heat 0..1 per texel, s (0 tip .. 1 base) and r (0 middle .. 1 edge): a teardrop, its upper part
+    licking side to side"""
     ph = 2 * math.pi * k / FRAMES
-    img = np.zeros((H, W))
-    tip = 0.04 + 0.05 * (0.5 + 0.5 * math.sin(ph * 2 + 1.3))          # how far down the tip is
+    img, sv, rv = np.zeros((H, W)), np.zeros((H, W)), np.zeros((H, W))
+    tip = 0.04 + 0.05 * (0.5 + 0.5 * math.sin(ph * 2 + 1.3))
     for y in range(H):
-        v = (y + 0.5) / H                                              # 0 top .. 1 bottom
+        v = (y + 0.5) / H
         if v < tip:
             continue
-        s = (v - tip) / (1 - tip)                                      # 0 at the tip .. 1 at the base
-        # width: a teardrop, fullest a fifth of the way up from the base
-        wid = 0.46 * math.sin(math.pi * min(1.0, s / 0.8) * 0.5) ** 0.9 * max(0.0, 1 - max(0.0, s - 0.78) * 4.2)
-        lick = (1 - s) ** 1.6 * (0.16 * math.sin(ph + s * 5.0) + 0.06 * math.sin(2 * ph + s * 11.0))
+        s = (v - tip) / (1 - tip)
+        wid = slim * 0.46 * math.sin(math.pi * min(1.0, s / 0.8) * 0.5) ** 0.9 * max(0.0, 1 - max(0.0, s - 0.78) * 4.2)
+        lick = (1 - s) ** 1.6 * (0.16 * math.sin(ph + s * 5.0) + 0.06 * math.sin(2 * ph + s * 11.0)) * slim
         for x in range(W):
             u = (x + 0.5) / W - 0.5 - lick
             if wid <= 0 or abs(u) >= wid:
                 continue
-            r = abs(u) / wid                                           # 0 centre .. 1 edge
-            heat = (1 - r ** 1.6) * (0.35 + 0.65 * s ** 0.6)
-            img[y, x] = max(0.02, min(1.0, heat * 1.15))
-    return img
+            r = abs(u) / wid
+            img[y, x] = max(0.02, min(1.0, (1 - r ** 1.6) * (0.35 + 0.65 * s ** 0.6) * 1.15))
+            sv[y, x], rv[y, x] = s, r
+    return img, sv, rv
+
+
+def pack(idx):
+    out = []
+    for row in idx:
+        out += [(int(row[i]) << 4) | int(row[i + 1]) for i in range(0, idx.shape[1], 2)]
+    return out
+
+
+def keyed(name, w, h):
+    """a fal picture on flat green: keyed, cropped to what's left, resized; indices 1..15 by brightness
+    (quantiles, so all fifteen are used), 0 clear"""
+    a = np.asarray(Image.open(os.path.join(SRC, name)).convert("RGB")).astype(float)
+    r, g, b = a[..., 0], a[..., 1], a[..., 2]
+    keep = ~((g > r + 40) & (g > b + 40))
+    ys, xs = np.where(keep)
+    a, keep = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1], keep[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    lum = a @ np.array([0.3, 0.59, 0.11])
+    im = Image.fromarray(np.clip(lum, 0, 255).astype(np.uint8)).resize((w, h), Image.BOX)
+    al = Image.fromarray((keep * 255).astype(np.uint8)).resize((w, h), Image.BOX)
+    L, A = np.asarray(im).astype(float), np.asarray(al) >= 128
+    q = np.quantile(L[A], np.linspace(0, 1, 16)[1:-1]) if A.any() else np.zeros(14)
+    return np.where(A, 1 + np.searchsorted(q, L), 0).astype(np.uint8)
+
+
+def rgb555(c):
+    return (min(31, round(c[2])) << 10) | (min(31, round(c[1])) << 5) | min(31, round(c[0]))
 
 
 def main():
-    frames = [frame(k) for k in range(FRAMES)]
-    idx = [np.where(f > 0, np.clip(np.round(1 + f * 14), 1, 15), 0).astype(np.uint8) for f in frames]
-    # one more: the glow at the flames' foot (the coals' own light), a soft blob in the cooler colours,
-    # drawn wide and low
-    yy, xx = np.mgrid[0:H, 0:W]
-    r2 = ((xx + 0.5) / W * 2 - 1) ** 2 + ((yy + 0.5) / H * 2 - 1) ** 2
-    glow = np.where(r2 < 1, np.clip(np.round(1 + np.clip(1 - r2, 0, 1) ** 1.5 * 10), 1, 11), 0).astype(np.uint8)
-    idx.append(glow)
-    data = []
-    for fi in idx:
-        for row in fi:
-            data += [(int(row[i]) << 4) | int(row[i + 1]) for i in range(0, W, 2)]
-    cols = [(0, 0, 0)] + [ramp((i - 1) / 14) for i in range(1, 16)]
-    cram = [(c[2] << 10) | (c[1] << 5) | c[0] for c in cols]
-    dim = [(round(c[2] * 0.6) << 10) | (round(c[1] * 0.6) << 5) | round(c[0] * 0.6) for c in cols]
-    L = ["/* generated by tools/level/flames.py: the animated flame (4-bit, colour bank via VDP2 CRAM) */",
+    fire = []
+    for k in range(FRAMES):
+        img, _, _ = frame(k)
+        fire.append(np.where(img > 0, np.clip(np.round(1 + img * 14), 1, 15), 0).astype(np.uint8))
+    fire_cols = [(0, 0, 0)] + [ramp((i - 1) / 14) for i in range(1, 16)]
+    # the candle's, by place: 1-3 blue (the foot), 4-6 orange (the tip), 7-15 pale yellow
+    candle = []
+    for k in range(FRAMES):
+        img, sv, rv = frame(k, slim=0.72)
+        idx = np.zeros((H, W), np.uint8)
+        on = img > 0
+        foot = on & (sv > 0.86)
+        tipz = on & ~foot & ((sv < 0.16) | ((sv < 0.4) & (rv > 0.8)))
+        body = on & ~foot & ~tipz
+        idx[foot] = np.clip(np.round(1 + (1 - rv[foot]) * 2), 1, 3)
+        idx[tipz] = np.clip(np.round(4 + sv[tipz] / 0.4 * 2), 4, 6)
+        idx[body] = np.clip(np.round(7 + img[body] * 8), 7, 15)
+        candle.append(idx)
+    candle_cols = [(0, 0, 0), (5, 7, 22), (9, 13, 29), (15, 19, 31), (31, 12, 2), (31, 17, 4), (31, 22, 8)]
+    candle_cols += [(31, 25 + 6 * t, 12 + 14 * t) for t in np.linspace(0, 1, 9)]
+    grate = keyed("grate_fal.png", 64, 36)
+    coal = keyed("coal_fal.png", 64, 24)
+    # the grate: iron greys; lit, a warm sheen. The coal: cold, black with grey edges; lit, its darkest
+    # (the crevices) glow brightest, the lumps a deep red, their edges orange
+    grate_cold = [(0, 0, 0)] + [(1 + i * 0.5, 1 + i * 0.5, 1.2 + i * 0.5) for i in range(15)]
+    grate_lit = [(0, 0, 0)] + [(2 + i * 1.6, 1 + i * 0.7, 0.5 + i * 0.25) for i in range(15)]
+    coal_cold = [(0, 0, 0)] + [(0.5 + i * 0.55, 0.5 + i * 0.55, 0.6 + i * 0.55) for i in range(15)]
+    coal_lit = [(0, 0, 0)] + [ramp(max(0.0, 0.95 - i * 0.12)) if i < 5 else
+                              ((10 + (i - 5) * 1.5, 1 + (i - 5) * 0.6, 0) if i < 12 else (28, 10 + (i - 12) * 3, 1))
+                              for i in range(15)]
+    blob, offs = [], {}
+    for name, frames_ in (("FIRE", fire), ("CANDLE", candle), ("GRATE", [grate]), ("COAL", [coal])):
+        offs[name] = len(blob)
+        for f in frames_:
+            blob += pack(f)
+    L = ["/* generated by tools/level/flames.py: fire and flame sprites (4-bit, colour bank via VDP2 CRAM) */",
          "#ifndef FLAMES_H", "#define FLAMES_H", f"#define FL_W {W}", f"#define FL_H {H}", f"#define FL_FRAMES {FRAMES}",
          f"#define FL_FRAME_BYTES {W * H // 2}",
-         f"#define FL_GLOW {FRAMES}                 /* the glow frame */",
-         f"#define FL_NFRAMES {FRAMES + 1}",
+         f"#define FL_OFF_FIRE {offs['FIRE']}", f"#define FL_OFF_CANDLE {offs['CANDLE']}",
+         f"#define FL_OFF_GRATE {offs['GRATE']}", f"#define FL_GRATE_W {grate.shape[1]}", f"#define FL_GRATE_H {grate.shape[0]}",
+         f"#define FL_OFF_COAL {offs['COAL']}", f"#define FL_COAL_W {coal.shape[1]}", f"#define FL_COAL_H {coal.shape[0]}",
+         f"#define FL_TEX_BYTES {len(blob)}",
          "static const uint8_t fl_tex[] = {",
-         ",\n".join("    " + ", ".join(str(v) for v in data[i:i + 16]) for i in range(0, len(data), 16)),
-         "};",
-         "static const uint16_t fl_cram[16] = { " + ", ".join(f"0x{c:04X}" for c in cram) + " };",
-         "static const uint16_t fl_cram_dim[16] = { " + ", ".join(f"0x{c:04X}" for c in dim) + " };",
-         "#endif"]
+         ",\n".join("    " + ", ".join(str(v) for v in blob[i:i + 16]) for i in range(0, len(blob), 16)),
+         "};"]
+
+    def pal(name, cols, scale=1.0):
+        L.append(f"static const uint16_t {name}[16] = {{ " +
+                 ", ".join(f"0x{rgb555(tuple(c * scale for c in col)):04X}" for col in cols) + " };")
+    pal("fl_cram_fire", fire_cols)
+    pal("fl_cram_fire_dim", fire_cols, 0.6)
+    pal("fl_cram_candle", candle_cols)
+    pal("fl_cram_candle_dim", candle_cols, 0.6)
+    pal("fl_cram_grate_cold", grate_cold)
+    pal("fl_cram_grate_lit", grate_lit)
+    pal("fl_cram_coal_cold", coal_cold)
+    pal("fl_cram_coal_lit", coal_lit)
+    L.append("#endif")
     out = os.path.join(ROOT, "saturn", "level", "gen", "flames.h")
     open(out, "w", newline="\n").write("\n".join(L) + "\n")
-    print(f"flames: {FRAMES} frames {W}x{H} -> {out}")
+    print(f"flames: fire and candle {FRAMES} frames, grate {grate.shape[1]}x{grate.shape[0]}, coal "
+          f"{coal.shape[1]}x{coal.shape[0]}: {len(blob)} bytes -> {out}")
     if len(sys.argv) > 1:
-        from PIL import Image
-        S = Image.new("RGB", (FRAMES * (W + 2) * 6, H * 6), (20, 20, 24))
-        for k, fi in enumerate(idx):
-            rgb = np.array([[[c * 8 for c in cols[i]] for i in row] for row in fi], np.uint8)
-            S.paste(Image.fromarray(rgb).resize((W * 6, H * 6), Image.NEAREST), (k * (W + 2) * 6, 0))
+        def show(idx, cols):
+            return Image.fromarray(np.array([[[min(255, int(c * 8)) for c in cols[i]] for i in row] for row in idx], np.uint8))
+        tiles = [show(f, fire_cols) for f in fire[:4]] + [show(f, candle_cols) for f in candle[:4]]
+        S = Image.new("RGB", (8 * (W + 2) * 5, H * 5 + 2 * 36 * 5 + 20), (20, 20, 24))
+        for k, t in enumerate(tiles):
+            S.paste(t.resize((W * 5, H * 5), Image.NEAREST), (k * (W + 2) * 5, 0))
+        y = H * 5 + 10
+        for idx, a, b in ((grate, grate_cold, grate_lit), (coal, coal_cold, coal_lit)):
+            S.paste(show(idx, a).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (0, y))
+            S.paste(show(idx, b).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (idx.shape[1] * 5 + 20, y))
+            y += idx.shape[0] * 5 + 10
         S.save(sys.argv[1])
 
 

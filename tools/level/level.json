@@ -30,6 +30,7 @@
     {"id": "chair", "label": "Sit", "alt": "Stand", "button": "A", "at": [5.875, 1.70, 3.75], "reach": 2.6,
      "seat": [5.83, 1.73, 4.45], "face": [7.40, 2.55], "stand_left": [5.50, 2.40], "stand_right": [6.25, 1.05]},
     {"id": "fire", "label": "Light", "button": "B", "at": [7.40, 2.55, 3.55], "reach": 3.6, "when": "both"},
+    {"id": "candle", "label": "Snuff", "alt": "Light", "button": "B", "at": [7.40, 2.55, 3.55], "reach": 3.6, "when": "seated"},
     {"id": "portrait", "label": "Observe", "button": "A", "at": [7.30, 2.55, 5.23], "reach": 3.0, "when": "seated"}
   ]
 }

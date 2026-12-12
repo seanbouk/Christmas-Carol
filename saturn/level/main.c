@@ -135,9 +135,18 @@ static int32_t _face_nd[NF];       /* this frame: distance of the flame in front
 #define FIRE_I8_LIT 620
 #define FIRE_I8_EMBERS 110
 #define ROOM_SITTING 6             /* tools/level/walkmesh.py ROOMS */
-#define FL_CB 0x110                /* the flame's colours in VDP2 CRAM (colour bank), and a dim copy */
+#define FL_CB 0x110                /* VDP2 CRAM (colour banks): the fire's flames, and dim (reflections) */
 #define FL_CB_DIM 0x120
-static bool _fire_on;              /* the sitting-room in view this frame */
+#define FL_CB_CANDLE 0x130         /* the candle's flame, and dim */
+#define FL_CB_CANDLE_DIM 0x140
+#define FL_CB_GRATE 0x150          /* the grate and the coal: blended cold..lit each frame */
+#define FL_CB_COAL 0x160
+static bool _fire_on;              /* the fire lit and the sitting-room in view: its light this frame */
+#ifdef TEST_CANDLE_OUT
+static bool _candle_out = true;    /* test builds */
+#else
+static bool _candle_out;           /* snuffed (relit from the fire) */
+#endif
 static uint32_t _n_fx;             /* depth-sorted flame sprites this frame */
 static int32_t _flean_x, _flean_y;  /* the candle flame's lean (view space, Q10), for its reflections */
 static int32_t _fire_i8 = FIRE_I8_EMBERS;
@@ -245,7 +254,11 @@ static bool _marley_called;              /* Observe: the portrait (the ghost's c
 #define SEAT_STAND_YAW 114               /* ... past 40 degrees: stand up, on that side */
 #define SEAT_PITCH_LO (-90)              /* ... look down to -32 degrees, up to +28 */
 #define SEAT_PITCH_HI 80
+#ifdef TEST_FIRE_LIT
+static bool _fire_lit = true;            /* test builds */
+#else
 static bool _fire_lit;
+#endif
 static uint32_t _route_f;                /* route frame, Q4 (30 fps frames) */
 
 static int32_t _candle[3];
@@ -474,6 +487,8 @@ _prompt_action(uint32_t ia)
         }
     } else if (ia == PR_IA_FIRE) {
         _fire_lit = true;
+    } else if (ia == PR_IA_CANDLE) {
+        _candle_out = !_candle_out;
     } else if (ia == PR_IA_PORTRAIT) {
         _marley_called = true;
     }
@@ -498,7 +513,7 @@ _prompt_update(uint32_t dt)
             int64_t bz2 = 0, bd2 = 1;
             for (uint32_t i = 0; i < PR_NIA; i++) {
                 const pr_ia_t *a = &pr_ia[i];
-                if (a->when == 0 || (i == PR_IA_FIRE && _fire_lit)) continue;
+                if (a->when == 0 || (i == PR_IA_FIRE && _fire_lit) || (i == PR_IA_CANDLE && !_fire_lit)) continue;
                 const int32_t dx = a->x - _cam_x, dy = a->y - _cam_y, dz = a->z - _cam_z;
                 const int32_t zv = (int32_t)(((int64_t)_m[2][0] * dx + (int64_t)_m[2][1] * dy + (int64_t)_m[2][2] * dz) >> 16);
                 if (zv <= 0) continue;
@@ -526,7 +541,8 @@ _prompt_update(uint32_t dt)
     }
     _pr_seen = best;
     const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
-    const int32_t panel = a == NULL ? -1 : (_seated && best == PR_IA_CHAIR ? a->alt : a->panel);
+    const int32_t panel = a == NULL ? -1 : ((_seated && best == PR_IA_CHAIR) || (best == PR_IA_CANDLE && _candle_out)
+                                            ? a->alt : a->panel);
     /* hold to act: about a second to fill, a quarter to drain */
     if (a != NULL && (held & a->button) && !_pr_latch) {
         _pr_hold += (int32_t)(dt * 256 / PR_HOLD_VB);
@@ -732,7 +748,7 @@ _update_camera(uint32_t dt)
 
     static uint32_t seed = 12345;   /* flicker */
     seed = seed * 1103515245u + 12345u;
-    _candle_i8 = CANDLE_I8 - 20 + (int32_t)((seed >> 16) % 40);
+    _candle_i8 = _candle_out ? 0 : CANDLE_I8 - 20 + (int32_t)((seed >> 16) % 40);
 }
 
 /* ---------------------------------------------------------------- candle light */
@@ -1831,7 +1847,7 @@ typedef struct {
  * into the depth buckets with the level's quads, in slots after the slave's */
 typedef struct {
     int16_vec2_t pts[4];
-    uint16_t srca, colr, bucket;
+    uint16_t srca, size, colr, bucket;
 } fx_t;
 static fx_t _fx[FX_MAX];
 static uint32_t _fl_srca0;         /* cmd_srca of the flame's frames */
@@ -1871,8 +1887,10 @@ _arm_init(void)
     }
     volatile uint16_t * const cram = (volatile uint16_t *)VDP2_CRAM_ADDR(FLAME_CRAM);
     for (uint32_t i = 0; i < 16; i++) {
-        cram[FL_CB - FLAME_CRAM + i] = fl_cram[i];
-        cram[FL_CB_DIM - FLAME_CRAM + i] = fl_cram_dim[i];
+        cram[FL_CB - FLAME_CRAM + i] = fl_cram_fire[i];
+        cram[FL_CB_DIM - FLAME_CRAM + i] = fl_cram_fire_dim[i];
+        cram[FL_CB_CANDLE - FLAME_CRAM + i] = fl_cram_candle[i];
+        cram[FL_CB_CANDLE_DIM - FLAME_CRAM + i] = fl_cram_candle_dim[i];
     }
     cram[0] = RGB1555(1, 31, 12, 2).raw;
     cram[1] = RGB1555(1, 31, 24, 6).raw;
@@ -2003,7 +2021,7 @@ _arm_update(void)
     /* the candle's flame: the animated flame sprite, in palette colours (escapes the VDP2 halving) */
     int16_t fx, fy;
     int32_t fz;
-    if (_project_world(_candle, &fx, &fy, &fz)) {
+    if (!_candle_out && _project_world(_candle, &fx, &fy, &fz)) {
         static uint32_t seed = 777;
         seed = seed * 1103515245u + 12345u;
         const int32_t flick = 225 + (int32_t)((seed >> 16) % 62);          /* 0.88..1.12, Q8 */
@@ -2036,9 +2054,9 @@ _arm_update(void)
         x->pts[1].x = (int16_t)(fx + Wd - Wd / 2 + tipx); x->pts[1].y = (int16_t)(top + tipy);
         x->pts[2].x = (int16_t)(fx + Wd - Wd / 2); x->pts[2].y = bot;
         x->pts[3].x = (int16_t)(fx - Wd / 2); x->pts[3].y = bot;
-        x->colour = (uint16_t)((1u << 14) | FL_CB);   /* sprite register 1 (priority 7) */
+        x->colour = (uint16_t)((1u << 14) | FL_CB_CANDLE);   /* sprite register 1 (priority 7) */
         x->gouraud = 2;
-        x->srca = (uint16_t)(_fl_srca0 + frame * (FL_FRAME_BYTES / 8));
+        x->srca = (uint16_t)(_fl_srca0 + (FL_OFF_CANDLE + frame * FL_FRAME_BYTES) / 8);
         x->size = (uint16_t)(((FL_W / 8) << 8) | FL_H);
     }
 }
@@ -2047,7 +2065,7 @@ _arm_update(void)
  * a reflection: the mirrored flame's), sorted at its own depth less bias buckets. */
 static void
 _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uint32_t frame, uint16_t cb,
-          int32_t bias)
+          int32_t bias, uint32_t base)
 {
     if (_n_fx >= FX_MAX) return;
     int16_t sx, sy;
@@ -2067,30 +2085,32 @@ _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uin
     f->pts[1].x = (int16_t)(sx + wp - wp / 2 + sw); f->pts[1].y = (int16_t)(sy - hp);
     f->pts[2].x = (int16_t)(sx + wp - wp / 2); f->pts[2].y = sy;
     f->pts[3].x = (int16_t)(sx - wp / 2); f->pts[3].y = sy;
-    f->srca = (uint16_t)(_fl_srca0 + (frame % FL_FRAMES) * (FL_FRAME_BYTES / 8));   /* (not the glow) */
+    f->srca = (uint16_t)(_fl_srca0 + (base + (frame % FL_FRAMES) * FL_FRAME_BYTES) / 8);
+    f->size = (uint16_t)(((FL_W / 8) << 8) | FL_H);
     f->colr = (uint16_t)((1u << 14) | cb);
     f->bucket = (uint16_t)bk;
 }
 
-/* the glow: frame fr, h x w metres (Q10), centred on a world point, sorted at its depth */
+/* a sprite on a quad in the world (corners: the picture's top left, top right, bottom right, bottom
+ * left; game Q10), sorted at its middle's depth */
 static void
-_fx_flame_wh(const int32_t *w, int32_t h, int32_t wd, uint32_t fr, uint16_t cb)
+_fx_quad(const int32_t c[4][3], uint32_t off, uint32_t w, uint32_t h, uint16_t cb)
 {
     if (_n_fx >= FX_MAX) return;
-    int16_t sx, sy;
-    int32_t z;
-    if (!_project_world(w, &sx, &sy, &z)) return;
-    const int32_t hp = (h * FOCAL) / z + 1, wp = (wd * FOCAL) / z + 1;
-    int32_t bk = z >> BUCKET_SHIFT;
+    int16_t sx[4], sy[4];
+    int32_t zs = 0, z;
+    for (uint32_t k = 0; k < 4; k++) {
+        if (!_project_world(c[k], &sx[k], &sy[k], &z)) return;
+        zs += z;
+    }
+    int32_t bk = (zs / 4) >> BUCKET_SHIFT;
     if (bk >= NBUCKETS) bk = NBUCKETS - 1;
     uint32_t j = _n_fx++;
     while (j > 0 && _fx[j - 1].bucket < bk) { _fx[j] = _fx[j - 1]; j--; }
     fx_t *f = &_fx[j];
-    f->pts[0].x = (int16_t)(sx - wp / 2); f->pts[0].y = (int16_t)(sy - hp / 2);
-    f->pts[1].x = (int16_t)(sx + wp - wp / 2); f->pts[1].y = (int16_t)(sy - hp / 2);
-    f->pts[2].x = (int16_t)(sx + wp - wp / 2); f->pts[2].y = (int16_t)(sy + hp - hp / 2);
-    f->pts[3].x = (int16_t)(sx - wp / 2); f->pts[3].y = (int16_t)(sy + hp - hp / 2);
-    f->srca = (uint16_t)(_fl_srca0 + fr * (FL_FRAME_BYTES / 8));
+    for (uint32_t k = 0; k < 4; k++) { f->pts[k].x = sx[k]; f->pts[k].y = sy[k]; }
+    f->srca = (uint16_t)(_fl_srca0 + off / 8);
+    f->size = (uint16_t)(((w / 8) << 8) | h);
     f->colr = (uint16_t)((1u << 14) | cb);
     f->bucket = (uint16_t)bk;
 }
@@ -2101,7 +2121,8 @@ _fx_update(void)
 {
     _n_fx = 0;
     /* the fire: lit or embers, flickering (a random walk), wherever the sitting-room is in view */
-    _fire_on = (_rooms_reached & (1u << ROOM_SITTING)) != 0;
+    const bool room = (_rooms_reached & (1u << ROOM_SITTING)) != 0;
+    _fire_on = room && _fire_lit;
 #ifdef NO_FIRE
     _fire_on = false;                       /* test builds: measure without the fire */
 #endif
@@ -2119,26 +2140,47 @@ _fx_update(void)
             _fire_col[0] = 256; _fire_col[1] = 52; _fire_col[2] = 8;
         }
     }
-    if (_fire_on) {
-        /* the coals' own glow at the flames' foot (dimmer as embers): wide and low over the grate */
-        const int32_t g[3] = { FIRE_X - 30, FIRE_Y - 150, FIRE_Z };
-        _fx_flame_wh(g, _fire_lit ? 150 : 90, 420, FL_GLOW, _fire_lit ? FL_CB : FL_CB_DIM);
-    }
-    if (_fire_on && _fire_lit) {
-        /* five tongues along the grate, each its own size, speed and phase */
-        static const int16_t ty[5] = { -2400, -2505, -2611, -2716, -2822 };   /* game z, across the grate */
-        static const uint8_t ph[5] = { 0, 3, 6, 1, 4 }, rate[5] = { 4, 3, 5, 3, 4 };
-        static const int16_t hb[5] = { 130, 190, 280, 210, 140 }, wb[5] = { 70, 85, 110, 90, 75 };
-        for (uint32_t i = 0; i < 5; i++) {
-            const uint32_t t = _vb_total / rate[i] + ph[i] * 7;
-            const int32_t h = hb[i] + (int32_t)((t * 37 + i * 53) % 90) - 45;   /* +-4.5 cm */
-            const int32_t w[3] = { FIRE_X - 20, FIRE_Y - 90, ty[i] };
-            _fx_flame(w, 0, h, wb[i], (int32_t)((t * 13 + i * 29) % 61) - 30, t + ph[i], FL_CB, 0);
+    /* the coal and the grate's colours: cold, or towards their lit colours with the fire's flicker */
+    {
+        const int32_t g = _fire_lit ? 150 + (_fire_i8 - FIRE_I8_LIT) / 2 : 0;     /* Q8: the coal, ~60% */
+        volatile uint16_t * const cram = (volatile uint16_t *)VDP2_CRAM_ADDR(FLAME_CRAM);
+        for (uint32_t i = 0; i < 16; i++) {
+            for (uint32_t k = 0; k < 2; k++) {
+                const uint16_t c0 = k ? fl_cram_coal_cold[i] : fl_cram_grate_cold[i];
+                const uint16_t c1 = k ? fl_cram_coal_lit[i] : fl_cram_grate_lit[i];
+                const int32_t gk = k ? g : g / 2;                                    /* the grate's sheen half that */
+                uint16_t out = 0;
+                for (uint32_t sh = 0; sh < 15; sh += 5) {
+                    const int32_t a0 = (c0 >> sh) & 31, a1 = (c1 >> sh) & 31;
+                    out |= (uint16_t)((a0 + (((a1 - a0) * gk) >> 8)) << sh);
+                }
+                cram[(k ? FL_CB_COAL : FL_CB_GRATE) - FLAME_CRAM + i] = out;
+            }
         }
+    }
+    if (room) {
+        /* the coal heap, then the grate's front before it (map: grate x 7.36, coal 7.47; across
+         * y 2.16..2.94 and 2.22..2.88; up from the hearth) */
+        static const int32_t coal[4][3] = { { 7649, 3653, -2949 }, { 7649, 3653, -2273 }, { 7649, 3389, -2273 }, { 7649, 3389, -2949 } };
+        static const int32_t grate[4][3] = { { 7537, 3830, -3011 }, { 7537, 3830, -2212 }, { 7537, 3381, -2212 }, { 7537, 3381, -3011 } };
+        _fx_quad(coal, FL_OFF_COAL, FL_COAL_W, FL_COAL_H, FL_CB_COAL);
+        if (_fire_lit) {
+            /* five tongues along the coal, each its own size, speed and phase */
+            static const int16_t ty[5] = { -2400, -2505, -2611, -2716, -2822 };   /* game z, across the grate */
+            static const uint8_t ph[5] = { 0, 3, 6, 1, 4 }, rate[5] = { 4, 3, 5, 3, 4 };
+            static const int16_t hb[5] = { 130, 190, 280, 210, 140 }, wb[5] = { 70, 85, 110, 90, 75 };
+            for (uint32_t i = 0; i < 5; i++) {
+                const uint32_t t = _vb_total / rate[i] + ph[i] * 7;
+                const int32_t h = hb[i] + (int32_t)((t * 37 + i * 53) % 90) - 45;   /* +-4.5 cm */
+                const int32_t w[3] = { FIRE_X - 10, 3615, ty[i] };
+                _fx_flame(w, 0, h, wb[i], (int32_t)((t * 13 + i * 29) % 61) - 30, t + ph[i], FL_CB, 0, FL_OFF_FIRE);
+            }
+        }
+        _fx_quad(grate, FL_OFF_GRATE, FL_GRATE_W, FL_GRATE_H, FL_CB_GRATE);
     }
     /* the candle in each window pane: mirrored across the glass; drawn where the eye's line to the
      * mirrored flame crosses the pane (if it does), one bucket nearer than the glass, dim */
-    for (uint32_t i = 0; i < LEVEL_NUM_WIN; i++) {
+    for (uint32_t i = 0; i < LEVEL_NUM_WIN && !_candle_out; i++) {
         const int16_t *wn = &level_win[i * 6];
         const int32_t gz = wn[0], s = wn[5];
         if ((_cam_z - gz) * s <= 0 || (_candle[2] - gz) * s <= 0) continue;
@@ -2155,7 +2197,7 @@ _fx_update(void)
         if (zm < NEAR_Z) continue;
         const int32_t w[3] = { px, py - 16, gz };
         const int32_t st = 256 + ((_flean_x < 0 ? -_flean_x : _flean_x) + (_flean_y < 0 ? -_flean_y : _flean_y)) / 2;
-        _fx_flame(w, zm, (76 * st) >> 8, 32, -_flean_x * 4, _vb_total / 5, FL_CB_DIM, 1);   /* mirrored lean; a touch bigger */
+        _fx_flame(w, zm, (76 * st) >> 8, 28, _flean_x * 4, _vb_total / 5, FL_CB_CANDLE_DIM, 1, FL_OFF_CANDLE);   /* a touch bigger */
     }
 }
 
@@ -2218,7 +2260,7 @@ _emit(uint32_t e0, uint32_t e1)
         vdp1_cmdt_draw_mode_set(c, fl_mode);
         c->cmd_colr = f->colr;
         c->cmd_srca = f->srca;
-        c->cmd_size = (uint16_t)(((FL_W / 8) << 8) | FL_H);
+        c->cmd_size = f->size;
         vdp1_cmdt_vtx_set(c, f->pts);
         vdp1_cmdt_link_type_set(c, VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN);
         c->cmd_link = keep;
@@ -2289,7 +2331,7 @@ _init_vdp1(void)
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
     /* command tables, a big texture area for the per-quad textures, two halves of 1024
      * gouraud tables, CLUT space */
-    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA + FL_NFRAMES * FL_FRAME_BYTES, 2048, 256);
+    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA + FL_TEX_BYTES, 2048, 256);
 
     /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
      * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list

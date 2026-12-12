@@ -55,7 +55,9 @@ WHOLE_SHAPES = ("Top hat",)
 # with no legs)
 SMALL_PARTS = (" leg", " post", " back rail", "Elbow table foot", "Old fire-guard", "Bell spring bracket")
 # details the game leaves out (they read as stray blocks at the Saturn's size)
-GAME_SKIP = ("Saucepan", "Dead ash", "Cold grate", "Fire-guard bar")
+GAME_SKIP = ("Saucepan", "Dead ash", "Cold grate", "Fire-guard bar",
+             # the sitting-room grate: a sprite in the game (an iron grate's front, coal behind it)
+             "Hob (", "Grate ", "Coals", "Ember ")
 
 THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
 GAME_COLL = "Game versions (simple, for the Saturn)"
