@@ -14,5 +14,6 @@ blender_run faces $OUT | grep FACES          # faces as grids, materials
 blender_run levelvis $OUT | grep done        # PVS and candle visibility (ray casts)
 blender_run bounce $OUT | grep BOUNCE         # bounce patches, clusters and links (after levelvis: seen faces only)
 python tools/level/arm_model.py                # the arm, hand and chamberstick (gen/arm_mesh.h)
+python tools/level/prompts.py                  # interactions and their prompt panels (gen/prompts.h)
 python tools/level/build_level.py $OUT saturn/level/gen
 MSYS_NO_PATHCONV=1 wsl -d Ubuntu-24.04 -- bash saturn/build.sh level

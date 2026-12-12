@@ -18,6 +18,7 @@
 
 #include "level_data.h"
 #include "arm_mesh.h"            /* tools/level/arm_model.py: arm, hand and chamberstick */
+#include "prompts.h"             /* tools/level/prompts.py: interactions and their prompt panels */
 #include "lighting.h"
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
@@ -214,6 +215,8 @@ static int32_t _m[3][3];                 /* view rows, Q16 */
 static int32_t _ps16 = -9121, _pc16 = 64898;   /* pitch sin/cos, Q16 */
 static uint32_t _wp;                     /* walk polygon you're in */
 static bool _manual;
+static bool _seated;                     /* in Scrooge's chair (interactions) */
+static bool _fire_lit;
 static uint32_t _route_f;                /* route frame, Q4 (30 fps frames) */
 
 static int32_t _candle[3];
@@ -347,6 +350,183 @@ _walk_move(int32_t dxg, int32_t dzg)
     _cam_x = px; _cam_z = -py; _wp = k;
 }
 
+/* ---------------------------------------------------------------- proximity prompts
+ * "A  Sit": a small panel over the scene on VDP2 NBG2 (cells from tools/level/prompts.py), its
+ * panel colours blended with the scene behind (colour calculation per dot, by the CRAM MSB), the
+ * text and button solid. It sits by the thing it's for on screen. Hold the button and the bar
+ * fills over a second; let go and it drains. */
+#define PR_CPD VDP2_VRAM_ADDR(2, 0x00000)
+#define PR_PND VDP2_VRAM_ADDR(2, 0x10000)
+#define PR_PAL VDP2_CRAM_MODE_0_OFFSET(0, 100, 0)
+#define PR_RATIO 9                  /* NBG2 colour calculation ratio: the panel ~70%, the scene ~30% */
+#define PR_HOLD_VB 60               /* a second's hold */
+#define PR_MAX_Y 132                /* the panel's top no lower than this (the arm is below) */
+#define PR_PND_OF(t) ((uint16_t)VDP2_SCRN_PND_CONFIG_1(0, PR_CPD + (t) * 32, PR_PAL))
+
+static bool _project_world(const int32_t *w, int16_t *sx, int16_t *sy, int32_t *zout);
+
+static int32_t _pr_panel = -1;      /* panel in the map */
+static int32_t _pr_hold;            /* Q8: 0..256 */
+static bool _pr_latch;              /* an action done: wait for the button's release */
+static int32_t _pr_barpx = -1;
+static int32_t _sit_save[4];        /* where you stood: x, z, walk polygon, yaw */
+static int32_t _pr_seen = -1;       /* the interaction shown (for the HUD) */
+
+static void
+_prompt_init(void)
+{
+    static const vdp2_scrn_cell_format_t fmt = {
+        .scroll_screen = VDP2_SCRN_NBG2,
+        .ccc = VDP2_SCRN_CCC_PALETTE_16,
+        .char_size = VDP2_SCRN_CHAR_SIZE_1X1,
+        .pnd_size = 1,
+        .aux_mode = VDP2_SCRN_AUX_MODE_1,
+        .plane_size = VDP2_SCRN_PLANE_SIZE_1X1,
+        .cpd_base = PR_CPD,
+        .palette_base = PR_PAL
+    };
+    static const vdp2_scrn_normal_map_t nmap = { .plane_a = PR_PND, .plane_b = PR_PND, .plane_c = PR_PND, .plane_d = PR_PND };
+    vdp2_scrn_cell_format_set(&fmt, &nmap);
+    vdp2_scrn_priority_set(VDP2_SCRN_NBG2, 7);     /* over the scene (6); the flame (7) stays over it */
+    memcpy((void *)PR_CPD, pr_tiles, sizeof(pr_tiles));
+    volatile uint16_t * const cram = (volatile uint16_t *)PR_PAL;
+    for (uint32_t i = 0; i < 16; i++) cram[i] = pr_cram[i];
+    volatile uint16_t * const map = (volatile uint16_t *)PR_PND;
+    for (uint32_t i = 0; i < 64 * 64; i++) map[i] = PR_PND_OF(0);
+    vdp2_vram_cycp_t * const cy = vdp2_vram_cycp_get();
+    cy->pt[2].t0 = VDP2_VRAM_CYCP_PNDR_NBG2;
+    cy->pt[2].t1 = VDP2_VRAM_CYCP_CHPNDR_NBG2;
+    vdp2_vram_cycp_set(cy);
+    vdp2_scrn_display_set(vdp2_scrn_display_get() | VDP2_SCRN_DISPTP_NBG2);
+    vdp2_scrn_scroll_x_set(VDP2_SCRN_NBG2, 256 << 16);   /* an empty part of the map: hidden */
+    vdp2_scrn_scroll_y_set(VDP2_SCRN_NBG2, 256 << 16);
+    vdp2_ioregs_t * const r = vdp2_regs_get();
+    r->ccctl |= 0x0004;                                   /* N2CCEN */
+    r->sfccmd = (r->sfccmd & ~0x0030) | (3 << 4);         /* NBG2: per dot, by the colour's MSB */
+    r->ccrnb = (r->ccrnb & ~0x001F) | PR_RATIO;
+}
+
+/* the yaw (0..1023) looking from the eye towards (x, z) */
+static int32_t
+_yaw_towards(int32_t x, int32_t z)
+{
+    const int32_t dx = x - _cam_x, dz = z - _cam_z;
+    int32_t best = 0, bd = -0x7FFFFFFF;
+    for (int32_t y = 0; y < 1024; y += 4) {
+        const int32_t d = (dx * _sin(y) - dz * _cos(y)) >> 4;
+        if (d > bd) { bd = d; best = y; }
+    }
+    return best;
+}
+
+static void
+_prompt_action(uint32_t ia)
+{
+    const pr_ia_t *a = &pr_ia[ia];
+    if (ia == PR_IA_CHAIR) {
+        if (!_seated) {
+            _sit_save[0] = _cam_x; _sit_save[1] = _cam_z; _sit_save[2] = (int32_t)_wp; _sit_save[3] = _yaw;
+            _cam_x = a->sx; _cam_y = a->sy; _cam_z = a->sz;
+            _yaw = _yaw_towards(a->fx, a->fz);
+            _seated = true;
+        } else {
+            _cam_x = _sit_save[0]; _cam_z = _sit_save[1]; _wp = (uint32_t)_sit_save[2]; _yaw = _sit_save[3];
+            _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
+            _cam_y = _floor_y + EYE_H;
+            _seated = false;
+        }
+    } else if (ia == PR_IA_FIRE) {
+        _fire_lit = true;
+    }
+}
+
+static void
+_prompt_update(uint32_t dt)
+{
+#ifdef PR_TEST_HELD
+    const uint16_t held = (uint16_t)(_digital.pressed.raw | PR_TEST_HELD);   /* test builds: a button held */
+#else
+    const uint16_t held = _digital.pressed.raw;
+#endif
+    int32_t best = -1;
+    if (_seated) {
+        best = PR_IA_CHAIR;
+    } else if (_manual) {
+        const int32_t s = _sin(_yaw), c = _cos(_yaw);
+        int32_t bd = 0x7FFFFFFF;
+        for (uint32_t i = 0; i < PR_NIA; i++) {
+            const pr_ia_t *a = &pr_ia[i];
+            if (i == PR_IA_FIRE && _fire_lit) continue;
+            const int32_t dx = a->x - _cam_x, dz = a->z - _cam_z, dy = a->y - _cam_y;
+            if (dy < -2048 || dy > 1024) continue;                  /* another floor */
+            const int32_t d2 = (dx * dx + dz * dz) >> 10;            /* Q10 */
+            if (d2 > (int32_t)((a->reach * a->reach) >> 10)) continue;
+            /* in front: within ~45 degrees of where you're looking */
+            const int32_t fwd = (dx * s - dz * c) >> 14;             /* Q10 */
+            if (fwd <= 0 || (int64_t)fwd * fwd * 2 < (int64_t)d2 * 1024) continue;
+            if (d2 < bd) { bd = d2; best = (int32_t)i; }
+        }
+    }
+    _pr_seen = best;
+    const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
+    const int32_t panel = a == NULL ? -1 : (_seated && a->alt != 255 ? a->alt : a->panel);
+    /* hold to act: about a second to fill, a quarter to drain */
+    if (a != NULL && (held & a->button) && !_pr_latch) {
+        _pr_hold += (int32_t)(dt * 256 / PR_HOLD_VB);
+    } else {
+        _pr_hold -= (int32_t)(dt * 256 * 4 / PR_HOLD_VB);
+    }
+    if (a == NULL || !(held & a->button)) _pr_latch = false;
+    if (_pr_hold < 0) _pr_hold = 0;
+#ifdef PR_TEST_FILL
+    _pr_hold = PR_TEST_FILL;                /* test builds: the bar held part-full */
+#endif
+    if (_pr_hold >= 256 && a != NULL) {
+        _prompt_action((uint32_t)best);
+        _pr_hold = 0;
+        _pr_latch = true;
+    }
+    volatile uint16_t * const map = (volatile uint16_t *)PR_PND;
+    if (panel != _pr_panel) {
+        for (uint32_t r = 0; r < PR_ROWS; r++)
+            for (uint32_t c = 0; c < 32; c++)
+                map[r * 64 + c] = PR_PND_OF(panel >= 0 && c < pr_width[panel] ? pr_map[panel][r][c] : 0);
+        _pr_panel = panel;
+        _pr_barpx = -1;
+    }
+    if (panel < 0) {
+        vdp2_scrn_scroll_x_set(VDP2_SCRN_NBG2, 256 << 16);
+        vdp2_scrn_scroll_y_set(VDP2_SCRN_NBG2, 256 << 16);
+        return;
+    }
+    /* the bar: over the interior cells of the bottom row */
+    const int32_t w = pr_width[panel], inner = (w - 2) * 8;
+    const int32_t px = (_pr_hold * inner) >> 8;
+    if (px != _pr_barpx) {
+        for (int32_t c = 1; c < w - 1; c++) {
+            int32_t f = px - (c - 1) * 8;
+            if (f < 0) f = 0; else if (f > 8) f = 8;
+            map[2 * 64 + c] = PR_PND_OF(pr_bar[f]);
+        }
+        _pr_barpx = px;
+    }
+    /* by the thing on screen (above it), or low in the middle if it's behind you or you're in it */
+    int32_t sx = (SCREEN_W - w * 8) / 2, sy = PR_MAX_Y;
+    if (!_seated) {
+        const int32_t wpos[3] = { a->x, a->y + 400, a->z };
+        int16_t ax, ay;
+        int32_t az;
+        if (_project_world(wpos, &ax, &ay, &az)) {
+            sx = SCREEN_W / 2 + ax - w * 4;
+            sy = SCREEN_H / 2 + ay - 24 - 8;
+        }
+    }
+    if (sx < 8) sx = 8; else if (sx > SCREEN_W - w * 8 - 8) sx = SCREEN_W - w * 8 - 8;
+    if (sy < 40) sy = 40; else if (sy > PR_MAX_Y) sy = PR_MAX_Y;   /* clear of the arm and candle */
+    vdp2_scrn_scroll_x_set(VDP2_SCRN_NBG2, ((512 - sx) & 511) << 16);
+    vdp2_scrn_scroll_y_set(VDP2_SCRN_NBG2, ((512 - sy) & 511) << 16);
+}
+
 /* ---------------------------------------------------------------- camera */
 
 static void
@@ -377,11 +557,13 @@ _update_camera(uint32_t dt)
         if (held & PERIPHERAL_DIGITAL_L) side -= 20 * (int32_t)dt;   /* strafe as fast as walking */
         if (held & PERIPHERAL_DIGITAL_R) side += 20 * (int32_t)dt;
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
-        /* on the walk mesh: cross portals, slide along walls */
-        _walk_move((fwd * s + side * c) / 16384, (-fwd * c + side * s) / 16384);
-        _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
-        const int32_t target = _floor_y + EYE_H;
-        _cam_y += (target - _cam_y) / 3;              /* smooth on the stairs */
+        if (!_seated) {
+            /* on the walk mesh: cross portals, slide along walls */
+            _walk_move((fwd * s + side * c) / 16384, (-fwd * c + side * s) / 16384);
+            _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
+            const int32_t target = _floor_y + EYE_H;
+            _cam_y += (target - _cam_y) / 3;          /* smooth on the stairs */
+        }
         _pitch += (PITCH_MANUAL - _pitch) / 4;
     } else {
 #ifdef SURVEY
@@ -401,7 +583,7 @@ _update_camera(uint32_t dt)
         _floor_y = _cam_y - EYE_H;
     }
 #ifdef HOLD_WP
-    {   /* test builds: stand in the middle of a walk polygon, facing HOLD_YAW */
+    if (!_seated) {   /* test builds: stand in the middle of a walk polygon, facing HOLD_YAW */
         const int16_t *pp = &level_wp_xz[level_wp_vstart[HOLD_WP] * 2];
         const uint32_t n = level_wp_vstart[HOLD_WP + 1] - level_wp_vstart[HOLD_WP];
         int32_t sx = 0, sz = 0;
@@ -1389,6 +1571,7 @@ main(void)
     }
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.77 us (26.85 MHz), wraps at 312 ms */
     _set_double(true);
+    _prompt_init();
     _route_f = 0;
     {   /* start where the route starts, just inside the front door */
         const int16_t *r = &level_route[0];
@@ -1410,6 +1593,7 @@ main(void)
         if (_frame_tag == 0) _frame_tag = 1;
 
         _update_camera(dt);
+        _prompt_update(dt);
         _prepare_candle();
         const uint16_t t1 = cpu_frt_count_get();
         _frame_setup();
@@ -1479,11 +1663,12 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) wait %lu bounce %lu/s\n",
+                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) wait %lu bounce %lu/s\n%s%s\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
-                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s);
+                         _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s,
+                         _seated ? "seated  " : "", _fire_lit ? "fire lit" : "");
 #ifdef BOUNCE_DEBUG
             {   /* the strongest patch light: direct, bounce (Q12, green), and how many patches are lit */
                 const int16_t *dd = (const int16_t *)(CPU_CACHE_THROUGH | (uintptr_t)_bp_direct);
