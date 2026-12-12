@@ -38,10 +38,12 @@ TEXTURES = {
 # recoloured towards a target (sRGB mean colour, strength), keeping the pattern and grain: each room
 # one clear colour, so the candle's bounce reads on the arm (2026-12-12). Period colours: the bedroom
 # a verditer-blue paper (a favourite 18th-century paper colour), the lumber-room a red-ochre
-# limewash (the cheap red distemper of lesser rooms; Marley's old chamber, let go)
+# limewash (the cheap red distemper of lesser rooms; Marley's old chamber, let go), nudged towards
+# purple; the bed's wool hangings a darker blue than the bedroom paper
 TINT = {
     "wallpaper_bedroom": ((88, 128, 166), 0.85),
-    "limewash_plaster": ((126, 56, 40), 0.85),
+    "limewash_plaster": ((118, 50, 66), 0.85),       # red ochre leaning to purple (was 126, 56, 40)
+    "fabric_green_wool": ((44, 52, 84), 0.9),         # the bed's hangings: a darker blue than the paper
 }
 
 

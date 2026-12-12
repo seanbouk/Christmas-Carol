@@ -35,6 +35,21 @@ TEX_K = 22.0                     # texel5 = albedo * TEX_K, as the room (tools/l
 Q = 1024                         # positions Q10
 GRID = 0.8
 COLS_PER_M = 8 * round(GRID * DENSITY / 8) / GRID   # a full 0.8 m quad is a whole number of 8-texel groups
+# texture resolution per material (texels per metre), else DENSITY: the walls finer than the rest
+DENS_BY_MAT = CFG.get("density_by_material", {})
+# colours per material: 16 = 4-bit texels with a palette of the material's own (4 x smaller than
+# 15-bit, so the resolution goes further; the gouraud light is added per pixel as before); 0 = 15-bit
+PALETTE = int(CFG.get("palette_colours", 16))
+
+
+def dens_of(mat):
+    return float(DENS_BY_MAT.get(mat, DENSITY))
+
+
+def cpm_of(d):
+    """columns per metre: a full 0.8 m quad is a whole number of 16-texel groups (4-bit rows then
+    start on 8-byte boundaries, as the VDP1 needs)"""
+    return 16 * max(1, round(GRID * d / 16)) / GRID
 LUT_SIZE = 4096
 CANDLE_RADIUS = 0.06
 
@@ -112,13 +127,13 @@ print(f"faces {NF}, vertices {NV}, quads {NQ}")
 img_cache = {}
 
 
-def mat_image(name, period):
-    """the material's tileable image, prefiltered to ~4 px per texel at DENSITY, linear albedo"""
-    key = (name, period)
+def mat_image(name, period, dens=DENSITY):
+    """the material's tileable image, prefiltered to ~4 px per texel at dens, linear albedo"""
+    key = (name, period, dens)
     if key not in img_cache:
         m = mats[name]
         im = Image.open(os.path.join(ROOT, "docs", "map", "textures", m["tex"] + ".png")).convert("RGB")
-        px = max(8, int(round(period * DENSITY * 4)))
+        px = max(8, int(round(period * dens * 4)))
         im = im.resize((px, px), Image.LANCZOS)
         a = (np.asarray(im, np.float64) / 255.0) ** 2.2
         # 5-bit texels can't show detail in very dark materials (door paint averages ~1/31), so
@@ -230,8 +245,8 @@ print(f"trim: {int((quad_parent != 0xFFFF).sum())} of {int((quad_bias == 1).sum(
 unique = []                      # per-quad textures for non-axis faces
 
 
-def strip_rows_needed(period):
-    return int(math.ceil((period + GRID) * DENSITY)) + 1
+def strip_rows_needed(period, dens=DENSITY):
+    return int(math.ceil((period + GRID) * dens)) + 1
 
 
 for qi, (nf, i, j, vq) in enumerate(quads):
@@ -265,14 +280,16 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         quad_col[qi] = np.clip(np.round(np.array(mb["rgb"]) * TEX_K), 0, 31)
         continue
     period = snap_period(m["scale"])
-    img = mat_image(r["mat"], period)
+    dm = dens_of(r["mat"])
+    dens = dm * (1.25 if r["kind"] == "door" else 1.0)          # doors a little finer, so the panels read
+    img = mat_image(r["mat"], period, dens)
     o, U, V = np.array(r["o"]), np.array(r["U"]), np.array(r["V"])
     Uh, Vh = U / np.linalg.norm(U), V / np.linalg.norm(V)
     u0, u1 = r["cu"][i], r["cu"][i + 1]
     v0, v1 = r["cv"][j], r["cv"][j + 1]
     qu, qv = u1 - u0, v1 - v0
-    dens = DENSITY * (1.25 if r["kind"] == "door" else 1.0)      # doors a little finer, so the panels read
-    W = int(min(504, max(8, 8 * round(qu * COLS_PER_M * dens / DENSITY / 8))))
+    cpm = cpm_of(dens)
+    W = int(min(496, max(16, 16 * round(qu * cpm / 16))))
     H = int(min(255, max(2, round(qv * dens))))
     nmap = np.array(r["n"])
     ax = int(np.argmax(np.abs(nmap)))
@@ -284,26 +301,27 @@ for qi, (nf, i, j, vq) in enumerate(quads):
         ua = int(np.argmax(np.abs(Uh)))
         us = float(np.sign(Uh[ua]))
         va = int(np.argmax(np.abs(Vh)))
-        # columns are a fixed size (1 / COLS_PER_M), starting at a whole column of the repeat
-        du = 1.0 / COLS_PER_M
+        # columns are a fixed size (1 / cpm), starting at a whole column of the repeat
+        du = 1.0 / cpm
         ustart = q0[ua] if us > 0 else q0[ua]
         pcols = max(1, int(round(period / du)))
         lone = len(r["cu"]) == 2 and len(r["cv"]) == 2    # a one-quad face: nothing to line up with
         phase = 0 if lone else int(round((us * ustart) / du)) % pcols
         key = (r["mat"], ax, ua, us, va, W, phase)
-        def gen(R, ua=ua, us=us, va=va, W=W, phase=phase, du=du, q0=q0, img=img, period=period, a_=a_, b_=b_):
+        def gen(R, ua=ua, us=us, va=va, W=W, phase=phase, du=du, q0=q0, img=img, period=period, a_=a_, b_=b_,
+                dens=dens):
             cols = (np.arange(W) + 0.5) * du
             P = np.zeros((R, W, 3))
             for ri in range(R):
                 pts = np.tile(q0, (W, 1))
                 pts[:, ua] = us * phase * du + us * cols
-                pts[:, va] = (ri + 0.5) / DENSITY
+                pts[:, va] = (ri + 0.5) / dens
                 P[ri] = sample(img, period, pts[:, a_], pts[:, b_])
             return to_t5(P)
-        prow = period * DENSITY
-        start = 0 if lone else int(round((q0[va] % period) * DENSITY)) % max(1, int(round(prow)))
+        prow = period * dens
+        start = 0 if lone else int(round((q0[va] % period) * dens)) % max(1, int(round(prow)))
         if key not in strips:
-            R = max(strip_rows_needed(period), start + H)
+            R = max(strip_rows_needed(period, dens), start + H)
             strips[key] = dict(data=gen(R), rows=R, period=period, gen=gen)
         st = strips[key]
         if start + H > st["rows"]:                  # a taller quad than the strip so far: make it longer
@@ -355,6 +373,59 @@ for key, st in strips.items():
     if "used" in st:
         st["data"] = st["data"][:st["used"]]
 
+
+def strip_mat(k):
+    if k[0] == "unique":
+        return faces[order[quads[k[1]][0]]]["mat"]
+    if k[0] == "any":
+        return k[1]
+    return k[0]
+
+
+# 16 colours per material: k-means over all its texels (5-bit, as stored), every texel snapped to
+# its nearest; the quads' mean colours (the gouraud's reference) come from the snapped texels
+palettes = []                    # [16 x 3] per palette
+if PALETTE:
+    by_mat = {}
+    for k, st in strips.items():
+        if "mask" in st:
+            continue                 # sprites stay 15-bit (their clear texels)
+        assert st["data"].shape[1] % 16 == 0, (k, st["data"].shape)
+        by_mat.setdefault(strip_mat(k), []).append(k)
+    rng = np.random.default_rng(5)
+    for mname, ks in sorted(by_mat.items()):
+        allp = np.concatenate([strips[k]["data"].reshape(-1, 3) for k in ks]).astype(np.float64)
+        fit = allp[rng.choice(len(allp), min(len(allp), 30000), replace=False)]
+        uniq = np.unique(fit, axis=0)
+        c = uniq[rng.choice(len(uniq), min(PALETTE, len(uniq)), replace=False)].copy()
+        for _ in range(15):
+            lab = np.argmin(((fit[:, None, :] - c[None]) ** 2).sum(-1), 1)
+            for i in range(len(c)):
+                if (lab == i).any():
+                    c[i] = fit[lab == i].mean(0)
+        c = np.clip(np.round(c), 0, 31)
+        if len(c) < PALETTE:
+            c = np.vstack([c, np.repeat(c[:1], PALETTE - len(c), 0)])
+        pi = len(palettes)
+        palettes.append(c.astype(np.uint16))
+        for k in ks:
+            d = strips[k]["data"]
+            idx = np.argmin(((d.reshape(-1, 3)[:, None, :].astype(np.float64) - c[None]) ** 2).sum(-1), 1)
+            strips[k]["idx"] = idx.reshape(d.shape[:2]).astype(np.uint8)
+            strips[k]["data"] = c[idx].reshape(d.shape).astype(d.dtype)
+            strips[k]["pal"] = pi
+    for qi, t in enumerate(quad_tex):
+        if t is not None and "pal" in strips[t[0]]:
+            key, start, H = t
+            win = strips[key]["data"][start:start + H]
+            quad_col[qi] = np.clip(np.round(win.reshape(-1, 3).mean(0) / 2), 0, 31)
+    assert len(palettes) <= 256
+    print(f"palettes: {len(palettes)} of {PALETTE} colours")
+
+
+def strip_bytes(st):
+    return st["data"].shape[0] * st["data"].shape[1] * (1 if "pal" in st else 4) // 2
+
 if os.environ.get("COLREPORT"):
     tot = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values())
     w16 = sum(st["data"].shape[0] * st["data"].shape[1] * 2 for st in strips.values() if st["data"].shape[1] >= 16)
@@ -373,7 +444,7 @@ if os.environ.get("MATREPORT"):
         return k[0]
     for k, st in strips.items():
         d = rep_.setdefault(_mat_of(k), [0, 0.0, 0])
-        d[0] += st["data"].shape[0] * st["data"].shape[1] * 2
+        d[0] += strip_bytes(st)
     for qi, (nf, i, j, vq) in enumerate(quads):
         r = faces[order[nf]]
         d = rep_.setdefault(r["mat"], [0, 0.0, 0])
@@ -383,40 +454,55 @@ if os.environ.get("MATREPORT"):
                        rgb=mats.get(m, {}).get("rgb"), flat=m in FLAT) for m, v in rep_.items()},
               open(os.path.join(SRC, "matreport.json"), "w"), indent=1)
     print("MATREPORT written")
-# pack strips: RGB1555 words, MSB set (no transparency)
+# pack strips (offsets in 16-bit words): RGB1555 words, MSB set (no transparency); or 4-bit palette
+# indices, four to a word, the leftmost texel in the top bits
 tex_words, strip_off = [], {}
 off = 0
 for key, st in strips.items():
     d = st["data"]
-    w = (0x8000 | (d[..., 2] << 10) | (d[..., 1] << 5) | d[..., 0]).astype(np.uint16)
-    if "mask" in st:                          # a sprite's clear texels: 0x0000, which the VDP1 skips
-        w = np.where(st["mask"], w, 0).astype(np.uint16)
+    if "pal" in st:
+        ix = st["idx"].astype(np.uint16)
+        w = ((ix[:, 0::4] << 12) | (ix[:, 1::4] << 8) | (ix[:, 2::4] << 4) | ix[:, 3::4]).astype(np.uint16)
+    else:
+        w = (0x8000 | (d[..., 2] << 10) | (d[..., 1] << 5) | d[..., 0]).astype(np.uint16)
+        if "mask" in st:                      # a sprite's clear texels: 0x0000, which the VDP1 skips
+            w = np.where(st["mask"], w, 0).astype(np.uint16)
     strip_off[key] = off
     tex_words.append(w.ravel())
     off += w.size
-# Column copies: the same strip as 8-texel-wide columns, one after another, so the game can split
-# a quad that's close to the camera into pieces (columns x bands of rows) and still map the
-# texture exactly (a VDP1 sprite can start at any row, but not at a column).
+# Column copies: the same strip as columns 8 bytes wide (8 texels at 15-bit, 16 at 4-bit), one after
+# another, so the game can split a quad that's close to the camera into pieces (columns x bands of
+# rows) and still map the texture exactly (a VDP1 sprite can start at any row, but not at a column).
 # The game builds the column copies itself, in VDP1 VRAM after the strips (no copy in work RAM):
-# level_colstrip lists (strip offset, width, rows, copy offset) in texels.
+# level_colstrip lists (strip offset, row words, rows, copy offset, column words) in 16-bit words.
 col_off = {}
 colstrip = []
 tex = np.concatenate(tex_words) if tex_words else np.zeros(0, np.uint16)
 for key, st in strips.items():
     d = st["data"]
-    if 16 <= d.shape[1] <= 48:
+    lut = "pal" in st
+    cols = d.shape[1] // (16 if lut else 8)
+    if 2 <= cols <= (8 if lut else 6):        # SPLIT_MAX columns at most
+        rw = d.shape[1] // 4 if lut else d.shape[1]
+        cw_ = 4                               # 8 bytes
+        if not lut:
+            cw_ = 8                           # 16 bytes: 8 texels
         col_off[key] = off
-        colstrip += [strip_off[key], d.shape[1], d.shape[0], off]
-        off += d.shape[0] * d.shape[1]
+        colstrip += [strip_off[key], rw, d.shape[0], off, cw_]
+        off += d.shape[0] * rw
 tex_total = off
 quad_tex_word = np.full(NQ, 0xFFFFFFFF, np.uint64)
 quad_col_word = np.zeros(NQ, np.uint64)       # column copies: srca << 16 | strip rows << 8 | start row
+quad_pal = np.full(NQ, 0xFF, np.uint8)        # palette, 0xFF = 15-bit texels
 for qi, t in enumerate(quad_tex):
     if t is None:
         continue
     key, start, H = t
     W = strips[key]["data"].shape[1]
-    byte_off = (strip_off[key] + start * W) * 2
+    lut = "pal" in strips[key]
+    if lut:
+        quad_pal[qi] = strips[key]["pal"]
+    byte_off = strip_off[key] * 2 + start * (W // 2 if lut else W * 2)
     assert byte_off % 8 == 0 or True
     srca = byte_off >> 3                      # VDP1 character address unit is 8 bytes
     if byte_off % 8:
@@ -571,6 +657,9 @@ arrays = [
     ("uint16_t", "level_quad_parent", quad_parent),
     ("uint32_t", "level_quad_col", quad_col_word),
     ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
+    ("uint8_t", "level_quad_pal", quad_pal),
+    ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
+                                         for pal in palettes for c in pal] or [0], np.uint16)),
     ("uint32_t", "level_pvs", pvs_words.ravel()),
     ("uint16_t", "level_wp_vstart", np.array(wp_vstart)),
     ("int16_t", "level_wp_xz", np.round(np.array(wp_xz) * Q).astype(np.int32)),
@@ -716,6 +805,7 @@ arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
+            LEVEL_NUM_PAL=len(palettes),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,
             LEVEL_MAX_GRID=int(max(max(fnu), max(fnv)) + 1), LEVEL_CL_STEP=round(0.5 * Q),
             LEVEL_CL_CHUNKS=NCH, LEVEL_CL_PRES_WORDS=NCHW)

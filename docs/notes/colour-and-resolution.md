@@ -35,15 +35,26 @@ TEXT: the book says so. PERIOD: plausible for the house and date (`scrooges-hous
 | Hall and stair paper | ochre stripe | OURS (period-plausible). Gives the **yellow** bounce |
 | Sitting-room and lobby paper | green damask | OURS (period-plausible). Gives the **green** bounce |
 | Bedroom paper | verditer blue sprig (since 2026-12-12; was blue-grey) | OURS: verditer blue was a favourite 18th-century paper. Gives the **blue** bounce |
-| Lumber-room walls | red-ochre limewash (since 2026-12-12; was white) | OURS: the cheap red distemper of lesser rooms; Marley's old chamber, let go. Gives the **red** bounce |
-| Bed curtains | green wool | OURS (period: wool moreen bed hangings, often green or crimson) |
+| Lumber-room walls | red-ochre limewash leaning to purple (since 2026-12-12; was white) | OURS: the cheap red distemper of lesser rooms; Marley's old chamber, let go. Gives the **red** bounce |
+| Bed hangings | dark blue wool (since 2026-12-12; was green) | OURS (period: wool moreen bed hangings), darker than the bedroom paper |
 | Chairs | oxblood | OURS |
 | Sofa | charcoal wool | OURS |
 | Dressing-gown | red | OURS |
 
 Each room has one clear colour so the candle's bounce reads on the arm: yellow in the hall and on the stairs, green in the sitting-room and lobby, blue in the bedroom, red in the lumber-room. The tints are in `make_textures.py` (`TINT`), so they're easy to change.
 
-## Texture resolution: what it costs
+## Now (2026-12-12, second pass)
+
+- **Every material is 16 colours with its own palette** (4-bit texels, `palette_colours` in `level.json`). The palette only picks each texel's colour; the gouraud light is still added per pixel on top, in the Saturn's 15-bit colour, exactly as before. Sprites (the dressing-gown) stay 15-bit for their clear texels.
+- **The walls are finer:** the three wallpapers at 96 texels per metre (4 times), the panelling and joinery at 48 (twice), everything else at 24 (`density_by_material`).
+- VDP1 VRAM: 424 KiB of textures with column copies, of ~460 KiB. **Faster than before**: over the route 1,105 of 1,111 frames at 30 fps (1,062 at 15-bit), none slower than 20; the VDP1 reads a quarter of the data per texel.
+- What's left (~35 KiB) would take, say, the doors or floors to 48. Dropping the column copies for the papers (the near-quad splitting would then cut only rows on them) would free about another 80 KiB.
+
+## Doors and shadows
+
+Open doors do block the candle (they're shadow casters like the furniture), and they block bounce. But the candle's shadows only exist at vertices, on the 0.8 m wall grid, and an open door's shadow is a narrow wedge mostly behind the door from where you stand, so it rarely darkens a vertex you can see. The sofa's shadow shows because it's big and low against the floor and wall. Sharper door shadows would need more vertices on the walls round the doorways.
+
+## Texture resolution: what it cost at first (15-bit, all 24 texels per metre)
 
 The textures live in VDP1 VRAM: 512 KiB, shared with the drawing commands (~29 KiB), the gouraud tables (16 KiB) and the colour tables (8 KiB). That leaves **~460 KiB for textures; they use ~283 KiB now** (~189 KiB of texels plus 8-texel column copies of the mid-width strips, which let near quads be split cleanly). Today's resolution is 24 texels per metre (`density` in `tools/level/level.json`), 15-bit colour.
 

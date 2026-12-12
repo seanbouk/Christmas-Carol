@@ -154,7 +154,18 @@ static vdp1_gouraud_table_t _gouraud[MAXQ_DRAW + 32] __aligned(16);
 static uint32_t _gouraud_half;
 static uint32_t _grda0;
 static uint32_t _tex_srca0;        /* cmd_srca of the texture area */
-static uint32_t _w_tex_ctrl, _w_tex_pmod, _w_poly_ctrl, _w_poly_pmod;
+static uint32_t _clut_colr0;        /* cmd_colr of the first palette (VRAM address / 8) */
+static uint32_t _w_tex_ctrl, _w_tex_pmod, _w_poly_ctrl, _w_poly_pmod, _w_lut_pmod;
+
+/* a textured quad's draw mode and colour word: 15-bit texels, or 4-bit through its material's
+ * palette (16 colours of 16 bytes x 2 = 32 bytes: 4 units of 8 bytes) */
+static inline uint32_t
+_tex_mode_word(uint32_t q)
+{
+    const uint32_t pal = level_quad_pal[q];
+    if (pal == 0xFF) return (_w_tex_pmod << 16) | 0x8000u;
+    return (_w_lut_pmod << 16) | (_clut_colr0 + pal * 4);
+}
 static uint16_t _link0;
 
 static vdp1_cmdt_list_t *_cmdt_list;
@@ -945,7 +956,7 @@ _build_quads(ctx_t *x)
         const uint32_t tw = level_quad_tex[q];
         if (tw != 0xFFFFFFFFu) {
             cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
-            cw[1] = (_w_tex_pmod << 16) | 0x8000u;
+            cw[1] = _tex_mode_word(q);
             cw[2] = tw + (_tex_srca0 << 16);
         } else {
             cw[0] = (_w_poly_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
@@ -988,8 +999,9 @@ _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int
     uint32_t want_b = near ? 4 : (uint32_t)(bh / PIECE_PX) + 1;
     if (want_b > SPLIT_BANDS) want_b = SPLIT_BANDS;
     uint32_t nc, nb;
+    const bool lut = level_quad_pal[q] != 0xFF;
     if (textured) {
-        nc = (cwd && want_c > 1) ? W / 8 : 1;          /* columns come in 8-texel steps */
+        nc = (cwd && want_c > 1) ? W / (lut ? 16 : 8) : 1;   /* columns of 8 bytes: 8 texels, or 16 at 4-bit */
         if (nc == 1) cwd_use = 0;
         nb = H < want_b ? H : want_b;
     } else {
@@ -1078,13 +1090,15 @@ _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int
             if (textured) {
                 const uint32_t r0 = rows[j], r1 = rows[j + 1];
                 cw[0] = (_w_tex_ctrl | VDP1_CMDT_LINK_TYPE_JUMP_ASSIGN) << 16;
-                cw[1] = (_w_tex_pmod << 16) | 0x8000u;
+                cw[1] = _tex_mode_word(q);
                 if (cwd_use) {
-                    /* column i of the column copies: (i x strip rows + start row + r0) rows of 8 texels */
-                    const uint32_t srca = (cwd >> 16) + 2 * (i * ((cwd >> 8) & 0xFF) + (cwd & 0xFF) + r0);
-                    cw[2] = ((srca + _tex_srca0) << 16) | (1u << 8) | (r1 - r0);
+                    /* column i of the column copies: (i x strip rows + start row + r0) rows, each 8
+                     * bytes at 4-bit (16 texels: width code 2) or 16 bytes at 15-bit (8 texels) */
+                    const uint32_t row8 = lut ? 1 : 2;
+                    const uint32_t srca = (cwd >> 16) + row8 * (i * ((cwd >> 8) & 0xFF) + (cwd & 0xFF) + r0);
+                    cw[2] = ((srca + _tex_srca0) << 16) | ((lut ? 2u : 1u) << 8) | (r1 - r0);
                 } else {
-                    const uint32_t srca = (tw >> 16) + (r0 * W * 2) / 8;
+                    const uint32_t srca = (tw >> 16) + (lut ? (r0 * W) / 16 : (r0 * W * 2) / 8);
                     cw[2] = ((srca + _tex_srca0) << 16) | (tw & 0x3F00u) | (r1 - r0);
                 }
             } else {
@@ -1872,16 +1886,21 @@ _init_vdp1(void)
     memcpy(_vram.texture_base, level_tex, LEVEL_TEX_BYTES);
     /* column copies of the strips (8 texels wide, one after another), for splitting near quads */
     for (uint32_t k = 0; k < LEVEL_NUM_COLSTRIPS; k++) {
-        const uint32_t *cs = &level_colstrip[k * 4];
+        /* (source, row words, rows, copy, column words), in 16-bit words */
+        const uint32_t *cs = &level_colstrip[k * 5];
         const uint16_t *src = &level_tex[cs[0]];
-        const uint32_t w = cs[1], rows = cs[2];
+        const uint32_t w = cs[1], rows = cs[2], cwds = cs[4];
         volatile uint16_t *dst = (volatile uint16_t *)_vram.texture_base + cs[3];
-        for (uint32_t c = 0; c < w / 8; c++)
+        for (uint32_t c = 0; c < w / cwds; c++)
             for (uint32_t r = 0; r < rows; r++)
-                for (uint32_t x = 0; x < 8; x++)
-                    *dst++ = src[r * w + c * 8 + x];
+                for (uint32_t x = 0; x < cwds; x++)
+                    *dst++ = src[r * w + c * cwds + x];
     }
     _tex_srca0 = (((uintptr_t)_vram.texture_base) >> 3) & 0xFFFF;
+    /* the materials' palettes (16 colours each) */
+    _Static_assert(LEVEL_NUM_PAL <= 256, "more palettes than the colour-table area holds");
+    memcpy(_vram.clut_base, level_clut, LEVEL_NUM_PAL * 32);
+    _clut_colr0 = (((uintptr_t)_vram.clut_base) >> 3) & 0xFFFF;
 
     /* our own list: libyaul's allocator draws from a small fixed pool */
     static vdp1_cmdt_t cmdt_buf[CMDT_COUNT] __aligned(32);
@@ -1919,6 +1938,15 @@ _init_vdp1(void)
         vdp1_cmdt_draw_mode_set(&t, tex_mode);
         _w_tex_ctrl = t.cmd_ctrl;
         _w_tex_pmod = t.cmd_pmod;
+        /* 4-bit through a palette + gouraud: every index is a colour (no transparent 0, no end codes) */
+        static const vdp1_cmdt_draw_mode_t lut_mode = {
+            .cc_mode = 4, .color_mode = VDP1_CMDT_CM_CLUT_16,
+            .trans_pixel_disable = 1, .end_code_disable = 1
+        };
+        memset(&t, 0, sizeof(t));
+        vdp1_cmdt_distorted_sprite_set(&t);
+        vdp1_cmdt_draw_mode_set(&t, lut_mode);
+        _w_lut_pmod = t.cmd_pmod;
         memset(&t, 0, sizeof(t));
         vdp1_cmdt_polygon_set(&t);
         vdp1_cmdt_draw_mode_set(&t, mode);
