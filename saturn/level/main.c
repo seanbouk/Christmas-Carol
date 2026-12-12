@@ -92,10 +92,10 @@ _load_level_dat(void)
 #define ARM_PITCH_SIN (-9121)      /* the arm is posed in view as if pitched -8 degrees, Q16 */
 #define ARM_PITCH_COS 64898
 #ifndef CANDLE_I8
-#define CANDLE_I8 560              /* the candle's brightness */
+#define CANDLE_I8 480              /* the candle's brightness (a dip: dimmer than the fire) */
 #endif
 #ifndef CANDLE_RGB
-#define CANDLE_RGB 256, 140, 55    /* its colour, Q8: warm orange */
+#define CANDLE_RGB 256, 196, 128   /* its colour, Q8: a warm white, against the fire's orange */
 #endif
 #ifndef EXPOSURE_KNEE
 #define EXPOSURE_KNEE 2600         /* light -> screen: 31 L / (L + knee); lower = brighter mid-tones */
@@ -132,13 +132,14 @@ static int32_t _face_nd[NF];       /* this frame: distance of the flame in front
 #define FIRE_BACK_X 7962           /* ... or lights the firebox itself (within FIRE_HALF of its middle) */
 #define FIRE_HALF 470
 #define FIRE_REACH 5632           /* 5.5 m: further than this it's not lit by the fire */
-#define FIRE_I8_LIT 300
-#define FIRE_I8_EMBERS 70
+#define FIRE_I8_LIT 620
+#define FIRE_I8_EMBERS 110
 #define ROOM_SITTING 6             /* tools/level/walkmesh.py ROOMS */
 #define FL_CB 0x110                /* the flame's colours in VDP2 CRAM (colour bank), and a dim copy */
 #define FL_CB_DIM 0x120
 static bool _fire_on;              /* the sitting-room in view this frame */
 static uint32_t _n_fx;             /* depth-sorted flame sprites this frame */
+static int32_t _flean_x, _flean_y;  /* the candle flame's lean (view space, Q10), for its reflections */
 static int32_t _fire_i8 = FIRE_I8_EMBERS;
 static uint32_t _fire_col[3] = { 256, 60, 12 };
 static uint8_t _scale_lut[2048];
@@ -237,6 +238,13 @@ static int32_t _ps16 = -9121, _pc16 = 64898;   /* pitch sin/cos, Q16 */
 static uint32_t _wp;                     /* walk polygon you're in */
 static bool _manual;
 static bool _seated;                     /* in Scrooge's chair (interactions) */
+static int32_t _seat_yaw;                /* facing the fire from the chair */
+static int32_t _stand_side;              /* turned this way (-1 left, +1 right) to stand */
+static bool _marley_called;              /* Observe: the portrait (the ghost's cue, for later) */
+#define SEAT_YAW_MAX 213                 /* seated: turn up to 75 degrees either way */
+#define SEAT_STAND_YAW 114               /* ... past 40 degrees: stand up, on that side */
+#define SEAT_PITCH_LO (-90)              /* ... look down to -32 degrees, up to +28 */
+#define SEAT_PITCH_HI 80
 static bool _fire_lit;
 static uint32_t _route_f;                /* route frame, Q4 (30 fps frames) */
 
@@ -450,15 +458,24 @@ _prompt_action(uint32_t ia)
             _sit_save[0] = _cam_x; _sit_save[1] = _cam_z; _sit_save[2] = (int32_t)_wp; _sit_save[3] = _yaw;
             _cam_x = a->sx; _cam_y = a->sy; _cam_z = a->sz;
             _yaw = _yaw_towards(a->fx, a->fz);
+            _seat_yaw = _yaw;
+            _pitch = PITCH_MANUAL;
             _seated = true;
         } else {
-            _cam_x = _sit_save[0]; _cam_z = _sit_save[1]; _wp = (uint32_t)_sit_save[2]; _yaw = _sit_save[3];
+            /* up on the side you've turned to, facing the way you look */
+            const int32_t x = _stand_side < 0 ? a->lx : a->rx, z = _stand_side < 0 ? a->lz : a->rz;
+            const int32_t floor_y = _cam_y - 1100;
+            const int32_t k = _wp_locate(x, z, floor_y);
+            if (k >= 0) { _cam_x = x; _cam_z = z; _wp = (uint32_t)k; }
+            else { _cam_x = _sit_save[0]; _cam_z = _sit_save[1]; _wp = (uint32_t)_sit_save[2]; }
             _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
             _cam_y = _floor_y + EYE_H;
             _seated = false;
         }
     } else if (ia == PR_IA_FIRE) {
         _fire_lit = true;
+    } else if (ia == PR_IA_PORTRAIT) {
+        _marley_called = true;
     }
 }
 
@@ -472,13 +489,30 @@ _prompt_update(uint32_t dt)
 #endif
     int32_t best = -1;
     if (_seated) {
-        best = PR_IA_CHAIR;
+        const int32_t yo = ((_yaw - _seat_yaw + 512) & 1023) - 512;
+        if (yo < -SEAT_STAND_YAW || yo > SEAT_STAND_YAW) {
+            best = PR_IA_CHAIR;
+            _stand_side = yo < 0 ? -1 : 1;
+        } else {
+            /* what you're looking at: the most central within ~20 degrees of the view's middle */
+            int64_t bz2 = 0, bd2 = 1;
+            for (uint32_t i = 0; i < PR_NIA; i++) {
+                const pr_ia_t *a = &pr_ia[i];
+                if (a->when == 0 || (i == PR_IA_FIRE && _fire_lit)) continue;
+                const int32_t dx = a->x - _cam_x, dy = a->y - _cam_y, dz = a->z - _cam_z;
+                const int32_t zv = (int32_t)(((int64_t)_m[2][0] * dx + (int64_t)_m[2][1] * dy + (int64_t)_m[2][2] * dz) >> 16);
+                if (zv <= 0) continue;
+                const int64_t d2 = (int64_t)dx * dx + (int64_t)dy * dy + (int64_t)dz * dz;
+                if ((int64_t)zv * zv * 100 < d2 * 88) continue;            /* cos^2 >= 0.88: within ~20 degrees */
+                if (best < 0 || (int64_t)zv * zv * bd2 > bz2 * d2) { bz2 = (int64_t)zv * zv; bd2 = d2; best = (int32_t)i; }
+            }
+        }
     } else if (_manual) {
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
         int64_t bf2 = 0, bd2 = 1;              /* the best so far: fwd^2 / d^2 (the most central) */
         for (uint32_t i = 0; i < PR_NIA; i++) {
             const pr_ia_t *a = &pr_ia[i];
-            if (i == PR_IA_FIRE && _fire_lit) continue;
+            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit)) continue;
             const int32_t dx = a->x - _cam_x, dz = a->z - _cam_z, dy = a->y - _cam_y;
             if (dy < -2048 || dy > 1024) continue;                  /* another floor */
             const int32_t d2 = (dx * dx + dz * dz) >> 10;            /* Q10 */
@@ -492,7 +526,7 @@ _prompt_update(uint32_t dt)
     }
     _pr_seen = best;
     const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
-    const int32_t panel = a == NULL ? -1 : (_seated && a->alt != 255 ? a->alt : a->panel);
+    const int32_t panel = a == NULL ? -1 : (_seated && best == PR_IA_CHAIR ? a->alt : a->panel);
     /* hold to act: about a second to fill, a quarter to drain */
     if (a != NULL && (held & a->button) && !_pr_latch) {
         _pr_hold += (int32_t)(dt * 256 / PR_HOLD_VB);
@@ -535,7 +569,7 @@ _prompt_update(uint32_t dt)
     }
     /* by the thing on screen (above it), or low in the middle if it's behind you or you're in it */
     int32_t sx = (SCREEN_W - w * 8) / 2, sy = PR_MAX_Y;
-    if (!_seated) {
+    if (!_seated || best != PR_IA_CHAIR) {
         const int32_t wpos[3] = { a->x, a->y + 400, a->z };
         int16_t ax, ay;
         int32_t az;
@@ -579,6 +613,15 @@ _update_camera(uint32_t dt)
         if (held & PERIPHERAL_DIGITAL_DOWN) fwd -= 20 * (int32_t)dt;
         if (held & PERIPHERAL_DIGITAL_L) side -= 20 * (int32_t)dt;   /* strafe as fast as walking */
         if (held & PERIPHERAL_DIGITAL_R) side += 20 * (int32_t)dt;
+        if (_seated) {
+            /* in the chair: no walking; up and down look up and down; turning is limited */
+            if (held & PERIPHERAL_DIGITAL_UP) _pitch += 3 * (int32_t)dt;
+            if (held & PERIPHERAL_DIGITAL_DOWN) _pitch -= 3 * (int32_t)dt;
+            if (_pitch < SEAT_PITCH_LO) _pitch = SEAT_PITCH_LO; else if (_pitch > SEAT_PITCH_HI) _pitch = SEAT_PITCH_HI;
+            int32_t yo = ((_yaw - _seat_yaw + 512) & 1023) - 512;
+            if (yo < -SEAT_YAW_MAX) yo = -SEAT_YAW_MAX; else if (yo > SEAT_YAW_MAX) yo = SEAT_YAW_MAX;
+            _yaw = (_seat_yaw + yo) & 1023;
+        }
         const int32_t s = _sin(_yaw), c = _cos(_yaw);
         if (!_seated) {
             /* on the walk mesh: cross portals, slide along walls */
@@ -586,8 +629,8 @@ _update_camera(uint32_t dt)
             _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
             const int32_t target = _floor_y + EYE_H;
             _cam_y += (target - _cam_y) / 3;          /* smooth on the stairs */
+            _pitch += (PITCH_MANUAL - _pitch) / 4;
         }
-        _pitch += (PITCH_MANUAL - _pitch) / 4;
     } else {
 #ifdef SURVEY
         _route_f += 16;                                /* every route frame once, however slow */
@@ -1713,7 +1756,7 @@ main(void)
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
                          _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s,
-                         _seated ? "seated  " : "", _fire_lit ? "fire lit  " : "");
+                         _seated ? "seated  " : "", _fire_lit ? (_marley_called ? "fire lit  marley" : "fire lit  ") : (_marley_called ? "marley" : ""));
             dbgio_printf("pad %04lx hold %ld\n", (uint32_t)_digital.pressed.raw, _pr_hold);
 #ifdef FX_DEBUG
             dbgio_printf("fx %lu cam %ld %ld cand %ld %ld %ld\n", _n_fx, _cam_x, _cam_z, _candle[0], _candle[1], _candle[2]);
@@ -1977,11 +2020,12 @@ _arm_update(void)
         prev[0] = _candle[0]; prev[1] = _candle[1]; prev[2] = _candle[2];
         have_prev = true;
         /* a damped spring towards -velocity x 6 (Q10 m), so it overshoots a little and settles */
-        lv_x += ((-vxs * 6 - lean_x) >> 2) - (lv_x >> 2);
-        lv_y += ((-vys * 6 - lean_y) >> 2) - (lv_y >> 2);
+        lv_x += ((-vxs * 3 / 2 - lean_x) >> 2) - (lv_x >> 2);
+        lv_y += ((-vys * 3 / 2 - lean_y) >> 2) - (lv_y >> 2);
         lean_x += lv_x; lean_y += lv_y;
         if (lean_x > 160) lean_x = 160; else if (lean_x < -160) lean_x = -160;
         if (lean_y > 160) lean_y = 160; else if (lean_y < -160) lean_y = -160;
+        _flean_x = lean_x; _flean_y = lean_y;
         const int32_t stretch = 256 + ((lean_x < 0 ? -lean_x : lean_x) + (lean_y > 0 ? lean_y : -lean_y)) / 2;   /* Q8 */
         const int32_t H = (((FOCAL * 64 / fz) * flick / 256) * stretch) >> 8, Wd = FOCAL * 26 / fz + 2;
         const int32_t tipx = (lean_x * FOCAL) / fz, tipy = -(lean_y * FOCAL) / (2 * fz);
@@ -2023,7 +2067,30 @@ _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uin
     f->pts[1].x = (int16_t)(sx + wp - wp / 2 + sw); f->pts[1].y = (int16_t)(sy - hp);
     f->pts[2].x = (int16_t)(sx + wp - wp / 2); f->pts[2].y = sy;
     f->pts[3].x = (int16_t)(sx - wp / 2); f->pts[3].y = sy;
-    f->srca = (uint16_t)(_fl_srca0 + (frame % FL_FRAMES) * (FL_FRAME_BYTES / 8));
+    f->srca = (uint16_t)(_fl_srca0 + (frame % FL_FRAMES) * (FL_FRAME_BYTES / 8));   /* (not the glow) */
+    f->colr = (uint16_t)((1u << 14) | cb);
+    f->bucket = (uint16_t)bk;
+}
+
+/* the glow: frame fr, h x w metres (Q10), centred on a world point, sorted at its depth */
+static void
+_fx_flame_wh(const int32_t *w, int32_t h, int32_t wd, uint32_t fr, uint16_t cb)
+{
+    if (_n_fx >= FX_MAX) return;
+    int16_t sx, sy;
+    int32_t z;
+    if (!_project_world(w, &sx, &sy, &z)) return;
+    const int32_t hp = (h * FOCAL) / z + 1, wp = (wd * FOCAL) / z + 1;
+    int32_t bk = z >> BUCKET_SHIFT;
+    if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+    uint32_t j = _n_fx++;
+    while (j > 0 && _fx[j - 1].bucket < bk) { _fx[j] = _fx[j - 1]; j--; }
+    fx_t *f = &_fx[j];
+    f->pts[0].x = (int16_t)(sx - wp / 2); f->pts[0].y = (int16_t)(sy - hp / 2);
+    f->pts[1].x = (int16_t)(sx + wp - wp / 2); f->pts[1].y = (int16_t)(sy - hp / 2);
+    f->pts[2].x = (int16_t)(sx + wp - wp / 2); f->pts[2].y = (int16_t)(sy + hp - hp / 2);
+    f->pts[3].x = (int16_t)(sx - wp / 2); f->pts[3].y = (int16_t)(sy + hp - hp / 2);
+    f->srca = (uint16_t)(_fl_srca0 + fr * (FL_FRAME_BYTES / 8));
     f->colr = (uint16_t)((1u << 14) | cb);
     f->bucket = (uint16_t)bk;
 }
@@ -2045,22 +2112,28 @@ _fx_update(void)
         walk += (int32_t)((seed >> 16) % 41) - 20;
         if (walk > 60) walk = 60; else if (walk < -60) walk = -60;
         if (_fire_lit) {
-            _fire_i8 = FIRE_I8_LIT + walk;
-            _fire_col[0] = 256; _fire_col[1] = 120; _fire_col[2] = 36;
+            _fire_i8 = FIRE_I8_LIT + walk * 2;
+            _fire_col[0] = 256; _fire_col[1] = 104; _fire_col[2] = 24;
         } else {
             _fire_i8 = FIRE_I8_EMBERS + walk / 4;
-            _fire_col[0] = 256; _fire_col[1] = 60; _fire_col[2] = 12;
+            _fire_col[0] = 256; _fire_col[1] = 52; _fire_col[2] = 8;
         }
     }
+    if (_fire_on) {
+        /* the coals' own glow at the flames' foot (dimmer as embers): wide and low over the grate */
+        const int32_t g[3] = { FIRE_X - 30, FIRE_Y - 150, FIRE_Z };
+        _fx_flame_wh(g, _fire_lit ? 150 : 90, 420, FL_GLOW, _fire_lit ? FL_CB : FL_CB_DIM);
+    }
     if (_fire_on && _fire_lit) {
-        /* a low fire: five tongues along the grate, each its own height and phase */
-        static const int16_t ty[5] = { -2417, -2519, -2611, -2703, -2806 };   /* game z, across the grate */
-        static const uint8_t ph[5] = { 0, 3, 6, 1, 4 };
+        /* five tongues along the grate, each its own size, speed and phase */
+        static const int16_t ty[5] = { -2400, -2505, -2611, -2716, -2822 };   /* game z, across the grate */
+        static const uint8_t ph[5] = { 0, 3, 6, 1, 4 }, rate[5] = { 4, 3, 5, 3, 4 };
+        static const int16_t hb[5] = { 130, 190, 280, 210, 140 }, wb[5] = { 70, 85, 110, 90, 75 };
         for (uint32_t i = 0; i < 5; i++) {
-            const uint32_t t = _vb_total / 4 + ph[i] * 7;
-            const int32_t h = 70 + (int32_t)((t * 37 + i * 53) % 61) + (i == 2 ? 40 : 0);   /* 7-17 cm */
-            const int32_t w[3] = { FIRE_X - 20, FIRE_Y - 60, ty[i] };
-            _fx_flame(w, 0, h, 62, (int32_t)((t * 13) % 41) - 20, t + ph[i], FL_CB, 0);
+            const uint32_t t = _vb_total / rate[i] + ph[i] * 7;
+            const int32_t h = hb[i] + (int32_t)((t * 37 + i * 53) % 90) - 45;   /* +-4.5 cm */
+            const int32_t w[3] = { FIRE_X - 20, FIRE_Y - 90, ty[i] };
+            _fx_flame(w, 0, h, wb[i], (int32_t)((t * 13 + i * 29) % 61) - 30, t + ph[i], FL_CB, 0);
         }
     }
     /* the candle in each window pane: mirrored across the glass; drawn where the eye's line to the
@@ -2081,7 +2154,8 @@ _fx_update(void)
         const int32_t zm = (int32_t)(((int64_t)_m[2][0] * dx + (int64_t)_m[2][1] * dy + (int64_t)_m[2][2] * dzm) >> 16);
         if (zm < NEAR_Z) continue;
         const int32_t w[3] = { px, py - 16, gz };
-        _fx_flame(w, zm, 76, 32, 0, _vb_total / 5, FL_CB_DIM, 1);   /* a touch bigger: a glow on the glass */
+        const int32_t st = 256 + ((_flean_x < 0 ? -_flean_x : _flean_x) + (_flean_y < 0 ? -_flean_y : _flean_y)) / 2;
+        _fx_flame(w, zm, (76 * st) >> 8, 32, -_flean_x * 4, _vb_total / 5, FL_CB_DIM, 1);   /* mirrored lean; a touch bigger */
     }
 }
 
@@ -2215,7 +2289,7 @@ _init_vdp1(void)
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
     /* command tables, a big texture area for the per-quad textures, two halves of 1024
      * gouraud tables, CLUT space */
-    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA + FL_FRAMES * FL_FRAME_BYTES, 2048, 256);
+    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA + FL_NFRAMES * FL_FRAME_BYTES, 2048, 256);
 
     /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
      * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list

@@ -140,13 +140,13 @@ def build(flame):
     m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan, up, toh, 0.066, 8)], BRASS, cap_start=True)
     # the pan's top, lit as if concave: each rim normal leans 70 degrees in towards the middle (so the
     # right edge takes the bounce from the left, and so on, little from the ceiling), and the flame's
-    # direct light mostly shaded off it (by the candle and the pan's own rim)
+    # direct light kept off it entirely (only 11 cm under the flame, any share of it swamped the bounce)
     rim = []
     for j in range(8):
         a = 2 * math.pi * (j + 0.5) / 8
         dvec = side * math.cos(a) + np.cross(up, side) * math.sin(a)
         nrm = -dvec * math.sin(math.radians(70)) + up * math.cos(math.radians(70))
-        rim.append(m.vert(pan + dvec * 0.064 + up * 0.001, nrm, 1.0, 0.35))
+        rim.append(m.vert(pan + dvec * 0.064 + up * 0.001, nrm, 1.0, 0.0))
     for k in range(1, 7, 2):
         m.quad(rim[0], rim[k], rim[k + 1], rim[k + 2], BRASS)
     # the handle: a flat tab out from the pan's rim, and the finger ring under its end
