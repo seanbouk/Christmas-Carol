@@ -2523,7 +2523,9 @@ _init_vdp1(void)
     /* command tables for every quad, two halves of 1024 gouraud tables, small texture area */
     /* command tables, a big texture area for the per-quad textures, two halves of 1024
      * gouraud tables, CLUT space */
-    vdp1_vram_partitions_set(CMDT_COUNT + 8, LEVEL_TEX_AREA + FL_TEX_BYTES, 2048, 256);
+    /* (rounded to 32 bytes: the colour tables follow the gouraud tables, and the VDP1 ignores the
+     * low bits of a table's address: a table 16 bytes off read half its neighbour's colours) */
+    vdp1_vram_partitions_set(CMDT_COUNT + 8, (LEVEL_TEX_AREA + FL_TEX_BYTES + 31) & ~31, 2048, 256);
 
     /* Variable frame rate, capped at 30 Hz: frame buffers only swap once plotting has finished.
      * libyaul's default (auto) swaps every field regardless, which cut the end off the draw list
@@ -2555,6 +2557,7 @@ _init_vdp1(void)
     memcpy(_vram.clut_base, level_clut, LEVEL_NUM_PAL * 32);
     memcpy(&_vram.clut_base[LEVEL_NUM_PAL], fl_lut_ghost, 32);    /* Marley's (half-transparent) */
     _clut_colr0 = (((uintptr_t)_vram.clut_base) >> 3) & 0xFFFF;
+    assert((((uintptr_t)_vram.clut_base) & 31) == 0);
 
     /* our own list: libyaul's allocator draws from a small fixed pool */
     static vdp1_cmdt_t cmdt_buf[CMDT_COUNT] __aligned(32);
