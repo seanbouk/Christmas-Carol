@@ -2221,6 +2221,18 @@ static const int32_t _door[3] = { 2509, 4506, -3942 };      /* the sitting-room 
  * this comes into it as you turn right (about 7 and 35 degrees), so he's never seen to move. */
 static const int32_t _gwin[3] = { 7629, 1229, -410 };
 
+/* the heading (1024ths, as the camera's yaw: forward is (sin, -cos)) of a direction (x, z) */
+static int32_t
+_angle_of(int32_t dx, int32_t dz)
+{
+    int32_t best = 0, bd = -0x7FFFFFFF;
+    for (int32_t y = 0; y < 1024; y += 4) {
+        const int32_t d = (dx * _sin(y) - dz * _cos(y)) >> 4;
+        if (d > bd) { bd = d; best = y; }
+    }
+    return best;
+}
+
 /* whether a point, give or take rad (Q10 m) across, is in front and within the view's sides */
 static bool
 _in_view(const int32_t *w, int32_t rad)
@@ -2325,23 +2337,21 @@ _ghost_update(void)
     } else if (pointing) {
         spr = 4;
     } else {
-        /* which view: his body turned 0, 30, 60 or 90 degrees from you (only his head always to you),
-         * by the angle between the way he faces and the way to you (past 90, still 90); mirrored by
-         * which way across your view he faces; a step at most every four frames, so as he comes to
-         * the chair and turns to you he turns through them */
-        static int32_t vnow = 0, vclock = 0;
-        const int32_t cx = _cam_x - gx, cz = _cam_z - gz;
-        const int32_t fl = (int32_t)_isqrt((uint32_t)(fdx * fdx + fdz * fdz)) + 1;
-        const int32_t cl = (int32_t)_isqrt((uint32_t)(cx * cx + cz * cz)) + 1;
-        const int32_t cosq = (((fdx * cx + fdz * cz) / fl) * 256) / cl;         /* Q8 */
-        int32_t t = cosq > 247 ? 0 : cosq > 181 ? 1 : cosq > 66 ? 2 : 3;        /* 15, 45, 75 degrees */
-        if (fdx * (_m[0][0] >> 4) + fdz * (_m[0][2] >> 4) > 0) t = -t;          /* facing your right */
-        vclock += 2;
-        if (vclock >= 8) {
-            vclock = 0;
-            if (vnow < t) vnow++; else if (vnow > t) vnow--;
-        }
-        view = vnow;
+        /* Doom's rule: he has a heading of his own (where he's going; at the chair, towards Scrooge),
+         * turned to smoothly (at most ~4 degrees a frame), and the view is the angle between it and
+         * the way from him to you: his body turned 0, 30, 60 or 90 degrees (past 90, still 90; only
+         * his head always to you), mirrored when he heads to your right. (The thresholds lean
+         * towards the profile: the 30 and 60 degree drawings are turned less than they say.) */
+        static int32_t face = -1;
+        const int32_t want = _angle_of(fdx, fdz);
+        if (face < 0) face = want;
+        int32_t turn = ((want - face + 512) & 1023) - 512;
+        if (turn > 12) turn = 12; else if (turn < -12) turn = -12;
+        face = (face + turn) & 1023;
+        const int32_t d = ((_angle_of(_cam_x - gx, _cam_z - gz) - face + 512) & 1023) - 512;
+        const int32_t ad = d < 0 ? -d : d;
+        view = ad < 28 ? 0 : ad < 71 ? 1 : ad < 128 ? 2 : 3;                   /* 10, 25, 45 degrees */
+        if (d > 0) view = -view;
         spr = (uint32_t)(view < 0 ? -view : view);
     }
     /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
@@ -2392,7 +2402,8 @@ _phantoms_update(void)
             z = 8192;
         }
         const int32_t hh = (int32_t)fl_ph[k][3], hw = (hh * (int32_t)fl_ph[k][1]) / (int32_t)fl_ph[k][2] / 2;
-        const int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
+        int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
+        if (i == PH_LINE) { ox = -hw; oz = 0; }          /* she's flat to her wall, facing the house */
         const int32_t c[4][3] = { { x - ox, y + hh, z - oz }, { x + ox, y + hh, z + oz },
                                   { x + ox, y, z + oz }, { x - ox, y, z - oz } };
         _fx_quad(c, fl_ph[k][0], fl_ph[k][1], fl_ph[k][2], cb);
