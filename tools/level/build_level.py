@@ -502,6 +502,34 @@ if os.environ.get("MATREPORT"):
               open(os.path.join(SRC, "matreport.json"), "w"), indent=1)
     print("MATREPORT written")
 # pack strips (offsets in 16-bit words): RGB1555 words, MSB set (no transparency); or 4-bit palette
+# Swappable textures: strips no face seen from the sitting-room uses (nor from a walk polygon next to
+# it: the PVS is made conservative the same way below). While Marley's in the sitting-room the game
+# puts his sprites over them (they come back from work RAM when he's gone), so they're laid out last,
+# in one run: [strips seen there][their column copies][swappable strips][their column copies].
+from walkmesh import CELL_ROOM as _CELL_ROOM   # noqa: E402
+_wm = walk["walk"]
+_sit = set()
+for k in range(len(_wm["polys"])):
+    xy = np.array(_wm["polys"][k]).mean(0)
+    a_, b_, c_ = _wm["plane"][k]
+    cl = cell_of(xy[0], xy[1], a_ * xy[0] + b_ * xy[1] + c_ + 1.0)
+    if cl is not None and cl >= 0 and _CELL_ROOM[cl] == 6:
+        _sit.add(k)
+_sit |= {nb for k in list(_sit) for lst in _wm["links"][k].values() for (nb, _t0, _t1) in lst}
+_n2f = {k: nf for nf, k in enumerate(order)}
+_seen_sit = set()
+for s_, meta in zip(lv["eye"], walk["eye_meta"]):
+    if meta["poly"] in _sit:
+        _seen_sit |= {_n2f[f] for f in s_ if f in _n2f}
+_key_seen = {}
+for qi, t in enumerate(quad_tex):
+    if t is not None:
+        _key_seen[t[0]] = _key_seen.get(t[0], False) or (quads[qi][0] in _seen_sit)
+swap_keys = [k for k in strips if not _key_seen.get(k, True)]
+_sk = set(swap_keys)
+strips = {**{k: v for k, v in strips.items() if k not in _sk}, **{k: strips[k] for k in swap_keys}}
+print(f"swappable (not seen from the sitting-room): {len(swap_keys)} strips")
+
 # indices, four to a word, the leftmost texel in the top bits
 tex_words, strip_off = [], {}
 off = 0
@@ -514,9 +542,11 @@ for key, st in strips.items():
         w = (0x8000 | (d[..., 2] << 10) | (d[..., 1] << 5) | d[..., 0]).astype(np.uint16)
         if "mask" in st:                      # a sprite's clear texels: 0x0000, which the VDP1 skips
             w = np.where(st["mask"], w, 0).astype(np.uint16)
-    strip_off[key] = off
+    strip_off[key] = off                      # (in level_tex, 16-bit words)
     tex_words.append(w.ravel())
     off += w.size
+tex_split = min(strip_off[k] for k in _sk) if _sk else off   # (words: the swappable strips start here)
+vram_off = {k: o for k, o in strip_off.items() if k not in _sk}   # in VDP1 VRAM (words): set below
 # Column copies: the same strip as columns 8 bytes wide (8 texels at 15-bit, 16 at 4-bit), one after
 # another, so the game can split a quad that's close to the camera into pieces (columns x bands of
 # rows) and still map the texture exactly (a VDP1 sprite can start at any row, but not at a column).
@@ -525,7 +555,17 @@ for key, st in strips.items():
 col_off = {}
 colstrip = []
 tex = np.concatenate(tex_words) if tex_words else np.zeros(0, np.uint16)
-for key, st in strips.items():
+off = tex_split
+swap_vram = None
+for key, st in list(strips.items()) + [(None, None)]:
+    if key is None or (key in _sk and swap_vram is None):
+        if swap_vram is None:                 # the swappable strips, after the others' copies
+            swap_vram = -(-off // 16) * 16    # (32-byte aligned: the strips and sprites put there)
+            for k in swap_keys:
+                vram_off[k] = swap_vram + strip_off[k] - tex_split
+            off = swap_vram + (tex.size - tex_split)
+        if key is None:
+            break
     d = st["data"]
     lut = "pal" in st
     cols = d.shape[1] // (16 if lut else 8)
@@ -537,7 +577,7 @@ for key, st in strips.items():
         if not lut:
             cw_ = 8                           # 16 bytes: 8 texels
         col_off[key] = off
-        colstrip += [strip_off[key], rw, d.shape[0], off, cw_]
+        colstrip += [strip_off[key], rw, d.shape[0], off, cw_]       # (from level_tex, to VRAM)
         off += d.shape[0] * rw
 tex_total = off
 quad_tex_word = np.full(NQ, 0xFFFFFFFF, np.uint64)
@@ -551,7 +591,7 @@ for qi, t in enumerate(quad_tex):
     lut = "pal" in strips[key]
     if lut:
         quad_pal[qi] = strips[key]["pal"]
-    byte_off = strip_off[key] * 2 + start * (W // 2 if lut else W * 2)
+    byte_off = vram_off[key] * 2 + start * (W // 2 if lut else W * 2)
     assert byte_off % 8 == 0 or True
     srca = byte_off >> 3                      # VDP1 character address unit is 8 bytes
     if byte_off % 8:
@@ -574,6 +614,7 @@ if os.environ.get("TEXREPORT"):
         b[1] += st["data"].shape[0] * st["data"].shape[1] * 2
     for (m, kind), (n, b) in sorted(by.items(), key=lambda t: -t[1][1]):
         print(f"  {b // 1024:4d} KiB  {n:3d} {kind:6s}  {m}")
+print(f"swap region: {(tex_total - swap_vram) * 2 // 1024} KiB of VDP1 VRAM from {swap_vram * 2}")
 print(f"textures: {n_strips} strips + {len(strips) - n_strips} unique, {tex.size * 2 // 1024} KiB "
       f"at {DENSITY:g} texels/m; {tex_total * 2 // 1024} KiB in VDP1 VRAM with column copies of {len(col_off)} strips")
 
@@ -890,7 +931,8 @@ arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 
 defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
-            LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
+            LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2),
+            LEVEL_TEX_SPLIT=int(tex_split * 2), LEVEL_SWAP_VRAM=int(swap_vram * 2), LEVEL_SWAP_BYTES=int((tex_total - swap_vram) * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
             LEVEL_NUM_PAL=len(palettes), LEVEL_NUM_WIN=len(wins),
             LEVEL_FIRE_X=int(round(FIRE[0] * Q)), LEVEL_FIRE_Y=int(round(FIRE[1] * Q)), LEVEL_FIRE_Z=int(round(FIRE[2] * Q)),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,

@@ -169,6 +169,8 @@ enum { MP_NONE, MP_ARRIVE, MP_WINDOW, MP_GONE };
 static int32_t _mphase = MP_NONE;
 static int32_t _proc_t = -1;       /* vblanks since the phantoms began, or -1 */
 static uint8_t _hide_glass;        /* the window panes not drawn (the phantoms are beyond them) */
+static void _marley_load(bool in);
+#define MARLEY_OFF(o) ((int32_t)(o) + LEVEL_SWAP_VRAM - LEVEL_TEX_AREA)   /* Marley's, as an fl_tex offset */
 static uint32_t _n_fx;             /* depth-sorted flame sprites this frame */
 static int32_t _flean_x, _flean_y;  /* the candle flame's lean (view space, Q10), for its reflections */
 static int32_t _fire_i8 = FIRE_I8_EMBERS;
@@ -2169,7 +2171,7 @@ _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uin
 /* a sprite on a quad in the world (corners: the picture's top left, top right, bottom right, bottom
  * left; game Q10), sorted at its middle's depth */
 static fx_t *
-_fx_quad(const int32_t c[4][3], uint32_t off, uint32_t w, uint32_t h, uint16_t cb)
+_fx_quad(const int32_t c[4][3], int32_t off, uint32_t w, uint32_t h, uint16_t cb)
 {
     if (_n_fx >= FX_MAX) return NULL;
     int16_t sx[4], sy[4];
@@ -2184,7 +2186,7 @@ _fx_quad(const int32_t c[4][3], uint32_t off, uint32_t w, uint32_t h, uint16_t c
     while (j > 0 && _fx[j - 1].bucket < bk) { _fx[j] = _fx[j - 1]; j--; }
     fx_t *f = &_fx[j];
     for (uint32_t k = 0; k < 4; k++) { f->pts[k].x = sx[k]; f->pts[k].y = sy[k]; }
-    f->srca = (uint16_t)(_fl_srca0 + off / 8);
+    f->srca = (uint16_t)((int32_t)_fl_srca0 + off / 8);     /* (off: from fl_tex; Marley's lie before it) */
     f->size = (uint16_t)(((w / 8) << 8) | h);
     f->colr = (uint16_t)((1u << 14) | cb);
     f->bucket = (uint16_t)bk;
@@ -2252,6 +2254,14 @@ _ghost_update(void)
     _ghost_t = TEST_GHOST_T;               /* test builds: held at this point of the event */
 #endif
     if (_ghost_t < 0) return;
+    /* his sprites are in VDP1 VRAM while he's about and you're in the sitting-room; leave it and he's
+     * gone (the textures you'd see out there come back) */
+    if (_mphase != MP_GONE && level_wp_room[_wp] != ROOM_SITTING) { _mphase = MP_GONE; _fire_lit = true; }
+#ifdef TEST_MPHASE
+    _marley_load(true);
+#else
+    _marley_load(_mphase != MP_GONE);
+#endif
     if (_ghost_t < EV_ORB) {
         /* the bell's orb: it gathers at the bell, then shoots to the door, carrying the light */
         int32_t p[3];
@@ -2368,11 +2378,11 @@ _ghost_update(void)
     /* a Pepper's ghost: the dark is clear (index 0); the whole figure half-transparent through his
      * VDP1 palette; then its highlights again, opaque and unhalved (a colour bank), in the same depth
      * slot just after it */
-    fx_t *f = _fx_quad(c, fl_gs[spr][0], fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
+    fx_t *f = _fx_quad(c, MARLEY_OFF(fl_gs[spr][0]), fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
     if (f) {
         f->mesh = 1;
         f->colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
-        _fx_quad(c, fl_gs[spr][1], fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
+        _fx_quad(c, MARLEY_OFF(fl_gs[spr][1]), fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
     }
 }
 
@@ -2618,6 +2628,44 @@ _emit(uint32_t e0, uint32_t e1)
     vdp1_sync();
 }
 
+/* The level's textures into VDP1 VRAM from low work RAM: the strips seen from the sitting-room, their
+ * column copies, then the swappable strips (none seen from there) and theirs. swap_only: just those
+ * (after Marley's sprites were over them). */
+static void
+_tex_upload(bool swap_only)
+{
+    uint8_t * const vb = (uint8_t *)_vram.texture_base;
+    if (!swap_only) memcpy(vb, level_tex, LEVEL_TEX_SPLIT);
+    memcpy(vb + LEVEL_SWAP_VRAM, (const uint8_t *)level_tex + LEVEL_TEX_SPLIT, LEVEL_TEX_BYTES - LEVEL_TEX_SPLIT);
+    /* column copies of the strips (8 texels wide, one after another), for splitting near quads */
+    for (uint32_t k = 0; k < LEVEL_NUM_COLSTRIPS; k++) {
+        /* (source in level_tex, row words, rows, copy in VRAM, column words), in 16-bit words */
+        const uint32_t *cs = &level_colstrip[k * 5];
+        if (swap_only && cs[3] * 2 < LEVEL_SWAP_VRAM) continue;
+        const uint16_t *src = &level_tex[cs[0]];
+        const uint32_t w = cs[1], rows = cs[2], cwds = cs[4];
+        volatile uint16_t *dst = (volatile uint16_t *)_vram.texture_base + cs[3];
+        for (uint32_t c = 0; c < w / cwds; c++)
+            for (uint32_t r = 0; r < rows; r++)
+                for (uint32_t x = 0; x < cwds; x++)
+                    *dst++ = src[r * w + c * cwds + x];
+    }
+}
+
+/* Marley's sprites go over the swappable textures while he's about (none can be seen from the
+ * sitting-room, where you are), and those come back from work RAM when he's gone */
+_Static_assert(FL_MARLEY_BYTES <= LEVEL_SWAP_BYTES, "Marley's sprites exceed the swappable textures");
+static bool _marley_in;
+
+static void
+_marley_load(bool in)
+{
+    if (in == _marley_in) return;
+    if (in) memcpy((uint8_t *)_vram.texture_base + LEVEL_SWAP_VRAM, fl_marley, FL_MARLEY_BYTES);
+    else _tex_upload(true);
+    _marley_in = in;
+}
+
 static void
 _init_vdp1(void)
 {
@@ -2643,21 +2691,9 @@ _init_vdp1(void)
     vdp1_sync_interval_set(-2);
     vdp1_vram_partitions_get(&_vram);
 
-    /* upload every quad's texture once; they never change */
+    /* upload every quad's texture (and the swappable ones again after Marley: see _tex_upload) */
     _Static_assert(LEVEL_TEX_TOTAL <= LEVEL_TEX_AREA, "textures exceed the VDP1 texture area");
-    memcpy(_vram.texture_base, level_tex, LEVEL_TEX_BYTES);
-    /* column copies of the strips (8 texels wide, one after another), for splitting near quads */
-    for (uint32_t k = 0; k < LEVEL_NUM_COLSTRIPS; k++) {
-        /* (source, row words, rows, copy, column words), in 16-bit words */
-        const uint32_t *cs = &level_colstrip[k * 5];
-        const uint16_t *src = &level_tex[cs[0]];
-        const uint32_t w = cs[1], rows = cs[2], cwds = cs[4];
-        volatile uint16_t *dst = (volatile uint16_t *)_vram.texture_base + cs[3];
-        for (uint32_t c = 0; c < w / cwds; c++)
-            for (uint32_t r = 0; r < rows; r++)
-                for (uint32_t x = 0; x < cwds; x++)
-                    *dst++ = src[r * w + c * cwds + x];
-    }
+    _tex_upload(false);
     _tex_srca0 = (((uintptr_t)_vram.texture_base) >> 3) & 0xFFFF;
     /* the flame's frames, after the level's textures */
     memcpy((uint8_t *)_vram.texture_base + LEVEL_TEX_AREA, fl_tex, sizeof(fl_tex));
