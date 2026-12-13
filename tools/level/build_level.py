@@ -709,7 +709,7 @@ print(f"fire: {int(ok.sum())} vertices lit by it, strongest {int(vert_fire.max()
 fnorm = np.array(fnorm)
 # Windows: the glass panes you can see, for the candle's reflection (main.c _fx_update): the pane's
 # plane (game z), its extent (game x and y) and which way it faces the room, Q10
-wins = []
+wins, win_face = [], []
 for k in order:
     r = faces[k]
     if not r["obj"].endswith(" glass") or abs(r["n"][1]) < 0.9:
@@ -718,6 +718,7 @@ for k in order:
     P = np.array([o_, o_ + U_, o_ + V_, o_ + U_ + V_])
     wins.append([round(-P[0][1] * Q), round(P[:, 0].min() * Q), round(P[:, 0].max() * Q),
                  round(P[:, 2].min() * Q), round(P[:, 2].max() * Q), -1 if r["n"][1] > 0 else 1])
+    win_face.append(new_of[k])       # (its face: the game hides the panes while the phantoms pass)
 print(f"windows: {len(wins)} panes for reflections")
 
 arrays = [
@@ -741,6 +742,7 @@ arrays = [
     ("uint32_t", "level_colstrip", np.array(colstrip, np.uint64)),
     ("uint8_t", "level_quad_pal", quad_pal),
     ("int16_t", "level_win", np.array(wins or [[0] * 6], np.int32).ravel()),
+    ("uint16_t", "level_win_face", np.array(win_face or [0])),
     # (a sprite's index 0 is clear: its entry is never drawn)
     ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
                                          for pal in palettes for c in pal] or [0], np.uint16)),

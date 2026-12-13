@@ -71,7 +71,7 @@ _load_level_dat(void)
 #define ORDER_SYSTEM_CLIP 0
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
-#define FX_MAX 24                  /* depth-sorted sprites a frame: the grate, its flames, reflections, the ghost */
+#define FX_MAX 40                  /* depth-sorted sprites a frame: the grate, its flames, reflections, the ghost */
 #define CMDT_COUNT (MAXQ_DRAW + 3 + ARM_NQ + 3 + FX_MAX)
 /* exactly the textures (32-byte rounded): VDP1 VRAM is 512 KiB for commands, textures, gouraud and CLUTs */
 #define LEVEL_TEX_AREA ((LEVEL_TEX_TOTAL + 31) & ~31)
@@ -144,6 +144,7 @@ static int32_t _face_gnd[NF];      /* ... and of the ghost's light */
 #define FL_CB_COAL 0x160
 #define FL_CB_GHOST 0x170          /* Marley: a livid blue */
 #define FL_CB_ORB 0x180            /* the bell's orb */
+#define FL_CB_PHANTOM 0x190        /* the phantoms outside the window */
 static bool _fire_on;              /* the fire lit and the sitting-room in view: its light this frame */
 #ifdef TEST_CANDLE_OUT
 static bool _candle_out = true;    /* test builds */
@@ -160,6 +161,13 @@ static int32_t _gpos[3];           /* his light: his chest, game Q10 */
 static int32_t _ghost_i8;
 static const uint32_t _ghost_col[3] = { 64, 118, 256 };
 static int32_t _leap;              /* vblanks left of the fire's leap */
+/* after he sits: he points at the window; when you've looked away he's by it, pointing out, and the
+ * air outside is full of phantoms; when you've seen him there and looked away again he's gone (the
+ * fire lights itself) */
+enum { MP_NONE, MP_ARRIVE, MP_WINDOW, MP_GONE };
+static int32_t _mphase = MP_NONE;
+static int32_t _proc_t = -1;       /* vblanks since the phantoms began, or -1 */
+static uint8_t _hide_glass;        /* the window panes not drawn (the phantoms are beyond them) */
 static uint32_t _n_fx;             /* depth-sorted flame sprites this frame */
 static int32_t _flean_x, _flean_y;  /* the candle flame's lean (view space, Q10), for its reflections */
 static int32_t _fire_i8 = FIRE_I8_EMBERS;
@@ -559,7 +567,7 @@ _prompt_update(uint32_t dt)
             if (best < 0 || (int64_t)fwd * fwd * bd2 > bf2 * d2) { bf2 = (int64_t)fwd * fwd; bd2 = d2 > 0 ? d2 : 1; best = (int32_t)i; }
         }
     }
-    if (_marley_called) best = -1;            /* once he's called, nothing else */
+    if (_marley_called && _mphase < MP_WINDOW) best = -1;   /* once he's called, nothing till he's by the window */
     _pr_seen = best;
     const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
     const int32_t panel = a == NULL ? -1 : (_seated && best == PR_IA_CHAIR ? a->alt : a->panel);
@@ -1047,6 +1055,7 @@ _transform(uint32_t cpu)
 
     const uint32_t *pvs = &level_pvs[_wp * LEVEL_PVS_WORDS];
     const uint8_t * const fcpu = level_face_cpu;
+    const bool hide_glass = *(volatile uint8_t *)(CPU_CACHE_THROUGH | (uintptr_t)&_hide_glass);
     for (uint32_t f = 0; f < NF; f++) {
         if (fcpu[f] != cpu) continue;            /* the other CPU's face */
         _face_front[f] = 0;
@@ -1054,6 +1063,11 @@ _transform(uint32_t cpu)
         const int16_t *n = &level_face_n[f * 3];
         const int32_t d = level_face_d[f];
         if (((n[0] * cx + n[1] * cy + n[2] * cz) >> 14) <= d) continue;   /* facing away */
+        if (hide_glass) {                        /* the panes, while the phantoms pass beyond them */
+            bool g = false;
+            for (uint32_t w = 0; w < LEVEL_NUM_WIN; w++) g |= level_win_face[w] == f;
+            if (g) continue;
+        }
         _face_nd[f] = ((n[0] * _candle[0] + n[1] * _candle[1] + n[2] * _candle[2]) >> 14) - d;
         if (_ghost_on) _face_gnd[f] = ((n[0] * _gpos[0] + n[1] * _gpos[1] + n[2] * _gpos[2]) >> 14) - d;
 
@@ -1820,12 +1834,13 @@ main(void)
             _vblanks = 0;
             dbgio_printf("\x1b[H\x1b[2J");
             dbgio_printf("fps %lu quads %lu %s\nms: xform %lu quads %lu emit %lu vdp1 %lu\n"
-                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) wait %lu bounce %lu/s\n%s%s\n",
+                         "walk poly %lu level %lu rooms %lu candle %s\nC lift  B push  Z out  Y wave\nsplit %lu (near %lu) wait %lu bounce %lu/s\n%s%s%s\n",
                          fps, quads, _manual ? "(D-pad)" : "(route: D-pad to walk)",
                          _t_xform * 477 / 100000, _t_build * 477 / 100000, _t_emit * 477 / 100000,
                          _t_vwait * 477 / 100000, _wp, (uint32_t)level_wp_level[_wp], _n_rooms,
                          _raise == 0 ? "low" : (_raise == 256 ? "raised" : "moving"), _ctx[0].n_split, _ctx[0].n_splitnear, _t_swait * 477 / 100000, _sweeps_per_s,
-                         _seated ? "seated  " : "", _fire_lit ? (_marley_called ? "fire lit  marley" : "fire lit  ") : (_marley_called ? "marley" : ""));
+                         _seated ? "seated  " : "", _fire_lit ? (_marley_called ? "fire lit  marley" : "fire lit  ") : (_marley_called ? "marley" : ""),
+                         (const char *[]){ "", "  1 coming", "  2 window", "  3 gone" }[_mphase]);
             dbgio_printf("pad %04lx hold %ld\n", (uint32_t)_digital.pressed.raw, _pr_hold);
 #ifdef FX_DEBUG
             dbgio_printf("fx %lu cam %ld %ld cand %ld %ld %ld\n", _n_fx, _cam_x, _cam_z, _candle[0], _candle[1], _candle[2]);
@@ -1947,6 +1962,7 @@ _arm_init(void)
         cram[FL_CB_CANDLE_DIM - FLAME_CRAM + i] = fl_cram_candle_dim[i];
         cram[FL_CB_GHOST - FLAME_CRAM + i] = fl_cram_ghost[i];
         cram[FL_CB_ORB - FLAME_CRAM + i] = fl_cram_orb[i];
+        cram[FL_CB_PHANTOM - FLAME_CRAM + i] = fl_cram_phantom[i];
     }
     cram[0] = RGB1555(1, 31, 12, 2).raw;
     cram[1] = RGB1555(1, 31, 24, 6).raw;
@@ -2198,6 +2214,21 @@ static const int32_t _scrooge[2] = { 6016, -1741 };          /* his chair (map 5
 static const int32_t _bell[3] = { 7839, 6072, -4250 };      /* the disused bell (map 7.655, 4.15, 5.93) */
 static const int32_t _door[3] = { 2509, 4506, -3942 };      /* the sitting-room door (map 2.45, 3.85, 4.40) */
 #define GHOST_SPEED 10              /* Q10 per vblank: 0.6 m/s */
+/* by the right-hand window: just beyond the glass, floating out on the night (map 7.45, -1.20: the middle of what the window shows from the chair), his
+ * light just inside it (map 0.40). From the chair, his place by the fire leaves your view long before
+ * this comes into it as you turn right (about 7 and 35 degrees), so he's never seen to move. */
+static const int32_t _gwin[3] = { 7629, 1229, -410 };
+
+/* whether a point, give or take rad (Q10 m) across, is in front and within the view's sides */
+static bool
+_in_view(const int32_t *w, int32_t rad)
+{
+    int16_t sx, sy;
+    int32_t z;
+    if (!_project_world(w, &sx, &sy, &z)) return false;
+    const int32_t r = (rad * FOCAL) / z;
+    return sx + r > -SCREEN_W / 2 && sx - r < SCREEN_W / 2;
+}
 
 static void
 _ghost_update(void)
@@ -2261,29 +2292,61 @@ _ghost_update(void)
     _gpos[0] = gx; _gpos[1] = floor_y + 1150 - drop; _gpos[2] = gz;
     _ghost_i8 = 900 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 160) >> 14);   /* a slow pulse */
     _ghost_on = true;
-    /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
-     * head to the chain's end, its loops just off the floor */
-    /* which view: his body turned 0, 22 or 45 degrees from you (the head always to you), by the
-     * angle between the way he faces and the way to you; mirrored when he faces your right. A step
-     * at most every three frames, so he turns rather than snaps. */
-    static int32_t view = 0, vclock = 0;
-    {
+    /* what happens once he's settled: he points at the window (MP_ARRIVE, after 1.5 s); out of
+     * your sight he's by it, pointing out (MP_WINDOW), and the phantoms begin; seen there and then
+     * out of sight again, he's gone (MP_GONE) and the fire lights itself */
+    if (_mphase == MP_NONE) _mphase = MP_ARRIVE;
+#ifdef TEST_MPHASE
+    _mphase = TEST_MPHASE;
+    if (_proc_t < 0 && _mphase >= MP_WINDOW) _proc_t = 0;
+#endif
+    const bool pointing = rest >= 105;
+    static bool seen_at_window = false;
+    const int32_t at_chair[3] = { gx, floor_y + 1150 - drop, gz };
+    const int32_t at_window[3] = { _gwin[0], floor_y + 1450, _gwin[1] };
+    if (_mphase == MP_ARRIVE && pointing && !_in_view(at_chair, 700) && !_in_view(at_window, 700)) {
+        _mphase = MP_WINDOW;
+        if (_proc_t < 0) _proc_t = 0;
+    }
+    if (_mphase == MP_WINDOW) {
+        const bool v = _in_view(at_window, 700);
+        if (v) seen_at_window = true;
+        else if (seen_at_window) { _mphase = MP_GONE; _fire_lit = true; }
+    }
+    if (_mphase == MP_GONE) { _ghost_on = false; return; }
+    uint32_t spr = 0;                                   /* fl_gs: front, turned, pointing, pointing out */
+    int32_t view = 0;
+    if (_mphase == MP_WINDOW) {
+        gx = _gwin[0]; gz = _gwin[1];
+        _gpos[0] = gx; _gpos[1] = floor_y + 1150; _gpos[2] = _gwin[2];
+        spr = 3;
+    } else if (pointing) {
+        spr = 2;
+    } else {
+        /* which view: his body turned 0 or 45 degrees from you (the head always to you), by the
+         * angle between the way he faces and the way to you (23 degrees between); mirrored when he
+         * faces your right; a step at most every three frames */
+        static int32_t vnow = 0, vclock = 0;
         const int32_t cx = _cam_x - gx, cz = _cam_z - gz;
         const int32_t fl = (int32_t)_isqrt((uint32_t)(fdx * fdx + fdz * fdz)) + 1;
         const int32_t cl = (int32_t)_isqrt((uint32_t)(cx * cx + cz * cz)) + 1;
         const int32_t cosq = (((fdx * cx + fdz * cz) / fl) * 256) / cl;         /* Q8 */
-        int32_t t = cosq > 251 ? 0 : cosq > 212 ? 1 : 2;                       /* 11, 34 degrees */
+        int32_t t = cosq > 235 ? 0 : 1;
         if (fdx * (_m[0][0] >> 4) + fdz * (_m[0][2] >> 4) > 0) t = -t;          /* facing your right */
         vclock += 2;
         if (vclock >= 6) {
             vclock = 0;
-            if (view < t) view++; else if (view > t) view--;
+            if (vnow < t) vnow++; else if (vnow > t) vnow--;
         }
+        view = vnow;
+        spr = (uint32_t)(view < 0 ? -view : view);
     }
-    const uint32_t vo = (uint32_t)(view < 0 ? -view : view) * FL_GHOST_VIEW_BYTES;
-    /* the head (at FL_GHOST_HEAD_U across the picture) over his place; mirrored by swapping sides */
-    const int32_t wid = 1022, h = 1843, base = floor_y + 30 + bob - drop;
-    const int32_t wl = (wid * FL_GHOST_HEAD_U) >> 8, wr = wid - wl;
+    /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
+     * head to the chain's end; the head (fl_gs[.][3] across) over his place; mirrored by swapping
+     * its sides */
+    const int32_t wid = (int32_t)fl_gs[spr][2] * 1843 / FL_GHOST_H, h = 1843;
+    const int32_t base = floor_y + 30 + (_mphase == MP_WINDOW ? 300 + bob : bob - drop);   /* (over the sill) */
+    const int32_t wl = (wid * (int32_t)fl_gs[spr][3]) >> 8, wr = wid - wl;
     const int32_t rx = view < 0 ? -_m[0][0] : _m[0][0], rz = view < 0 ? -_m[0][2] : _m[0][2];   /* right, Q16 */
     const int32_t lx = (int32_t)(((int64_t)rx * wl) >> 16), lz = (int32_t)(((int64_t)rz * wl) >> 16);
     const int32_t qx = (int32_t)(((int64_t)rx * wr) >> 16), qz = (int32_t)(((int64_t)rz * wr) >> 16);
@@ -2292,11 +2355,43 @@ _ghost_update(void)
     /* a Pepper's ghost: the dark is clear (index 0); the whole figure half-transparent through his
      * VDP1 palette; then its highlights again, opaque and unhalved (a colour bank), in the same depth
      * slot just after it */
-    fx_t *f = _fx_quad(c, FL_OFF_GHOST + vo, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
+    fx_t *f = _fx_quad(c, fl_gs[spr][0], fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
     if (f) {
         f->mesh = 1;
         f->colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
-        _fx_quad(c, FL_OFF_GHOST_HI + vo, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
+        _fx_quad(c, fl_gs[spr][1], fl_gs[spr][2], FL_GHOST_H, FL_CB_GHOST);
+    }
+}
+
+/* The phantoms beyond the sitting-room windows: a line of them drifting west across the night, 8 m
+ * out (well beyond the candle's reflections), each a few metres apart at one depth so they never
+ * cross; and below, across the street, the woman and her infant on a doorstep. Opaque, dim blue. */
+#define PH_LINE 9                   /* in the line at once */
+#define PH_SPAN 18432               /* the line's length (Q10 m): from map x 14 to -4 */
+static void
+_phantoms_update(void)
+{
+    if (_proc_t < 0) return;
+    _proc_t += 2;
+    _hide_glass = 1;
+    const int32_t rx = _m[0][0], rz = _m[0][2];          /* the view's right, Q16 */
+    for (int32_t i = 0; i <= PH_LINE; i++) {
+        const uint32_t k = i == PH_LINE ? FL_PH_N - 1 : (uint32_t)i % (FL_PH_N - 1);
+        int32_t x, y, z;
+        if (i == PH_LINE) {                                /* the woman on the doorstep */
+            x = 5530; y = 150; z = 9420;
+        } else {
+            /* each drifts at 0.45 m/s (a touch more or less), spaced 2 m, and wraps round */
+            const int32_t sp = 7 + (i % 3);
+            x = 14336 - (int32_t)(((uint32_t)(_proc_t * sp) + (uint32_t)i * (PH_SPAN / PH_LINE)) % PH_SPAN);
+            y = 4300 + ((i * 397) % 900) + ((_sin((int32_t)((_proc_t * 5 + i * 211) & 1023)) * 90) >> 14);
+            z = 8192;
+        }
+        const int32_t hh = (int32_t)fl_ph[k][3], hw = (hh * (int32_t)fl_ph[k][1]) / (int32_t)fl_ph[k][2] / 2;
+        const int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
+        const int32_t c[4][3] = { { x - ox, y + hh, z - oz }, { x + ox, y + hh, z + oz },
+                                  { x + ox, y, z + oz }, { x - ox, y, z - oz } };
+        _fx_quad(c, fl_ph[k][0], fl_ph[k][1], fl_ph[k][2], FL_CB_PHANTOM);
     }
 }
 
@@ -2366,6 +2461,7 @@ _fx_update(void)
         _fx_quad(grate, FL_OFF_GRATE, FL_GRATE_W, FL_GRATE_H, FL_CB_GRATE);
     }
     _ghost_update();
+    _phantoms_update();
     /* the candle in each window pane: mirrored across the glass; drawn where the eye's line to the
      * mirrored flame crosses the pane (if it does), one bucket nearer than the glass, dim */
     for (uint32_t i = 0; i < LEVEL_NUM_WIN && !_candle_out; i++) {
