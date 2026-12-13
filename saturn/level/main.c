@@ -2340,7 +2340,7 @@ _ghost_update(void)
         /* Doom's rule: he has a heading of his own (where he's going; at the chair, towards Scrooge),
          * turned to smoothly (at most ~4 degrees a frame), and the view is the angle between it and
          * the way from him to you: his body turned 0, 30, 60 or 90 degrees (past 90, still 90; only
-         * his head always to you), mirrored when he heads to your right. (The thresholds lean
+         * his head always to you), mirrored when he heads to your left. (The thresholds lean
          * towards the profile: the 30 and 60 degree drawings are turned less than they say.) */
         static int32_t face = -1;
         const int32_t want = _angle_of(fdx, fdz);
@@ -2351,7 +2351,7 @@ _ghost_update(void)
         const int32_t d = ((_angle_of(_cam_x - gx, _cam_z - gz) - face + 512) & 1023) - 512;
         const int32_t ad = d < 0 ? -d : d;
         view = ad < 28 ? 0 : ad < 71 ? 1 : ad < 128 ? 2 : 3;                   /* 10, 25, 45 degrees */
-        if (d > 0) view = -view;
+        if (d < 0) view = -view;                     /* (the drawings face your right: mirrored to face your left) */
         spr = (uint32_t)(view < 0 ? -view : view);
     }
     /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
@@ -2402,8 +2402,7 @@ _phantoms_update(void)
             z = 8192;
         }
         const int32_t hh = (int32_t)fl_ph[k][3], hw = (hh * (int32_t)fl_ph[k][1]) / (int32_t)fl_ph[k][2] / 2;
-        int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
-        if (i == PH_LINE) { ox = -hw; oz = 0; }          /* she's flat to her wall, facing the house */
+        const int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
         const int32_t c[4][3] = { { x - ox, y + hh, z - oz }, { x + ox, y + hh, z + oz },
                                   { x + ox, y, z + oz }, { x - ox, y, z - oz } };
         _fx_quad(c, fl_ph[k][0], fl_ph[k][1], fl_ph[k][2], cb);
