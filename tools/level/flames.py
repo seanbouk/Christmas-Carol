@@ -90,10 +90,10 @@ def keyed(name, w, h, margin=40):
 GHOST_Y = (49, 1160)
 GHOST_PX = 616 / 72
 GHOST_SPRITES = [("float_fal", 210, 826),       # front
-                 ("r45b", 210, 826),            # body turned ~45 degrees (the game mirrors it)
+                 ("t22", 210, 826),             # body turned ~22 degrees (the game mirrors it)
+                 ("r45b", 210, 826),            # ... ~45 degrees
                  ("point_fal", 190, 874),       # front, pointing past you (at the window)
                  ("point_out_fal", 190, 874)]   # three-quarter, pointing out of the window
-# (kept, not built: "t22", ~22 degrees turned: only ever seen in the lobby, through the door)
 
 
 def ghost_layers(name, chain, x0, x1, lo=72, hi=242, clear=0.20, hi1=0.78, hi2=0.90, waist=560):
@@ -123,20 +123,28 @@ def phantom_sprites(name, rows, cuts, lo=60, hi=235, clear=0.18, tallest_m=1.75)
     scaled by one factor (the tallest `rows` texels high, widths rounded up to 8); indices 1-15 by
     crushed brightness, 0 clear. Returns the sprites and each one's world height (Q10 m)."""
     a = np.asarray(Image.open(os.path.join(SRC, name)).convert("L")).astype(float)
+    from scipy import ndimage
     cuts = [0] + list(cuts) + [a.shape[1]]
-    runs = list(zip(cuts, cuts[1:]))
-    boxes = []
-    for x0, x1 in runs:
-        xs = np.where((a[:, x0:x1] > 100).sum(0) > 1)[0]
-        ys = np.where((a[:, x0:x1] > 100).sum(1) > 1)[0]
-        boxes.append((x0 + xs.min(), ys.min(), x0 + xs.max() + 1, ys.max() + 1))
+    # each figure is the pieces (connected, a little dilated so a chain's links hold together) whose
+    # middles fall between its cuts: no slivers of its neighbours at its edges
+    lab, n = ndimage.label(ndimage.binary_dilation(a > 60, iterations=3), np.ones((3, 3)))
+    mid = ndimage.center_of_mass(np.ones_like(a), lab, range(1, n + 1))
+    owner = np.zeros(n + 1, int) - 1
+    for k, (_, cx) in enumerate(mid):
+        owner[k + 1] = int(np.searchsorted(cuts, cx) - 1)
+    boxes, keep = [], []
+    for f, (x0, x1) in enumerate(zip(cuts, cuts[1:])):
+        m = (owner[lab] == f) & (lab > 0)
+        ys, xs = np.where(m & (a > 100))
+        boxes.append((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+        keep.append(m)
     tall = max(b[3] - b[1] for b in boxes)
     k = rows / tall
     out, size = [], []
-    for x0, y0, x1, y1 in boxes:
+    for (x0, y0, x1, y1), m in zip(boxes, keep):
         h = max(8, round((y1 - y0) * k))
         w = max(8, -(-round((x1 - x0) * k) // 8) * 8)
-        im = Image.fromarray(a[y0:y1, x0:x1].astype(np.uint8)).resize((w, h), Image.BOX)
+        im = Image.fromarray((a * m)[y0:y1, x0:x1].astype(np.uint8)).resize((w, h), Image.BOX)
         L = np.clip((np.asarray(im).astype(float) - lo) / (hi - lo), 0, 1)
         out.append(np.where(L < clear, 0, np.clip(1 + np.floor((L - clear) / (1 - clear) * 15), 1, 15)).astype(np.uint8))
         size.append(round(tallest_m * (y1 - y0) / tall * 1024))
@@ -180,6 +188,9 @@ def main():
     # infant on a doorstep), cut apart at the black between them, all at one scale; one layer each,
     # drawn opaque in a dim blue (a colour bank: the night beyond is black)
     phantoms, ph_size = phantom_sprites("phantoms_fal.png", 48, (256, 520, 840, 1080, 1312))
+    # the gas lamp by her doorstep (fal): one layer, iron to the flame's yellow
+    lamp, lamp_size = phantom_sprites("gaslamp_fal.png", 80, (), lo=40, clear=0.12, tallest_m=3.4)
+    phantoms.append(lamp[0]); ph_size.append(lamp_size[0])
     ghost_cols = [(0, 0, 0)] * 14 + [(20, 25, 31), (30, 31, 31)]
     # the half-transparent pass's VDP1 palette (15-bit, MSB set; the scene's colours are stored
     # doubled, so these are too: pale, near white at the top)
@@ -240,6 +251,10 @@ def main():
     pal("fl_cram_ghost", ghost_cols)
     pal("fl_cram_orb", orb_cols)
     pal("fl_cram_phantom", [(0, 0, 0)] + [(1.5 + i * 0.95, 3 + i * 1.15, 7 + i * 1.45) for i in range(15)])
+    # the living, by gaslight: the woman warm and dim; the lamp's iron dark, its flame a pale yellow
+    pal("fl_cram_woman", [(0, 0, 0)] + [(3 + i * 1.5, 2 + i * 1.1, 0.5 + i * 0.45) for i in range(15)])
+    pal("fl_cram_lamp", [(0, 0, 0)] + [(2 + i * 0.9, 1.5 + i * 0.75, 1 + i * 0.4) for i in range(11)] +
+        [(26, 21, 9), (29, 25, 12), (31, 28, 16), (31, 31, 22)])
     L.append("static const uint16_t fl_lut_ghost[16] = { " +
              ", ".join(f"0x{(0x8000 | rgb555(c)) if i else 0:04X}" for i, c in enumerate(ghost_lut)) + " };")
     L.append("#endif")
