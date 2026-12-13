@@ -90,8 +90,9 @@ def keyed(name, w, h, margin=40):
 GHOST_Y = (49, 1160)
 GHOST_PX = 616 / 72
 GHOST_SPRITES = [("float_fal", 210, 826),       # front
-                 ("t22", 210, 826),             # body turned ~22 degrees (the game mirrors it)
-                 ("r45b", 210, 826),            # ... ~45 degrees
+                 ("rt30", 210, 826),            # body turned ~30 degrees (the game mirrors it)
+                 ("rt60", 210, 826),            # ... ~60
+                 ("rt90", 210, 826),            # ... 90: in profile (the head still to you)
                  ("point_fal", 190, 874),       # front, pointing past you (at the window)
                  ("point_out_fal", 190, 874)]   # three-quarter, pointing out of the window
 
@@ -188,9 +189,11 @@ def main():
     # infant on a doorstep), cut apart at the black between them, all at one scale; one layer each,
     # drawn opaque in a dim blue (a colour bank: the night beyond is black)
     phantoms, ph_size = phantom_sprites("phantoms_fal.png", 48, (256, 520, 840, 1080, 1312))
-    # the gas lamp by her doorstep (fal): one layer, iron to the flame's yellow
-    lamp, lamp_size = phantom_sprites("gaslamp_fal.png", 80, (), lo=40, clear=0.12, tallest_m=3.4)
-    phantoms.append(lamp[0]); ph_size.append(lamp_size[0])
+    # the woman and her infant on a doorstep below, lit by the one gas lamp on the wall above her
+    # (fal: the lamp, her, the child and a little step and pavement; all else black): warm
+    phantoms, ph_size = phantoms[:5], ph_size[:5]
+    woman, woman_size = phantom_sprites("woman_lamp_fal.png", 56, (), lo=18, hi=230, clear=0.10, tallest_m=2.3)
+    phantoms.append(woman[0]); ph_size.append(woman_size[0])
     ghost_cols = [(0, 0, 0)] * 14 + [(20, 25, 31), (30, 31, 31)]
     # the half-transparent pass's VDP1 palette (15-bit, MSB set; the scene's colours are stored
     # doubled, so these are too: pale, near white at the top)
@@ -252,9 +255,8 @@ def main():
     pal("fl_cram_orb", orb_cols)
     pal("fl_cram_phantom", [(0, 0, 0)] + [(1.5 + i * 0.95, 3 + i * 1.15, 7 + i * 1.45) for i in range(15)])
     # the living, by gaslight: the woman warm and dim; the lamp's iron dark, its flame a pale yellow
-    pal("fl_cram_woman", [(0, 0, 0)] + [(3 + i * 1.5, 2 + i * 1.1, 0.5 + i * 0.45) for i in range(15)])
-    pal("fl_cram_lamp", [(0, 0, 0)] + [(2 + i * 0.9, 1.5 + i * 0.75, 1 + i * 0.4) for i in range(11)] +
-        [(26, 21, 9), (29, 25, 12), (31, 28, 16), (31, 31, 22)])
+    pal("fl_cram_woman", [(0, 0, 0)] + [(1.5 + i * 1.75, 1 + i * 1.35, 0.3 + i * 0.6) for i in range(13)] +
+        [(29, 25, 12), (31, 30, 20)])
     L.append("static const uint16_t fl_lut_ghost[16] = { " +
              ", ".join(f"0x{(0x8000 | rgb555(c)) if i else 0:04X}" for i, c in enumerate(ghost_lut)) + " };")
     L.append("#endif")

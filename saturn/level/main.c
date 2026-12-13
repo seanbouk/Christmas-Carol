@@ -145,8 +145,7 @@ static int32_t _face_gnd[NF];      /* ... and of the ghost's light */
 #define FL_CB_GHOST 0x170          /* Marley: a livid blue */
 #define FL_CB_ORB 0x180            /* the bell's orb */
 #define FL_CB_PHANTOM 0x190        /* the phantoms outside the window */
-#define FL_CB_WOMAN 0x1A0          /* ... the living woman below, by the gas lamp */
-#define FL_CB_LAMP 0x1B0
+#define FL_CB_WOMAN 0x1A0          /* ... the living woman below, by the gas lamp over her */
 static bool _fire_on;              /* the fire lit and the sitting-room in view: its light this frame */
 #ifdef TEST_CANDLE_OUT
 static bool _candle_out = true;    /* test builds */
@@ -1966,7 +1965,6 @@ _arm_init(void)
         cram[FL_CB_ORB - FLAME_CRAM + i] = fl_cram_orb[i];
         cram[FL_CB_PHANTOM - FLAME_CRAM + i] = fl_cram_phantom[i];
         cram[FL_CB_WOMAN - FLAME_CRAM + i] = fl_cram_woman[i];
-        cram[FL_CB_LAMP - FLAME_CRAM + i] = fl_cram_lamp[i];
     }
     cram[0] = RGB1555(1, 31, 12, 2).raw;
     cram[1] = RGB1555(1, 31, 24, 6).raw;
@@ -2318,27 +2316,28 @@ _ghost_update(void)
         else if (seen_at_window) { _mphase = MP_GONE; _fire_lit = true; }
     }
     if (_mphase == MP_GONE) { _ghost_on = false; return; }
-    uint32_t spr = 0;                                   /* fl_gs: front, turned 22, 45, pointing, pointing out */
+    uint32_t spr = 0;                                   /* fl_gs: front, turned 30, 60, 90, pointing, pointing out */
     int32_t view = 0;
     if (_mphase == MP_WINDOW) {
         gx = _gwin[0]; gz = _gwin[1];
         _gpos[0] = gx; _gpos[1] = floor_y + 1150; _gpos[2] = _gwin[2];
-        spr = 4;
+        spr = 5;
     } else if (pointing) {
-        spr = 3;
+        spr = 4;
     } else {
-        /* which view: his body turned 0, 22 or 45 degrees from you (only his head always to you), by
-         * the angle between the way he faces and the way to you; mirrored when he faces your right;
-         * a step at most every three frames, so he turns rather than snaps */
+        /* which view: his body turned 0, 30, 60 or 90 degrees from you (only his head always to you),
+         * by the angle between the way he faces and the way to you (past 90, still 90); mirrored by
+         * which way across your view he faces; a step at most every four frames, so as he comes to
+         * the chair and turns to you he turns through them */
         static int32_t vnow = 0, vclock = 0;
         const int32_t cx = _cam_x - gx, cz = _cam_z - gz;
         const int32_t fl = (int32_t)_isqrt((uint32_t)(fdx * fdx + fdz * fdz)) + 1;
         const int32_t cl = (int32_t)_isqrt((uint32_t)(cx * cx + cz * cz)) + 1;
         const int32_t cosq = (((fdx * cx + fdz * cz) / fl) * 256) / cl;         /* Q8 */
-        int32_t t = cosq > 251 ? 0 : cosq > 212 ? 1 : 2;                       /* 11, 34 degrees */
+        int32_t t = cosq > 247 ? 0 : cosq > 181 ? 1 : cosq > 66 ? 2 : 3;        /* 15, 45, 75 degrees */
         if (fdx * (_m[0][0] >> 4) + fdz * (_m[0][2] >> 4) > 0) t = -t;          /* facing your right */
         vclock += 2;
-        if (vclock >= 6) {
+        if (vclock >= 8) {
             vclock = 0;
             if (vnow < t) vnow++; else if (vnow > t) vnow--;
         }
@@ -2379,15 +2378,13 @@ _phantoms_update(void)
     _proc_t += 2;
     _hide_glass = 1;
     const int32_t rx = _m[0][0], rz = _m[0][2];          /* the view's right, Q16 */
-    for (int32_t i = 0; i < PH_LINE + 2; i++) {
-        /* (fl_ph: five phantoms, then the woman and the lamp) */
-        const uint32_t k = i < PH_LINE ? (uint32_t)i % (FL_PH_N - 2) : (uint32_t)(FL_PH_N - 2 + (i - PH_LINE));
+    for (int32_t i = 0; i <= PH_LINE; i++) {
+        /* (fl_ph: five phantoms, then the woman under her lamp) */
+        const uint32_t k = i < PH_LINE ? (uint32_t)i % (FL_PH_N - 1) : (uint32_t)(FL_PH_N - 1);
         uint16_t cb = FL_CB_PHANTOM;
         int32_t x, y, z;
-        if (i == PH_LINE) {                                /* the woman on the doorstep */
-            x = 5530; y = 150; z = 9420; cb = FL_CB_WOMAN;
-        } else if (i == PH_LINE + 1) {                     /* the gas lamp beside her, at the kerb */
-            x = 6350; y = 0; z = 9000; cb = FL_CB_LAMP;
+        if (i == PH_LINE) {                                /* the woman on the doorstep across the street */
+            x = 5530; y = 0; z = 9420; cb = FL_CB_WOMAN;
         } else {
             /* all drift at 0.45 m/s, spaced evenly (one speed, so they never close up), and wrap */
             x = 14336 - (int32_t)(((uint32_t)(_proc_t * 8) + (uint32_t)i * (PH_SPAN / PH_LINE)) % PH_SPAN);
