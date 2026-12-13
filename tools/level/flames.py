@@ -82,7 +82,7 @@ def keyed(name, w, h, margin=40):
     return np.where(A, 1 + np.searchsorted(q, L), 0).astype(np.uint8)
 
 
-def ghost_layers(name, w, lo=55, hi=225, clear=0.20, hi1=0.78, hi2=0.90):
+def ghost_layers(name, w, lo=72, hi=242, clear=0.20, hi1=0.78, hi2=0.90):
     """a fal figure lit on black, for a Pepper's-ghost look: the levels crushed (lo..hi to 0..1), then
     the dark below `clear` cut out (index 0), the middle in 13 steps (1-13: drawn half-transparent)
     and the highlights in two (14 near white, 15 white). Returns (all, highlights only): the second is
