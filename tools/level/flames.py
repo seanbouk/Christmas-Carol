@@ -9,6 +9,7 @@ can change at run time (the coal and grate glow as the fire takes).
            orange at the tip (coloured by place in the flame, not heat)
   grate    the iron grate's front (fal, keyed off green), 64 x 36
   coal     the heap of coal behind it (fal, keyed), 64 x 24
+  ghost    Marley (fal, lit on black), 64 wide: the whole figure (blacks clear) and its highlights alone
 Each sprite's index 0 is clear. Palettes: fire, fire dim (reflections), candle, candle dim, and the
 grate's and coal's cold and lit colours (the game blends between them).
 
@@ -81,6 +82,22 @@ def keyed(name, w, h, margin=40):
     return np.where(A, 1 + np.searchsorted(q, L), 0).astype(np.uint8)
 
 
+def ghost_layers(name, w, lo=55, hi=225, clear=0.20, hi1=0.78, hi2=0.90):
+    """a fal figure lit on black, for a Pepper's-ghost look: the levels crushed (lo..hi to 0..1), then
+    the dark below `clear` cut out (index 0), the middle in 13 steps (1-13: drawn half-transparent)
+    and the highlights in two (14 near white, 15 white). Returns (all, highlights only): the second is
+    drawn opaque over the first."""
+    a = np.asarray(Image.open(os.path.join(SRC, name)).convert("L")).astype(float)
+    ys, xs = np.where(a > 40)
+    a = a[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    h = round(w * a.shape[0] / a.shape[1])
+    L = np.asarray(Image.fromarray(a.astype(np.uint8)).resize((w, h), Image.BOX)).astype(float)
+    L = np.clip((L - lo) / (hi - lo), 0, 1)
+    mid = np.clip(1 + np.floor((L - clear) / (hi1 - clear) * 13), 1, 13)
+    idx = np.where(L < clear, 0, np.where(L >= hi2, 15, np.where(L >= hi1, 14, mid))).astype(np.uint8)
+    return idx, np.where(idx >= 14, idx, 0).astype(np.uint8)
+
+
 def rgb555(c):
     return (min(31, round(c[2])) << 10) | (min(31, round(c[1])) << 5) | min(31, round(c[0]))
 
@@ -108,12 +125,13 @@ def main():
     candle_cols += [(31, 25 + 6 * t, 12 + 14 * t) for t in np.linspace(0, 1, 9)]
     grate = keyed("grate_fal.png", 64, 36)
     coal = keyed("coal_fal.png", 64, 24)
-    # Marley's ghost (fal, after Leech): standing, and seated; a livid blue engraving, drawn meshed
-    ghost = keyed("ghost_stand_fal.png", 48, 112, margin=24)
-    ghost_sit = keyed("ghost_sit_fal.png", 64, 80, margin=24)
-    ghost_cols = [(0, 0, 0)] + [(3 + i * 1.35, 6 + i * 1.45, 13 + i * 1.3) for i in range(15)]
-    # ... and as a VDP1 palette for the half-transparent blend (15-bit, MSB set; the scene's colours
-    # are stored doubled, so these are too: pale, near white at the top)
+    # Marley's ghost (fal, after Leech; no legs: he floats, his chain hanging like a tail), a Pepper's
+    # ghost: the blacks cut out, the middle half-transparent (a VDP1 palette), the highlights drawn
+    # again over it, opaque and at full brightness (a colour bank: near white with a blue tint, white)
+    ghost, ghost_hi = ghost_layers("ghost_float_fal.png", 64)
+    ghost_cols = [(0, 0, 0)] * 14 + [(20, 25, 31), (30, 31, 31)]
+    # the half-transparent pass's VDP1 palette (15-bit, MSB set; the scene's colours are stored
+    # doubled, so these are too: pale, near white at the top)
     ghost_lut = [(0, 0, 0)] + [(min(31, (3 + i * 1.35) * 2.1), min(31, (6 + i * 1.45) * 2.1), min(31, (13 + i * 1.3) * 2.2))
                                for i in range(15)]
     # the bell's orb: a soft round glow, blue-white at the heart
@@ -131,7 +149,7 @@ def main():
                               for i in range(15)]
     blob, offs = [], {}
     for name, frames_ in (("FIRE", fire), ("CANDLE", candle), ("GRATE", [grate]), ("COAL", [coal]),
-                          ("GHOST", [ghost]), ("GHOST_SIT", [ghost_sit]), ("ORB", [orb])):
+                          ("GHOST", [ghost]), ("GHOST_HI", [ghost_hi]), ("ORB", [orb])):
         offs[name] = len(blob)
         for f in frames_:
             blob += pack(f)
@@ -142,8 +160,7 @@ def main():
          f"#define FL_OFF_GRATE {offs['GRATE']}", f"#define FL_GRATE_W {grate.shape[1]}", f"#define FL_GRATE_H {grate.shape[0]}",
          f"#define FL_OFF_COAL {offs['COAL']}", f"#define FL_COAL_W {coal.shape[1]}", f"#define FL_COAL_H {coal.shape[0]}",
          f"#define FL_OFF_GHOST {offs['GHOST']}", f"#define FL_GHOST_W {ghost.shape[1]}", f"#define FL_GHOST_H {ghost.shape[0]}",
-         f"#define FL_OFF_GHOST_SIT {offs['GHOST_SIT']}", f"#define FL_GHOST_SIT_W {ghost_sit.shape[1]}",
-         f"#define FL_GHOST_SIT_H {ghost_sit.shape[0]}",
+         f"#define FL_OFF_GHOST_HI {offs['GHOST_HI']}",
          f"#define FL_OFF_ORB {offs['ORB']}",
          f"#define FL_TEX_BYTES {len(blob)}",
          "static const uint8_t fl_tex[] = {",
@@ -174,12 +191,12 @@ def main():
         def show(idx, cols):
             return Image.fromarray(np.array([[[min(255, int(c * 8)) for c in cols[i]] for i in row] for row in idx], np.uint8))
         tiles = [show(f, fire_cols) for f in fire[:4]] + [show(f, candle_cols) for f in candle[:4]]
-        S = Image.new("RGB", (8 * (W + 2) * 5, H * 5 + 112 * 3 + 20), (60, 50, 40))
+        S = Image.new("RGB", (8 * (W + 2) * 5, H * 5 + 140 * 3 + 20), (60, 50, 40))
         for k, t in enumerate(tiles):
             S.paste(t.resize((W * 5, H * 5), Image.NEAREST), (k * (W + 2) * 5, 0))
         y = H * 5 + 10
-        S.paste(show(ghost, ghost_cols).resize((ghost.shape[1] * 3, ghost.shape[0] * 3), Image.NEAREST), (420, H * 5 + 10))
-        S.paste(show(ghost_sit, ghost_cols).resize((ghost_sit.shape[1] * 3, ghost_sit.shape[0] * 3), Image.NEAREST), (580, H * 5 + 10))
+        S.paste(show(ghost, ghost_lut).resize((ghost.shape[1] * 3, ghost.shape[0] * 3), Image.NEAREST), (420, H * 5 + 10))
+        S.paste(show(ghost_hi, ghost_cols).resize((ghost.shape[1] * 3, ghost.shape[0] * 3), Image.NEAREST), (620, H * 5 + 10))
         for idx, a, b in ((grate, grate_cold, grate_lit), (coal, coal_cold, coal_lit)):
             S.paste(show(idx, a).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (0, y))
             S.paste(show(idx, b).resize((idx.shape[1] * 5, idx.shape[0] * 5), Image.NEAREST), (idx.shape[1] * 5 + 20, y))

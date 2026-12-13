@@ -2144,14 +2144,14 @@ _fx_flame(const int32_t *w, int32_t zs, int32_t h, int32_t wd, int32_t sway, uin
 
 /* a sprite on a quad in the world (corners: the picture's top left, top right, bottom right, bottom
  * left; game Q10), sorted at its middle's depth */
-static void
+static fx_t *
 _fx_quad(const int32_t c[4][3], uint32_t off, uint32_t w, uint32_t h, uint16_t cb)
 {
-    if (_n_fx >= FX_MAX) return;
+    if (_n_fx >= FX_MAX) return NULL;
     int16_t sx[4], sy[4];
     int32_t zs = 0, z;
     for (uint32_t k = 0; k < 4; k++) {
-        if (!_project_world(c[k], &sx[k], &sy[k], &z)) return;
+        if (!_project_world(c[k], &sx[k], &sy[k], &z)) return NULL;
         zs += z;
     }
     int32_t bk = (zs / 4) >> BUCKET_SHIFT;
@@ -2165,6 +2165,7 @@ _fx_quad(const int32_t c[4][3], uint32_t off, uint32_t w, uint32_t h, uint16_t c
     f->colr = (uint16_t)((1u << 14) | cb);
     f->bucket = (uint16_t)bk;
     f->mesh = 0;
+    return f;
 }
 
 static uint32_t
@@ -2239,25 +2240,27 @@ _ghost_update(void)
     /* the fire leaps up as he comes into the room */
     static bool leapt = false;
     if (!leapt && gx > 2560) { leapt = true; _leap = 70; }
-    const int32_t bob = seated ? 0 : (_sin((int32_t)(_ghost_t * 6) & 1023) * 25) >> 14;   /* +-2.5 cm */
+    (void)seated;                                       /* (no legs: he floats there, by the chair) */
+    const int32_t bob = (_sin((int32_t)(_ghost_t * 6) & 1023) * 25) >> 14;   /* +-2.5 cm */
     const int32_t floor_y = 3379;                       /* the first floor */
-    _gpos[0] = gx; _gpos[1] = floor_y + (seated ? 900 : 1150); _gpos[2] = gz;
+    _gpos[0] = gx; _gpos[1] = floor_y + 1150; _gpos[2] = gz;
     _ghost_i8 = 900 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 160) >> 14);   /* a slow pulse */
     _ghost_on = true;
-    /* the sprite: standing upright, facing you (the view's right across, up the world's up) */
-    const int32_t hw = seated ? 532 : 389, h = seated ? 1331 : 1823, base = floor_y + 40 + bob;
+    /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
+     * head to the chain's end, its loops just off the floor */
+    const int32_t hw = 454, h = 1843, base = floor_y + 30 + bob;
     const int32_t rx = _m[0][0], rz = _m[0][2];                                    /* right, Q16 */
     const int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
     const int32_t c[4][3] = { { gx - ox, base + h, gz - oz }, { gx + ox, base + h, gz + oz },
                               { gx + ox, base, gz + oz }, { gx - ox, base, gz - oz } };
-    const uint32_t n0 = _n_fx;
-    if (seated) _fx_quad(c, FL_OFF_GHOST_SIT, FL_GHOST_SIT_W, FL_GHOST_SIT_H, FL_CB_GHOST);
-    else _fx_quad(c, FL_OFF_GHOST, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
-    for (uint32_t i = 0; _n_fx > n0 && i < _n_fx; i++) {
-        if (_fx[i].colr == (uint16_t)((1u << 14) | FL_CB_GHOST)) {
-            _fx[i].mesh = 1;                                  /* blended, through his VDP1 palette */
-            _fx[i].colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
-        }
+    /* a Pepper's ghost: the dark is clear (index 0); the whole figure half-transparent through his
+     * VDP1 palette; then its highlights again, opaque and unhalved (a colour bank), in the same depth
+     * slot just after it */
+    fx_t *f = _fx_quad(c, FL_OFF_GHOST, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
+    if (f) {
+        f->mesh = 1;
+        f->colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
+        _fx_quad(c, FL_OFF_GHOST_HI, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
     }
 }
 
