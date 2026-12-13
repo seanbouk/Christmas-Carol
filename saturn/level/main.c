@@ -684,6 +684,12 @@ _update_camera(uint32_t dt)
         _wp = (uint32_t)r[6];
         _floor_y = _cam_y - EYE_H;
     }
+#ifdef TEST_SEATED
+    {   /* test builds: start in Scrooge's chair, turned TEST_SEATED (1024ths) from the fire */
+        static int32_t sat = 0;      /* (with HOLD_WP: sits on the second frame, once in the room) */
+        if (++sat == 2) { _prompt_action(PR_IA_CHAIR); _yaw = (_seat_yaw + TEST_SEATED) & 1023; _manual = true; }
+    }
+#endif
 #ifdef HOLD_WP
     if (!_seated) {   /* test builds: stand in the middle of a walk polygon, facing HOLD_YAW */
         const int16_t *pp = &level_wp_xz[level_wp_vstart[HOLD_WP] * 2];
@@ -2180,10 +2186,12 @@ _isqrt(uint32_t v)
     return r;
 }
 
-/* Marley's path (map metres: x, y): in at the heavy door, across the lobby, through the sitting-room
- * door, to the chair across the fire; then he sits */
+/* Marley's path (game Q10: x, z): in at the heavy door, across the lobby, through the sitting-room
+ * door, to the chair by the bedroom door (map 6.85, 4.45: he rests just in front of it); then he
+ * settles there, facing Scrooge's chair */
 static const int16_t _gpath[][2] = {
-    { 1587, -3994 }, { 2509, -4035 }, { 3891, -3789 }, { 6349, -3686 }, { 7271, -3953 } };
+    { 1587, -3994 }, { 2509, -4035 }, { 3891, -3789 }, { 6349, -3686 }, { 6981, -4461 } };
+static const int32_t _scrooge[2] = { 6016, -1741 };          /* his chair (map 5.875, 1.70) */
 #define GPATH_N 5
 #define EV_BELL 90                  /* vblanks: the bell's glow gathers */
 #define EV_ORB 150                  /* ... the orb flies to the door; then he comes */
@@ -2225,6 +2233,7 @@ _ghost_update(void)
     }
     /* where along the path, from the time since he came (a glide) */
     int32_t dist = (_ghost_t - EV_ORB) * GHOST_SPEED, gx = _gpath[GPATH_N - 1][0], gz = _gpath[GPATH_N - 1][1];
+    int32_t fdx = 0, fdz = 0;                           /* the way he faces: where he's going */
     bool seated = true;
     for (uint32_t i = 0; i + 1 < GPATH_N; i++) {
         const int32_t dx = _gpath[i + 1][0] - _gpath[i][0], dz = _gpath[i + 1][1] - _gpath[i][1];
@@ -2232,35 +2241,62 @@ _ghost_update(void)
         if (dist < len) {
             gx = _gpath[i][0] + (dx * dist) / len;
             gz = _gpath[i][1] + (dz * dist) / len;
+            fdx = dx; fdz = dz;
             seated = false;
             break;
         }
         dist -= len;
     }
+    /* at the chair: he turns to Scrooge and settles, lower, nearly still, as if resting on it */
+    static int32_t rest = 0;
+    if (seated) { fdx = _scrooge[0] - gx; fdz = _scrooge[1] - gz; rest += 2; } else rest = 0;
+    const int32_t sf = (rest > 60 ? 60 : rest) * 256 / 60;
+    const int32_t se = (sf * sf * (768 - 2 * sf)) >> 16;                   /* smoothstep, Q8 */
+    const int32_t drop = (300 * se) >> 8, amp = 25 - ((22 * se) >> 8);    /* 30 cm; bob 2.5 cm -> 3 mm */
     /* the fire leaps up as he comes into the room */
     static bool leapt = false;
     if (!leapt && gx > 2560) { leapt = true; _leap = 70; }
-    (void)seated;                                       /* (no legs: he floats there, by the chair) */
-    const int32_t bob = (_sin((int32_t)(_ghost_t * 6) & 1023) * 25) >> 14;   /* +-2.5 cm */
+    const int32_t bob = (_sin((int32_t)(_ghost_t * 6) & 1023) * amp) >> 14;
     const int32_t floor_y = 3379;                       /* the first floor */
-    _gpos[0] = gx; _gpos[1] = floor_y + 1150; _gpos[2] = gz;
+    _gpos[0] = gx; _gpos[1] = floor_y + 1150 - drop; _gpos[2] = gz;
     _ghost_i8 = 900 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 160) >> 14);   /* a slow pulse */
     _ghost_on = true;
     /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
      * head to the chain's end, its loops just off the floor */
-    const int32_t hw = 454, h = 1843, base = floor_y + 30 + bob;
-    const int32_t rx = _m[0][0], rz = _m[0][2];                                    /* right, Q16 */
-    const int32_t ox = (int32_t)(((int64_t)rx * hw) >> 16), oz = (int32_t)(((int64_t)rz * hw) >> 16);
-    const int32_t c[4][3] = { { gx - ox, base + h, gz - oz }, { gx + ox, base + h, gz + oz },
-                              { gx + ox, base, gz + oz }, { gx - ox, base, gz - oz } };
+    /* which view: his body turned 0, 22 or 45 degrees from you (the head always to you), by the
+     * angle between the way he faces and the way to you; mirrored when he faces your right. A step
+     * at most every three frames, so he turns rather than snaps. */
+    static int32_t view = 0, vclock = 0;
+    {
+        const int32_t cx = _cam_x - gx, cz = _cam_z - gz;
+        const int32_t fl = (int32_t)_isqrt((uint32_t)(fdx * fdx + fdz * fdz)) + 1;
+        const int32_t cl = (int32_t)_isqrt((uint32_t)(cx * cx + cz * cz)) + 1;
+        const int32_t cosq = (((fdx * cx + fdz * cz) / fl) * 256) / cl;         /* Q8 */
+        int32_t t = cosq > 251 ? 0 : cosq > 212 ? 1 : 2;                       /* 11, 34 degrees */
+        if (fdx * (_m[0][0] >> 4) + fdz * (_m[0][2] >> 4) > 0) t = -t;          /* facing your right */
+        vclock += 2;
+        if (vclock >= 6) {
+            vclock = 0;
+            if (view < t) view++; else if (view > t) view--;
+        }
+    }
+    const uint32_t vo = (uint32_t)(view < 0 ? -view : view) * FL_GHOST_VIEW_BYTES;
+    /* the head (at FL_GHOST_HEAD_U across the picture) over his place; mirrored by swapping sides */
+    const int32_t wid = 1022, h = 1843, base = floor_y + 30 + bob - drop;
+    const int32_t wl = (wid * FL_GHOST_HEAD_U) >> 8, wr = wid - wl;
+    const int32_t rx = view < 0 ? -_m[0][0] : _m[0][0], rz = view < 0 ? -_m[0][2] : _m[0][2];   /* right, Q16 */
+    const int32_t lx = (int32_t)(((int64_t)rx * wl) >> 16), lz = (int32_t)(((int64_t)rz * wl) >> 16);
+    const int32_t qx = (int32_t)(((int64_t)rx * wr) >> 16), qz = (int32_t)(((int64_t)rz * wr) >> 16);
+    const int32_t c[4][3] = { { gx - lx, base + h, gz - lz }, { gx + qx, base + h, gz + qz },
+                              { gx + qx, base, gz + qz }, { gx - lx, base, gz - lz } };
     /* a Pepper's ghost: the dark is clear (index 0); the whole figure half-transparent through his
      * VDP1 palette; then its highlights again, opaque and unhalved (a colour bank), in the same depth
      * slot just after it */
-    fx_t *f = _fx_quad(c, FL_OFF_GHOST, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
+    fx_t *f = _fx_quad(c, FL_OFF_GHOST + vo, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
     if (f) {
         f->mesh = 1;
         f->colr = (uint16_t)(_clut_colr0 + LEVEL_NUM_PAL * 4);
-        _fx_quad(c, FL_OFF_GHOST_HI, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
+        _fx_quad(c, FL_OFF_GHOST_HI + vo, FL_GHOST_W, FL_GHOST_H, FL_CB_GHOST);
     }
 }
 

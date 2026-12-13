@@ -1239,9 +1239,8 @@ cp = C_PROPS
 # Scrooge's chair before the fire, and the one opposite where Marley sits
 chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)        # faces the fire
 chair_wing_game("Scrooge's chair (game)", BX - 1.45, OY0 - 0.40, math.radians(122))
-# against the wall, just left of the chimney breast, facing into the room (it used to stand in
-# the way between the fire and the bedroom door)
-chair_side("Chair opposite (Marley sits here)", FX - 0.50, FY1 + 0.36, math.radians(-90), cs)
+# against the bedroom wall, just right of its door (as Scrooge sees it), turned to face his chair
+chair_side("Chair opposite (Marley sits here)", 6.85, 4.45, math.radians(-19.5), cs)
 # small table at his elbow (on the side away from the fire): basin and spoon, bread and cheese
 tx, ty = BX - 2.05, OY0 - 0.95
 cyl("Elbow table top", tx, ty, F0 + 0.68, F0 + 0.71, 0.28, M["mahog"], cs, seg=24)
