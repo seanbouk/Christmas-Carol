@@ -21,7 +21,14 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CFG = json.load(open(os.path.join(ROOT, "tools", "level", "level.json"), encoding="utf-8"))
-IA = CFG.get("interactions", [])
+IA = list(CFG.get("interactions", []))
+# Scrooge's look-at lines (tools/audio/barks.json): "Look" on A, standing, at each of their places
+BARKS = json.load(open(os.path.join(ROOT, "tools", "audio", "barks.json"), encoding="utf-8"))
+for _k, _l in enumerate(BARKS["look"]):
+    _pts = _l["at"] if isinstance(_l["at"][0], list) else [_l["at"]]
+    for _j, _p in enumerate(_pts):
+        IA.append({"id": f"look_{_l['id']}" + (f"_{_j}" if len(_pts) > 1 else ""), "label": "Look", "button": "A",
+                   "at": _p, "reach": _l["reach"], "look": _k})
 FONT = ImageFont.truetype("C:/Windows/Fonts/georgiab.ttf", 11)
 LETTER = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 9)
 
@@ -142,7 +149,8 @@ def main():
     # interactions: position (map metres -> game Q10: x, z up -> y, -y -> z), reach, the label
     # panels, the button, and an optional seat (eye position and the point it faces)
     L.append("typedef struct { int16_t x, y, z; uint16_t reach; uint8_t panel, alt; uint16_t button;"
-             " int16_t sx, sy, sz, fx, fz, lx, lz, rx, rz; uint8_t when; } pr_ia_t;   /* when: 0 standing, 1 seated, 2 both */")
+             " int16_t sx, sy, sz, fx, fz, lx, lz, rx, rz; uint8_t when, look; } pr_ia_t;"
+             "   /* when: 0 standing, 1 seated, 2 both; look: Scrooge's line (gen/sound.h snd_look), or 255 */")
     L.append("static const pr_ia_t pr_ia[PR_NIA] = {")
     for ia in IA:
         x, y, z = ia["at"]
@@ -152,11 +160,11 @@ def main():
         lx, ly = ia.get("stand_left", (0, 0))
         rx, ry = ia.get("stand_right", (0, 0))
         when = {"standing": 0, "seated": 1, "both": 2}[ia.get("when", "standing")]
-        L.append("    { %d, %d, %d, %d, %d, %d, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d },  /* %s */" % (
+        L.append("    { %d, %d, %d, %d, %d, %d, %s, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d, %d },  /* %s */" % (
             round(x * 1024), round(z * 1024), round(-y * 1024), round(ia["reach"] * 1024),
             lab_index[ia["label"]], lab_index[ia["alt"]] if ia.get("alt") else 255, btn_bit[ia["button"]],
             round(sx * 1024), round(sz * 1024), round(-sy * 1024), round(face[0] * 1024), round(-face[1] * 1024),
-            round(lx * 1024), round(-ly * 1024), round(rx * 1024), round(-ry * 1024), when, ia["id"]))
+            round(lx * 1024), round(-ly * 1024), round(rx * 1024), round(-ry * 1024), when, ia.get("look", 255), ia["id"]))
     L.append("};")
     L.append("enum { " + ", ".join(f"PR_IA_{ia['id'].upper()} = {i}" for i, ia in enumerate(IA)) + " };")
     L.append("#endif")

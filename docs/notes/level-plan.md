@@ -143,3 +143,9 @@ The prototype's export becomes the real one.
   matches); the same frame is his talking mouth (`_marley_talking` works it shut / half open, for the voice;
   TEST_TALK, TEST_SPR=n to hold a picture). Voice samples in docs/audio/voice; walk-round barks in
   docs/notes/barks-walkaround.md.
+
+- **Sound, first pass (2026-12-14):** the SCSP driven straight from the SH-2 (`saturn/level/audio.c`; details,
+  sources and the front/back, up/down options in `docs/notes/audio.md`). Footsteps by surface (stone, boards,
+  treads up and down; BBC library, not committed), a hollow layer that dulls by walls, squeaks fixed to boards
+  and treads (more by doorways and on the stairs), Scrooge's barks streamed from ADPCM (automatic as you reach
+  places, "Look" prompts on A). Washstand an inch off the wall, the jug further out on it.

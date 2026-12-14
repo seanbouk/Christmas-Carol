@@ -1,0 +1,43 @@
+{
+  "text": "Pooh, pooh! Humbug, I tell you, humbug! It's humbug still. I won't believe it. Darkness is cheap, and I like it. Before I shut that door, I'll see all's right. Nobody under the table, nobody under the sofa.",
+  "previews": [
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab6614e/NMnaGCXoUDMEuwHol7GO-_preview0.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview0.mp3",
+        "file_size": 341098
+      },
+      "generated_voice_id": "6qeNQsdtB4bQfCycAs6Z",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 21.318625,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab6614e/N5QjYekPeO6Wc9nPjFbl3_preview1.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview1.mp3",
+        "file_size": 336083
+      },
+      "generated_voice_id": "FOMUuaCTxq7yCPBNX3MZ",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 21.0051875,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab6614e/8SJ6yQ3TmgFynhVMholSq_preview2.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview2.mp3",
+        "file_size": 341098
+      },
+      "generated_voice_id": "5MLt1lHlD5Jl2t6ADXJo",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 21.318625,
+      "language": "en"
+    }
+  ],
+  "seed": 7,
+  "voice_id": "6qeNQsdtB4bQfCycAs6Z"
+}

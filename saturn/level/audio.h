@@ -1,0 +1,28 @@
+/* The level's sound on the SCSP, driven straight from the master SH-2 (the sound CPU is halted):
+ * one-shot effects from the resident bank (sound RAM), and Scrooge's lines streamed into a looping
+ * buffer. Data: tools/audio/build_sound.py (gen/sound.h, cd/SNDRES.DAT and cd/SOUND.DAT). */
+#ifndef AUDIO_H
+#define AUDIO_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define AUDIO_PAN_MAX 15            /* pan: -15 (left) .. +15 (right), 3 dB a step on the far side */
+
+void audio_hw_init(void);           /* from user_init, before any INTBACK: halts the sound CPU */
+bool audio_load(void *lwram_base);  /* after LEVEL.DAT: the resident bank into sound RAM, then the lines */
+void audio_vblank(void);            /* from the VBlank-IN handler */
+void audio_update(void);            /* once a frame: streams the line being spoken, starts delayed effects */
+
+/* an effect from the resident bank: vol Q8 (256 = full), pan -15..15, pitch Q10 (1024 = as recorded),
+ * delay in vblanks */
+void audio_play(uint32_t smp, int32_t vol, int32_t pan, int32_t pitch, uint32_t delay);
+/* the same, placed in the world: vol at 1 m, falling off with distance; panned by its bearing from
+ * the camera (x, z its position; cx, cz the camera; s, c the sine and cosine of its yaw, Q14) */
+void audio_play_at(uint32_t smp, int32_t vol, int32_t pitch, int32_t x, int32_t y, int32_t z,
+                   int32_t cx, int32_t cy, int32_t cz, int32_t s, int32_t c);
+
+void audio_bark(uint32_t bark);     /* speak a line (cuts off the one before) */
+bool audio_bark_busy(void);
+
+#endif

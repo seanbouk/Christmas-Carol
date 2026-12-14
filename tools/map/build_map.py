@@ -1353,11 +1353,12 @@ plane("Closet side", "y", _cy0, 4.075 + E, _cx1, F0, _ct, -1, M["door"], C_BED)
 plane("Closet door", "x", _cx1, _cy0, BACK_IN - E, F0, _ct, +1, M["door"], C_BED)
 KNOBS.append(dict(door="Closet door", at=[_cx1, _cy0 + 0.09, F0 + 1.10]))
 # a washstand against the same wall: jug and basin on it (a billboard, level.json), a towel on its rail
-_ws = [(4.075 + E, 7.55, F0 + 0.78, 4.55, 8.25, F0 + 0.82, M["mahog"])]
-for (lx, ly) in ((4.10, 7.58), (4.50, 7.58), (4.10, 8.20), (4.50, 8.20)):
+# (an inch off the wall: its back edge and the jug fought the wall's faces)
+_ws = [(4.10, 7.55, F0 + 0.78, 4.575, 8.25, F0 + 0.82, M["mahog"])]
+for (lx, ly) in ((4.125, 7.58), (4.525, 7.58), (4.125, 8.20), (4.525, 8.20)):
     _ws.append((lx - 0.02, ly - 0.02, F0, lx + 0.02, ly + 0.02, F0 + 0.78, M["mahog"]))
 solid("Washstand", _ws, C_BED)
-plane("Towel sprite", "x", 4.55 + 0.012, 7.62, 7.90, F0 + 0.50, F0 + 0.80, +1, M["prop_towel"], C_BED)
+plane("Towel sprite", "x", 4.575 + 0.012, 7.62, 7.90, F0 + 0.50, F0 + 0.80, +1, M["prop_towel"], C_BED)
 # the bedside table at the bed's head, his repeater on it
 solid("Bedside table", [(7.25, 7.28, F0 + 0.68, 7.65, 7.66, F0 + 0.71, M["mahog"]),
                         (7.28, 7.31, F0, 7.62, 7.63, F0 + 0.68, M["mahog"])], C_BED)

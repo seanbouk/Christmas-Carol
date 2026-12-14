@@ -14,3 +14,7 @@ __pycache__/
 *.d
 saturn/*/gen/
 saturn/*/cd/LEVEL.DAT
+
+private/
+saturn/*/cd/SOUND.DAT
+saturn/*/cd/SNDRES.DAT
