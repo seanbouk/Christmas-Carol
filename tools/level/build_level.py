@@ -224,6 +224,11 @@ def to_t5(alb):
 
 
 strips = {}                      # key -> dict(data (rows, W) uint16, rows)
+# door knobs (tools/map/build_map.py: each door's knob, map metres), painted into the doors' textures
+_kp = os.path.join(ROOT, "docs", "map", "knobs.json")
+KNOBS = {}
+for _k in (json.load(open(_kp)) if os.path.exists(_kp) else []):
+    KNOBS.setdefault(_k["door"], []).append(_k["at"])
 quad_tex = [None] * NQ           # (strip key, start row, rows) | None
 quad_col = np.zeros((NQ, 3), np.uint8)
 # 1: trim, sorts with its wall; 2: an open door leaf (turned), sorts by its nearest corner
@@ -380,9 +385,26 @@ for qi, (nf, i, j, vq) in enumerate(quads):
             if Vh[2] < 0:
                 up = hgt - up
         heavy = "heavy" in r["obj"] or r["obj"] == "Front door"
-        data = to_t5(alb * door_shade(across, up, wid, hgt, heavy)[..., None])
+        alb = alb * door_shade(across, up, wid, hgt, heavy)[..., None]
+        # its brass knob and a keyhole under it, painted in where the map put it (knobs.json)
+        kmask = np.zeros(alb.shape[:2], bool)
+        nrm = np.array(r["n"], float)
+        for kb in KNOBS.get(r["obj"], []):
+            d = pts - np.array(kb)
+            dn = d @ nrm
+            dpl = np.sqrt(np.maximum((d * d).sum(-1) - dn * dn, 0))
+            near = np.abs(dn) < 0.4
+            on = near & (dpl < 0.035)
+            hl = np.clip(1 - np.hypot(np.sqrt(np.maximum(dpl ** 2 - d[..., 2] ** 2, 0)), d[..., 2] - 0.012) / 0.03, 0, 1)
+            brass = np.array([0.30, 0.19, 0.045]) * (0.55 + 0.45 * (1 - dpl / 0.035))[..., None]                 + np.array([0.35, 0.30, 0.12]) * hl[..., None]
+            alb = np.where(on[..., None], brass, alb)
+            hor = np.sqrt(np.maximum(dpl ** 2 - d[..., 2] ** 2, 0))
+            kh = near & (hor < 0.007) & (d[..., 2] < -0.05) & (d[..., 2] > -0.09)
+            alb = np.where(kh[..., None], 0.004, alb)
+            kmask |= on | kh
+        data = to_t5(alb)
         key = ("unique", qi)
-        strips[key] = dict(data=data, rows=H, period=period)
+        strips[key] = dict(data=data, rows=H, period=period, knob=kmask)
         quad_tex[qi] = (key, 0, H)
         win = data
     elif r["axis"] < 0 and r["mat"] in SHARE_ANY:
@@ -409,8 +431,28 @@ for key, st in strips.items():
     if "used" in st:
         st["data"] = st["data"][:st["used"]]
 
+# Billboards (level.json): pictures standing upright at points, turned to face you, lit as the arm is
+# (main.c _props_update): a strip each, with a palette of its own (index 0 clear)
+BILLS = CFG.get("billboards", [])
+for b in BILLS:
+    src = Image.open(os.path.join(ROOT, "docs", "map", "textures", b["image"] + ".png")).convert("RGBA")
+    dens = float(b.get("density", 96))
+    W = int(max(16, 16 * round(b["size"][0] * dens / 16)))
+    H = int(max(2, round(b["size"][1] * dens)))
+    im = np.asarray(src.resize((W, H), Image.BOX)).astype(np.float64)
+    al = im[..., 3:] / 255.0
+    pm = np.asarray(Image.fromarray((np.asarray(src).astype(np.float64)[..., :3]
+                                     * (np.asarray(src)[..., 3:] / 255.0)).astype(np.uint8)).resize((W, H), Image.BOX))
+    alb = (np.clip(pm.astype(np.float64) / np.maximum(al, 1e-3), 0, 255) / 255.0) ** 2.2
+    mask = im[..., 3] >= 128
+    luma = float((alb[mask] @ np.array([0.3, 0.59, 0.11])).mean()) if mask.any() else 1.0
+    alb = alb * min(4.0, max(1.0, MIN_MEAN / max(luma, 1e-4)))
+    strips[("bill", b["name"])] = dict(data=to_t5(alb), rows=H, period=1.0, mask=mask)
+
 
 def strip_mat(k):
+    if k[0] == "bill":
+        return "Billboard: " + k[1]
     if k[0] == "unique":
         return faces[order[quads[k[1]][0]]]["mat"]
     if k[0] == "any":
@@ -444,6 +486,16 @@ if PALETTE:
                 if (lab == i).any():
                     c[i] = fit[lab == i].mean(0)
         c = np.clip(np.round(c), 0, 31)
+        # brass knobs on the doors: three of the palette's colours kept for them (they're a handful of
+        # texels: left to the k-means they'd be lost in the browns)
+        kn = [strips[k]["data"][strips[k]["knob"]] for k in ks if "knob" in strips[k] and strips[k]["knob"].any()]
+        if kn and len(c) >= 8:
+            kp = np.concatenate(kn).astype(np.float64)
+            br = kp @ np.array([0.3, 0.59, 0.11])
+            lab = np.argmin(((fit[:, None, :] - c[None]) ** 2).sum(-1), 1)
+            least = np.argsort(np.bincount(lab, minlength=len(c)))[:3]
+            for slot, q in zip(least, (0.2, 0.6, 0.95)):
+                c[slot] = np.round(kp[np.argmin(np.abs(br - np.quantile(br, q)))])
         if len(c) < ncol:
             c = np.vstack([c, np.repeat(c[:1], ncol - len(c), 0)])
         pi = len(palettes)
@@ -603,6 +655,24 @@ for qi, t in enumerate(quad_tex):
         R_ = strips[key]["data"].shape[0]
         assert R_ < 256 and start < 256
         quad_col_word[qi] = ((col_off[key] * 2 // 8) << 16) | (R_ << 8) | start
+# billboards: game position of the foot (Q10), half width, height, texture word, palette, mean colour
+# (5-bit x3, as the quads' gouraud reference), rooms it's in (as level_face_rooms)
+from walkmesh import rooms_of_box as _rob   # noqa: E402
+bill_rows = []
+for b in BILLS:
+    key = ("bill", b["name"])
+    st = strips[key]
+    W, H = st["data"].shape[1], st["data"].shape[0]
+    srca = (vram_off[key] * 2) >> 3
+    mk = st["mask"]
+    m = np.clip(np.round(st["data"][mk].mean(0) / 2 if mk.any() else 0), 0, 31).astype(int)
+    for at in b["at"]:
+        g = to_game(at)
+        hw = b["size"][0] / 2
+        rm = _rob(np.array(at) - [hw, hw, 0], np.array(at) + [hw, hw, b["size"][1]]) or (1 << 8) - 1
+        bill_rows += [round(g[0] * Q), round(g[1] * Q), round(g[2] * Q), round(hw * Q), round(b["size"][1] * Q),
+                      (srca << 16) | ((W >> 3) << 8) | H, int(st["pal"]), int(m[0] | (m[1] << 5) | (m[2] << 10)), int(rm)]
+print(f"billboards: {len(BILLS)} pictures, {len(bill_rows) // 9} placed")
 n_strips = sum(1 for k in strips if k[0] != "unique")
 if os.environ.get("TEXREPORT"):
     by = {}
@@ -636,6 +706,13 @@ for k in range(NWP):                          # conservative: add the neighbours
         for (nb, _t0, _t1) in lst:
             pvs2[k] |= pvs[nb]
 pvs = pvs2
+# a mount (a picture on a wall) is seen wherever its wall is: small ones slip between the eye samples
+_nmount = 0
+for nf, k in enumerate(order):
+    pk = faces[k].get("parent")
+    if pk is not None and pk in src_to_new_face:
+        pvs[:, nf] |= pvs[:, src_to_new_face[pk]]
+        _nmount += 1
 print(f"PVS: walk polygons {NWP}, faces visible per polygon median {int(np.median(pvs.sum(1)))}, "
       f"max {pvs.sum(1).max()} of {NF}; {int((~sampled).sum())} polygons had no eye sample")
 pvs_words = np.zeros((NWP, FW), np.uint32)
@@ -784,6 +861,7 @@ arrays = [
     ("uint8_t", "level_quad_pal", quad_pal),
     ("int16_t", "level_win", np.array(wins or [[0] * 6], np.int32).ravel()),
     ("uint16_t", "level_win_face", np.array(win_face or [0])),
+    ("int32_t", "level_bill", np.array(bill_rows or [0] * 9, np.int64)),
     # (a sprite's index 0 is clear: its entry is never drawn)
     ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
                                          for pal in palettes for c in pal] or [0], np.uint16)),
@@ -932,7 +1010,7 @@ arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2),
-            LEVEL_TEX_SPLIT=int(tex_split * 2), LEVEL_SWAP_VRAM=int(swap_vram * 2), LEVEL_SWAP_BYTES=int((tex_total - swap_vram) * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
+            LEVEL_NUM_BILL=len(bill_rows) // 9, LEVEL_TEX_SPLIT=int(tex_split * 2), LEVEL_SWAP_VRAM=int(swap_vram * 2), LEVEL_SWAP_BYTES=int((tex_total - swap_vram) * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
             LEVEL_NUM_PAL=len(palettes), LEVEL_NUM_WIN=len(wins),
             LEVEL_FIRE_X=int(round(FIRE[0] * Q)), LEVEL_FIRE_Y=int(round(FIRE[1] * Q)), LEVEL_FIRE_Z=int(round(FIRE[2] * Q)),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,
@@ -1018,3 +1096,11 @@ def write_viewer():
 write_viewer()
 print(f"wrote {OUT}: ~{size // 1024} KiB of data in the program; cd/LEVEL.DAT {defs['LEVEL_DAT_SIZE'] // 1024} KiB "
       f"(textures {len(tex_bytes) // 1024}, candle visibility {len(clvis_bytes) // 1024}) for low work RAM")
+if os.environ.get("SPRITEDBG"):
+    for qi, (nf, i, j, vq) in enumerate(quads):
+        r = faces[order[nf]]
+        if "sprite" in r["obj"]:
+            t = quad_tex[qi]
+            st = strips[t[0]] if t else None
+            print("SPR", r["obj"][:34], "tex", None if t is None else (st["data"].shape, int(st["mask"].sum()) if "mask" in st else -1,
+                  hex(int(quad_tex_word[qi])), int(quad_pal[qi])), "mount", int(level_quad_mount[qi]) if "level_quad_mount" in dir() else "?")

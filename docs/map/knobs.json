@@ -1,0 +1,66 @@
+[
+ {
+  "door": "Front door",
+  "at": [
+   1.66,
+   0.0,
+   1.1132
+  ]
+ },
+ {
+  "door": "Front office door",
+  "at": [
+   3.0,
+   2.71,
+   1.035
+  ]
+ },
+ {
+  "door": "Cellar door",
+  "at": [
+   4.0,
+   6.71,
+   0.943
+  ]
+ },
+ {
+  "door": "Second floor office door",
+  "at": [
+   1.51,
+   4.9,
+   7.835
+  ]
+ },
+ {
+  "door": "Scrooge's heavy door (open)",
+  "at": [
+   0.4433,
+   3.9288,
+   4.358
+  ]
+ },
+ {
+  "door": "Lumber-room door (open)",
+  "at": [
+   1.9986,
+   2.323,
+   4.266
+  ]
+ },
+ {
+  "door": "Sitting-room door (open)",
+  "at": [
+   3.2362,
+   3.1248,
+   4.335
+  ]
+ },
+ {
+  "door": "Bedroom door (open)",
+  "at": [
+   4.8307,
+   5.5478,
+   4.335
+  ]
+ }
+]

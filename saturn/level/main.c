@@ -20,6 +20,9 @@
 #include "arm_mesh.h"            /* tools/level/arm_model.py: arm, hand and chamberstick */
 #include "prompts.h"             /* tools/level/prompts.py: interactions and their prompt panels */
 #include "flames.h"              /* tools/level/flames.py: the animated flame sprite */
+#ifdef NO_HUD
+#define dbgio_printf(...) ((void)0)          /* test builds: shots without the HUD */
+#endif
 #include "lighting.h"
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
@@ -71,7 +74,7 @@ _load_level_dat(void)
 #define ORDER_SYSTEM_CLIP 0
 #define ORDER_LOCAL 1
 #define ORDER_FIRST_QUAD 2
-#define FX_MAX 40                  /* depth-sorted sprites a frame: the grate, its flames, reflections, the ghost */
+#define FX_MAX 48                  /* depth-sorted sprites a frame: the grate, its flames, reflections, the ghost */
 #define CMDT_COUNT (MAXQ_DRAW + 3 + ARM_NQ + 3 + FX_MAX)
 /* exactly the textures (32-byte rounded): VDP1 VRAM is 512 KiB for commands, textures, gouraud and CLUTs */
 #define LEVEL_TEX_AREA ((LEVEL_TEX_TOTAL + 31) & ~31)
@@ -710,6 +713,9 @@ _update_camera(uint32_t dt)
         _cam_x = sx / (int32_t)n; _cam_z = sz / (int32_t)n; _wp = HOLD_WP;
         _floor_y = _wp_floor(_wp, _cam_x, _cam_z); _cam_y = _floor_y + EYE_H;
         _yaw = HOLD_YAW; _pitch = PITCH_MANUAL; _manual = true;
+#ifdef HOLD_PITCH
+        _pitch = HOLD_PITCH;                 /* (1024ths of a turn; down is negative) */
+#endif
 #ifdef HOLD_FWD
         _cam_x += (HOLD_FWD * _sin(_yaw)) / 16384;
         _cam_z -= (HOLD_FWD * _cos(_yaw)) / 16384;
@@ -1160,7 +1166,11 @@ _trim_zsum(uint32_t q, uint32_t own)
         for (uint32_t k = 1; k <= e[0]; k++) {
             const uint16_t *pv = &level_quad_verts[e[k] * 4];
             if (!_face_front[level_vert_face[pv[0]]]) continue;
-            const int32_t z = _v[pv[0]].z + _v[pv[1]].z + _v[pv[2]].z + _v[pv[3]].z;
+            /* by its nearest corner (x4, as a sum): a near wall quad is split into pieces, each
+             * sorted by its own depth, and the picture must come after all of them */
+            int32_t z = _v[pv[0]].z;
+            for (uint32_t c = 1; c < 4; c++) if (_v[pv[c]].z < z) z = _v[pv[c]].z;
+            z *= 4;
             if (z < best) best = z;
         }
         if (best == 0x7FFFFFFF) return own;
@@ -1919,7 +1929,9 @@ typedef struct {
 typedef struct {
     int16_vec2_t pts[4];
     uint16_t srca, size, colr, bucket;
-    uint8_t mesh;                  /* the ghost: half-transparent through its VDP1 palette */
+    uint8_t mesh;                  /* 1: the ghost, half-transparent through its VDP1 palette; 2: a
+                                    * billboard, the level's palette and a gouraud colour (grd) */
+    uint16_t grd;
 } fx_t;
 static fx_t _fx[FX_MAX];
 static uint32_t _fl_srca0;         /* cmd_srca of the flame's frames */
@@ -2215,7 +2227,7 @@ static const int32_t _scrooge[2] = { 6016, -1741 };          /* his chair (map 5
 #define GPATH_N 5
 #define EV_BELL 90                  /* vblanks: the bell's glow gathers */
 #define EV_ORB 150                  /* ... the orb flies to the door; then he comes */
-static const int32_t _bell[3] = { 7839, 6072, -4250 };      /* the disused bell (map 7.655, 4.15, 5.93) */
+static const int32_t _bell[3] = { 7839, 5755, -4250 };      /* the disused bell (map 7.655, 4.15, 5.62) */
 static const int32_t _door[3] = { 2509, 4506, -3942 };      /* the sitting-room door (map 2.45, 3.85, 4.40) */
 #define GHOST_SPEED 10              /* Q10 per vblank: 0.6 m/s */
 /* by the right-hand window: just beyond the glass, floating out on the night (map 7.45, -1.20: the middle of what the window shows from the chair), his
@@ -2386,6 +2398,52 @@ _ghost_update(void)
     }
 }
 
+/* Billboards (level_bill, from tools/level/level.json): pictures standing upright, turned to face
+ * you, in the rooms you can see, lit as the arm is: the candle (unshadowed), the fire, Marley and the
+ * night's ambient at their middle, one gouraud colour for the whole picture */
+static uint32_t
+_point_light(int32_t i8, const int32_t *src, const int32_t *p)
+{
+    const int32_t dx = src[0] - p[0], dy = src[1] - p[1], dz = src[2] - p[2];
+    const uint32_t d2 = (uint32_t)(dx * dx + dy * dy + dz * dz);
+    const uint32_t idx = d2 >> 14;
+    if (idx >= LEVEL_FALLOFF_SIZE || i8 <= 0) return 0;
+    const int32_t nd = (int32_t)_isqrt(d2);                          /* (facing the light) */
+    return (uint32_t)(((int64_t)((i8 * nd) << 9) * (level_falloff[idx] << 1)) >> 32);
+}
+
+static void
+_props_update(void)
+{
+    static const int32_t fire[3] = { FIRE_X, FIRE_Y, FIRE_Z };
+    const int32_t rx = _m[0][0], rz = _m[0][2];
+    for (uint32_t i = 0; i < LEVEL_NUM_BILL; i++) {
+        const int32_t *b = &level_bill[i * 9];
+        if (((uint32_t)b[8] & _rooms_reached) == 0) continue;
+        const int32_t mid[3] = { b[0], b[1] + b[4] / 2, b[2] };
+        const uint32_t e = _point_light(_candle_i8, _candle, mid);
+        const uint32_t ef = _fire_on ? _point_light(_fire_i8, fire, mid) : 0;
+        const uint32_t eg = _ghost_on ? _point_light(_ghost_i8, _gpos, mid) : 0;
+        uint8_t sc[3], m[3];
+        for (uint32_t k = 0; k < 3; k++) {
+            uint32_t l = ((e * _candle_col[k]) >> 8) + _ambient[k] * 2 + ((ef * _fire_col[k]) >> 8) + ((eg * _ghost_col[k]) >> 8);
+            if (l > 32767) l = 32767;
+            sc[k] = _scale_lut[l >> 4];
+            m[k] = (uint8_t)(((uint32_t)b[7] >> (5 * k)) & 31);
+        }
+        const int32_t ox = (int32_t)(((int64_t)rx * b[3]) >> 16), oz = (int32_t)(((int64_t)rz * b[3]) >> 16);
+        const int32_t c[4][3] = { { b[0] - ox, b[1] + b[4], b[2] - oz }, { b[0] + ox, b[1] + b[4], b[2] + oz },
+                                  { b[0] + ox, b[1], b[2] + oz }, { b[0] - ox, b[1], b[2] - oz } };
+        fx_t *f = _fx_quad(c, 0, 8, 1, 0);
+        if (!f) continue;
+        f->mesh = 2;
+        f->srca = (uint16_t)(_tex_srca0 + ((uint32_t)b[5] >> 16));
+        f->size = (uint16_t)b[5];
+        f->colr = (uint16_t)(_clut_colr0 + (b[6] & 0x7F) * 4);
+        f->grd = _gouraud_colour(sc, m);
+    }
+}
+
 /* The phantoms beyond the sitting-room windows: a line of them drifting west across the night, 8 m
  * out (well beyond the candle's reflections), each a few metres apart at one depth so they never
  * cross; and below, across the street, the woman and her infant on a doorstep. Opaque, dim blue. */
@@ -2486,6 +2544,7 @@ _fx_update(void)
     }
     _ghost_update();
     _phantoms_update();
+    _props_update();
     /* the candle in each window pane: mirrored across the glass; drawn where the eye's line to the
      * mirrored flame crosses the pane (if it does), one bucket nearer than the glass, dim */
     for (uint32_t i = 0; i < LEVEL_NUM_WIN && !_candle_out; i++) {
@@ -2559,6 +2618,9 @@ _emit(uint32_t e0, uint32_t e1)
     static const vdp1_cmdt_draw_mode_t fl_mode = {
         .cc_mode = 0, .color_mode = VDP1_CMDT_CM_CB_16, .trans_pixel_disable = 0, .end_code_disable = 1
     };
+    static const vdp1_cmdt_draw_mode_t bill_mode = {
+        .cc_mode = 4, .color_mode = VDP1_CMDT_CM_CLUT_16, .trans_pixel_disable = 0, .end_code_disable = 1
+    };
     static const vdp1_cmdt_draw_mode_t ghost_mode = {
         .cc_mode = VDP1_CMDT_CC_HALF_TRANSPARENT, .color_mode = VDP1_CMDT_CM_CLUT_16,
         .trans_pixel_disable = 0, .end_code_disable = 1
@@ -2569,7 +2631,11 @@ _emit(uint32_t e0, uint32_t e1)
         const uint16_t keep = c->cmd_link;
         memset(c, 0, sizeof(*c));
         vdp1_cmdt_distorted_sprite_set(c);
-        vdp1_cmdt_draw_mode_set(c, f->mesh ? ghost_mode : fl_mode);
+        vdp1_cmdt_draw_mode_set(c, f->mesh == 2 ? bill_mode : (f->mesh ? ghost_mode : fl_mode));
+        if (f->mesh == 2) {                     /* a billboard: lit by a gouraud table of one colour */
+            c->cmd_grda = (uint16_t)(_grda0 + e1 + i);
+            for (uint32_t k = 0; k < 4; k++) _gouraud[e1 + i].colors[k].raw = f->grd;
+        }
         c->cmd_colr = f->colr;
         c->cmd_srca = f->srca;
         c->cmd_size = f->size;
