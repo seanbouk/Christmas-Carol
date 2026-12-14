@@ -1275,14 +1275,10 @@ for (lx, ly) in ((0.06, 1.19), (0.66, 1.19), (0.06, 2.81), (0.66, 2.81)):
     _sofa.append((sx0 + lx - 0.025, ly - 0.025, F0, sx0 + lx + 0.025, ly + 0.025, F0 + 0.16, M["mahog"]))
 solid("Sofa", _sofa, cs)
 
-# lobby: coat pegs by the heavy door, his great-coat and hat
-box("Peg rail", 0.227, 3.30, F0 + 1.70, 0.25, 4.60, F0 + 1.80, M["mahog"], C_LOBBY)
-for py in (3.55, 4.05):
-    cyl("Peg", 0.25, F0 + 1.75, py - 0.0, py + 0.0, 0.015, M["mahog"], C_LOBBY, axis="x") if False else \
-        box("Peg", 0.25, py - 0.015, F0 + 1.73, 0.33, py + 0.015, F0 + 1.77, M["mahog"], C_LOBBY)
-# a short shelf over the peg rail (clear of his open door), his top hat on it (a billboard: level.json)
+# lobby: his top hat by the heavy door
+# a short shelf on its bracket (clear of his open door), his top hat on it (a billboard: level.json)
 box("Hat shelf", 0.225 + E, 3.36, F0 + 1.93, 0.43, 3.80, F0 + 1.96, M["mahog"], C_LOBBY)
-box("Hat shelf bracket", 0.225 + E, 3.56, F0 + 1.78, 0.25, 3.60, F0 + 1.93, M["mahog"], C_LOBBY)
+box("Hat shelf bracket", 0.225 + E, 3.56, F0 + 1.84, 0.25, 3.60, F0 + 1.93, M["mahog"], C_LOBBY)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
 # 10 cm off the wall (its head z-fought the headcloth behind it)

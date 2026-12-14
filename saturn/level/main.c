@@ -170,6 +170,7 @@ static int32_t _leap;              /* vblanks left of the fire's leap */
  * fire lights itself) */
 enum { MP_NONE, MP_ARRIVE, MP_GONE };
 static bool _marley_points;        /* he's pointing: you may stand (to your right only) */
+static bool _marley_talking;                /* his jaw works (shut / half open) while he speaks */
 static int32_t _mphase = MP_NONE;
 static int32_t _proc_t = -1;       /* vblanks since the phantoms began, or -1 */
 static uint8_t _hide_glass;        /* the window panes not drawn (the phantoms are beyond them) */
@@ -2337,13 +2338,23 @@ _ghost_update(void)
     _mphase = TEST_MPHASE;
 #endif
     const bool pointing = rest >= 105;
+#ifdef TEST_TALK
+    _marley_talking = true;
+#endif
     _marley_points = pointing;
     if (pointing && _proc_t < 0) _proc_t = 0;
     if (_mphase == MP_GONE) { _ghost_on = false; return; }
-    uint32_t spr = 0;                                   /* fl_gs: front, turned 30, 60, 90, pointing, jaw dropped */
+    uint32_t spr = 0;                                   /* fl_gs: front, turned 30, 60, 90, pointing, jaw dropped,
+                                                           jaw half open */
     int32_t view = 0;
     if (pointing) {
-        spr = rest >= 105 + 45 ? 5 : 4;
+        /* the jaw drops through its half-open frame (a fifth of a second); before that, while he
+         * speaks (_marley_talking, for the voice), it works between shut and half open */
+        spr = rest >= 105 + 45 ? 5 : rest >= 105 + 33 ? 6
+            : (_marley_talking && (_ghost_t / 6) % 2) ? 6 : 4;
+#ifdef TEST_SPR
+        spr = TEST_SPR;                                 /* test builds: hold one of his pictures */
+#endif
     } else {
         /* Doom's rule: he has a heading of his own (where he's going; at the chair, towards Scrooge),
          * turned to smoothly (at most ~4 degrees a frame), and the view is the angle between it and

@@ -136,3 +136,10 @@ The prototype's export becomes the real one.
 - The stair above Scrooge's floor is walkable part way, then blocked, leaving a dark stretch beyond the candle.
 - Candle shadow grid: 0.5 m (the A/B showed no visible difference).
 - What blocks it: a hole in the stair itself (impassable disrepair, decided 2026-12-08). Steps 6–8 of that flight have rotted away in the map, and the walk mesh stops on the 5th tread.
+
+- Peg rail and pegs gone from the lobby (just the hat shelf on its bracket); the jug and basin 9 cm further
+  from the bedroom wall (it showed through into the hall). Marley's jaw drops through a half-open frame
+  (`ghost_point_half_fal`: one fal edit of the closed-mouth picture, only its mouth pasted back so the body
+  matches); the same frame is his talking mouth (`_marley_talking` works it shut / half open, for the voice;
+  TEST_TALK, TEST_SPR=n to hold a picture). Voice samples in docs/audio/voice; walk-round barks in
+  docs/notes/barks-walkaround.md.

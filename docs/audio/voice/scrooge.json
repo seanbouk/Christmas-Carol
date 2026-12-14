@@ -1,0 +1,43 @@
+{
+  "text": "Pooh, pooh! Humbug, I tell you, humbug! It's humbug still. I won't believe it. Darkness is cheap, and I like it. What do you want with me? You don't believe in me? I don't. What evidence would you have of my reality beyond that of your senses?",
+  "previews": [
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65ef8/G6M8jRa2zd8AExYna0e-k_preview0.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview0.mp3",
+        "file_size": 320618
+      },
+      "generated_voice_id": "kj8lGiVZDgXhna6cDKjo",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 20.038625,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65ef8/UQJkChMtqZkkiHSsmH4-m_preview1.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview1.mp3",
+        "file_size": 320618
+      },
+      "generated_voice_id": "WXWhDm9BOIebk8HIkFGl",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 20.038625,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65ef8/oh42t9P_Qxq_NSYeWEyeJ_preview2.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview2.mp3",
+        "file_size": 339844
+      },
+      "generated_voice_id": "LsrpdKSMOi8l8UaO5ZMn",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 21.24025,
+      "language": "en"
+    }
+  ],
+  "seed": 7,
+  "voice_id": "kj8lGiVZDgXhna6cDKjo"
+}

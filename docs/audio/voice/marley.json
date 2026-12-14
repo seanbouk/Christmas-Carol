@@ -1,0 +1,43 @@
+{
+  "text": "In life I was your partner, Jacob Marley. I wear the chain I forged in life. I made it link by link, and yard by yard; I girded it on of my own free will, and of my own free will I wore it. Mankind was my business!",
+  "previews": [
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65efa/Pw-9D5ZRugmJaYy3ufxHS_preview0.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview0.mp3",
+        "file_size": 481950
+      },
+      "generated_voice_id": "BjY5BamNSgetjgC4jnsg",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 30.121875,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65efa/KPYnXHoCICkKk49htXU2Z_preview1.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview1.mp3",
+        "file_size": 481950
+      },
+      "generated_voice_id": "WalFG93zrkaumIBaG3FA",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 30.121875,
+      "language": "en"
+    },
+    {
+      "audio": {
+        "url": "https://v3b.fal.media/files/b/0ab65efa/LxYju7_SV39s25KfoP_Gr_preview2.mp3",
+        "content_type": "audio/mpeg",
+        "file_name": "preview2.mp3",
+        "file_size": 542137
+      },
+      "generated_voice_id": "anaQ42J4ApCy4r0RELxK",
+      "media_type": "audio/mpeg",
+      "duration_seconds": 33.8835625,
+      "language": "en"
+    }
+  ],
+  "seed": 11,
+  "voice_id": "BjY5BamNSgetjgC4jnsg"
+}
