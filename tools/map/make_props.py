@@ -94,11 +94,24 @@ def main():
         # (pure chroma green: a strict key keeps the lamp's pale green glass; no cleaning, so the
         # bell's thin spring stays)
         out[n] = cut("props_side_fal.png", k, margin=70, clean=False)
-    # the nightcap over a chair's arm: its crown on top, its tail and tassel hanging down the side
-    cap = out.pop("nightcap")
-    cut_at = round(cap.height * 0.42)
-    out["nightcap_top"] = cap.crop((0, 0, cap.width, cut_at))
-    out["nightcap_tail"] = cap.crop((0, cut_at, cap.width, cap.height))
+    out.pop("nightcap")                        # (replaced: a simpler one, below)
+    # props_more_fal.png (2 x 2): a plain slumped nightcap, an inkpot and quill, a writing pad, a top hat
+    for k, n in enumerate(["nightcap", "inkpot", "pad", "top_hat"]):
+        out[n] = cut("props_more_fal.png", k, cols=2, rows=2, margin=70, clean=False)
+    # the big key hangs from a hook: turned to hang straight down (its ring at the top), a hook drawn in
+    key = out["key"].rotate(45, resample=Image.BICUBIC, expand=True)
+    a = np.asarray(key)
+    ys, xs = np.where(a[..., 3] > 40)
+    key = key.crop((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+    hook_h = key.height // 6
+    k2 = Image.new("RGBA", (key.width, key.height + hook_h), (0, 0, 0, 0))
+    k2.alpha_composite(key, (0, hook_h))
+    d = ImageDraw.Draw(k2)
+    ring_x = int(np.mean(np.where(np.asarray(key)[: key.height // 5, :, 3] > 40)[1]))
+    w_ = max(3, key.width // 10)
+    d.rectangle((ring_x - w_ // 2, 0, ring_x + w_ // 2, hook_h + key.height // 14), fill=(38, 34, 30, 255))
+    d.ellipse((ring_x - w_, 0, ring_x + w_, w_ * 2), fill=(30, 27, 24, 255))
+    out["key"] = k2
     # the closet door: a plain two-panel door let into the wall, its edge dark, a brass knob
     img, ac, up = painted("door_paint.png", 0.75, 2.0, 200, [(0.10, 0.65)], [(0.12, 0.88), (1.00, 1.86)])
     img = knob(img, ac, up, 0.75 - 0.09, 0.95)

@@ -36,7 +36,7 @@ LEVELS = [0.0, 1.65, 3.30, 4.95, 6.80]
 CANDLE_RANGE = 5.0          # beyond this the candle's falloff is below one gouraud step
 
 CLOSED_DOORS = {"Front door", "Front office door", "Cellar door", "Back office door",
-                "Second floor office door"}
+                "Second floor office door", "Closet door"}
 OPEN_DOORS = {"Lumber-room door (open)", "Sitting-room door (open)", "Bedroom door (open)",
               "Scrooge's heavy door (open)"}
 # trim: thin things fixed to a wall. The map floats them a set gap (2 cm) off the wall; the game
@@ -526,7 +526,8 @@ def faces():
     # proud of that face, and the game sorts it just after it (never through other walls).
     # (never trim itself: a flat sprite is a one-face finish too, and it used to pick itself)
     walls = [(i, r) for i, r in enumerate(out)
-             if not r["trim"] and ((r["kind"] == "finish" and r["axis"] >= 0) or r["kind"] == "door")]
+             if not r["trim"] and ((r["kind"] in ("finish", "hull") and r["axis"] >= 0) or r["kind"] == "door")]
+    # (hull: furniture's faces too, so a picture laid on a table top sorts just after it)
     by_obj = {}
     for i, r in enumerate(out):
         if r["trim"]:

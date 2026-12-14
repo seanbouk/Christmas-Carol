@@ -94,7 +94,7 @@ GHOST_SPRITES = [("float_fal", 210, 826),       # front
                  ("rt60", 210, 826),            # ... ~60
                  ("rt90", 210, 826),            # ... 90: in profile (the head still to you)
                  ("point_fal", 190, 874),       # front, pointing past you (at the window)
-                 ("point_out_fal", 190, 874)]   # three-quarter, pointing out of the window
+                 ("point_jaw_fal", 190, 874)]   # ... his jaw dropped, the mouth a black hole
 
 
 def ghost_layers(name, chain, x0, x1, lo=72, hi=242, clear=0.20, hi1=0.78, hi2=0.90, waist=560):

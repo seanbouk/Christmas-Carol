@@ -656,7 +656,8 @@ for qi, t in enumerate(quad_tex):
         assert R_ < 256 and start < 256
         quad_col_word[qi] = ((col_off[key] * 2 // 8) << 16) | (R_ << 8) | start
 # billboards: game position of the foot (Q10), half width, height, texture word, palette, mean colour
-# (5-bit x3, as the quads' gouraud reference), rooms it's in (as level_face_rooms)
+# (5-bit x3, as the quads' gouraud reference), rooms it's in (as level_face_rooms), and for one flat
+# to a wall its right (game x, z, Q14; 0, 0: it turns to face you), flags (1: it swings)
 from walkmesh import rooms_of_box as _rob   # noqa: E402
 bill_rows = []
 for b in BILLS:
@@ -670,9 +671,14 @@ for b in BILLS:
         g = to_game(at)
         hw = b["size"][0] / 2
         rm = _rob(np.array(at) - [hw, hw, 0], np.array(at) + [hw, hw, b["size"][1]]) or (1 << 8) - 1
+        rx = rz = 0
+        if "wall" in b:                       # looking at the wall (along -n), its right is (-ny, nx)
+            nx, ny = b["wall"]
+            rx, rz = round(-ny * 16384), round(-nx * 16384)    # (map y -> game -z)
         bill_rows += [round(g[0] * Q), round(g[1] * Q), round(g[2] * Q), round(hw * Q), round(b["size"][1] * Q),
-                      (srca << 16) | ((W >> 3) << 8) | H, int(st["pal"]), int(m[0] | (m[1] << 5) | (m[2] << 10)), int(rm)]
-print(f"billboards: {len(BILLS)} pictures, {len(bill_rows) // 9} placed")
+                      (srca << 16) | ((W >> 3) << 8) | H, int(st["pal"]), int(m[0] | (m[1] << 5) | (m[2] << 10)), int(rm),
+                      rx, rz, 1 if b.get("swing") else 0]
+print(f"billboards: {len(BILLS)} pictures, {len(bill_rows) // 12} placed")
 n_strips = sum(1 for k in strips if k[0] != "unique")
 if os.environ.get("TEXREPORT"):
     by = {}
@@ -861,7 +867,7 @@ arrays = [
     ("uint8_t", "level_quad_pal", quad_pal),
     ("int16_t", "level_win", np.array(wins or [[0] * 6], np.int32).ravel()),
     ("uint16_t", "level_win_face", np.array(win_face or [0])),
-    ("int32_t", "level_bill", np.array(bill_rows or [0] * 9, np.int64)),
+    ("int32_t", "level_bill", np.array(bill_rows or [0] * 12, np.int64)),
     # (a sprite's index 0 is clear: its entry is never drawn)
     ("uint16_t", "level_clut", np.array([0x8000 | (int(c[2]) << 10) | (int(c[1]) << 5) | int(c[0])
                                          for pal in palettes for c in pal] or [0], np.uint16)),
@@ -1010,7 +1016,7 @@ arrays.append(("uint8_t", "level_face_cpu", np.array(face_cpu)))
 defs = dict(LEVEL_NUM_BP=NBP, LEVEL_NUM_BC=NBC, LEVEL_NUM_BL=len(bj["link_cluster"]), LEVEL_NUM_ROOMS=len(ROOMS), LEVEL_NUM_PORTALS=len(PORTALS), LEVEL_NUM_FACES=NF, LEVEL_NUM_VERTS=NV, LEVEL_NUM_QUADS=NQ, LEVEL_NUM_WP=NWP,
             LEVEL_PVS_WORDS=FW, LEVEL_NUM_CL=len(levels), LEVEL_ROUTE_FRAMES=len(tr), LEVEL_ROUTE_STRIDE=7,
             LEVEL_TEX_BYTES=int(tex.size * 2), LEVEL_TEX_TOTAL=int(tex_total * 2),
-            LEVEL_NUM_BILL=len(bill_rows) // 9, LEVEL_TEX_SPLIT=int(tex_split * 2), LEVEL_SWAP_VRAM=int(swap_vram * 2), LEVEL_SWAP_BYTES=int((tex_total - swap_vram) * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
+            LEVEL_NUM_BILL=len(bill_rows) // 12, LEVEL_TEX_SPLIT=int(tex_split * 2), LEVEL_SWAP_VRAM=int(swap_vram * 2), LEVEL_SWAP_BYTES=int((tex_total - swap_vram) * 2), LEVEL_NUM_COLSTRIPS=len(col_off),
             LEVEL_NUM_PAL=len(palettes), LEVEL_NUM_WIN=len(wins),
             LEVEL_FIRE_X=int(round(FIRE[0] * Q)), LEVEL_FIRE_Y=int(round(FIRE[1] * Q)), LEVEL_FIRE_Z=int(round(FIRE[2] * Q)),
             LEVEL_FALLOFF_SIZE=LUT_SIZE,

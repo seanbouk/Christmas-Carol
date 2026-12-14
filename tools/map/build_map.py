@@ -127,9 +127,8 @@ M = dict(
     # posters: flat pictures fixed in place (tools/map/make_props.py)
     **{f"prop_{n}": mat(f"{t} (sprite)", f"prop_{n}", scale=1.0) for n, t in (
         ("spoon", "Spoon"), ("slippers", "Slippers"), ("shoe", "Old shoe"), ("key", "Big key"),
-        ("watch", "Repeater watch"), ("poker", "Poker"), ("bell", "Bell on its spring"),
-        ("nightcap_top", "Nightcap (crown)"), ("nightcap_tail", "Nightcap (tail)"), ("towel", "Towel"),
-        ("closet_door", "Closet door"), ("shutters", "Shutters (closed)"), ("sign", "Brass plate"))},
+        ("watch", "Repeater watch"), ("poker", "Poker"), ("towel", "Towel"), ("pad", "Writing pad"),
+        ("shutters", "Shutters (closed)"), ("sign", "Brass plate"))},
     label=mat("Label", rgb=(1.0, 0.85, 0.3), emit=((1.0, 0.85, 0.3), 2.0)),
 )
 
@@ -917,7 +916,7 @@ place_door("Front office door", "y", 3.0, HALL_OFFICE_DOOR, 0.15, collection=C_H
 # a brass plate on it, and the big key of the front door on its nail beside the door
 plane("Office door plate sprite", "x", 3.0 - 0.075 - E - 0.012, 2.30 - 0.15, 2.30 + 0.15, G0 + 1.40, G0 + 1.52, -1,
       M["prop_sign"], C_HALL)
-plane("Big key sprite", "y", 0.225 + E + 0.01, 2.00, 2.20, G0 + 1.30, G0 + 1.52, +1, M["prop_key"], C_HALL)
+plane("Big key sprite", "y", 0.225 + E + 0.01, 2.06, 2.12, G0 + 1.30, G0 + 1.52, +1, M["prop_key"], C_HALL)
 linings("Hall arch lining", "x", 4.9, ARCH, 0.15, C_HALL)
 architraves("Hall arch", "x", 4.9, ARCH, 0.15, C_HALL, ARCH[3], w=SURROUND[ARCH])
 place_door("Cellar door", "y", 4.0, CELLAR_DOOR, 0.15, collection=C_STAIR, seen=-1)
@@ -1097,9 +1096,9 @@ box("Coals (a handful)", gx0 + 0.03, OY0 + 0.24, F0 + 0.16, gx1 - 0.03, OY1 - 0.
 for k, (dy, dz) in enumerate(((0.32, 0.0), (0.42, 0.02), (0.52, 0.0), (0.38, 0.03))):
     box(f"Ember {k}", gx0 + 0.06, OY0 + dy, F0 + 0.21 + dz, gx0 + 0.12, OY0 + dy + 0.05, F0 + 0.24 + dz, M["ember"], cs)
 # (the saucepan of gruel is a billboard on the hearth, tools/level/level.json; its spoon a poster by it)
-plane("Spoon sprite", "z", F0 + 0.004, BX - 0.62, BX - 0.44, OY0 - 0.40, OY0 - 0.28, +1, M["prop_spoon"], cs)
+plane("Spoon sprite", "z", F0 + 0.004, BX - 0.42, BX - 0.24, OY0 - 0.44, OY0 - 0.32, +1, M["prop_spoon"], cs)
 # his slippers by the fender
-plane("Slippers sprite", "z", F0 + 0.004, BX - 0.55, BX - 0.30, OY1 + 0.12, OY1 + 0.42, +1, M["prop_slippers"], cs)
+plane("Slippers sprite", "z", F0 + 0.004, BX - 0.42, BX - 0.17, OY1 + 0.12, OY1 + 0.42, +1, M["prop_slippers"], cs)
 cyl("Brass candlestick (mantel)", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.48, 0.02, M["brass"], C_PROPS)
 cyl("Candlestick base", BX - 0.08, OY1 + 0.20, OZ1 + 0.31, OZ1 + 0.33, 0.045, M["brass"], C_PROPS)
 cyl("Spare candle", BX - 0.08, OY1 + 0.20, OZ1 + 0.48, OZ1 + 0.62, 0.012, M["tallow"], C_PROPS)
@@ -1107,8 +1106,7 @@ cyl("Spare candle", BX - 0.08, OY1 + 0.20, OZ1 + 0.48, OZ1 + 0.62, 0.012, M["tal
 # mounted on the breast, 3 cm proud of the paper (a wall mount: drawn just after the wall behind it)
 plane("Portrait of Marley sprite", "x", BX - E - 0.03, 2.55 - 0.31, 2.55 + 0.31, 4.82, 5.635, -1, M["portrait"], cs)
 # the disused bell, high up, on its coiled spring, wired up towards the top floor
-# (a poster: it swings in the wall's plane, as a sprite turns)
-plane("Disused bell sprite", "x", FX - E - 0.01, 4.15 - 0.14, 4.15 + 0.14, F1 - 1.00, F1 - 0.44, -1, M["prop_bell"], cs)
+# (the bell itself is a picture flat to the wall that swings about its mount: level.json billboards)
 cyl("Bell wire", FX - 0.03, 4.15, F1 - 0.50, F1, 0.004, M["iron"], C_PROPS, seg=6)
 
 # ------------------------------------------------------------------ furniture and props
@@ -1250,10 +1248,7 @@ cp = C_PROPS
 # Scrooge's chair before the fire, and the one opposite where Marley sits
 chair_wing("Scrooge's chair", BX - 1.45, OY0 - 0.40, math.radians(122), cs)        # faces the fire
 chair_wing_game("Scrooge's chair (game)", BX - 1.45, OY0 - 0.40, math.radians(122))
-# his nightcap over the chair's arm: its crown on the arm's top, its tail and tassel down the outside
-_arm = rot_z(BX - 1.45, OY0 - 0.40, math.radians(122))
-quad_mesh("Nightcap sprite (crown)", [rect_quad("z", F0 + 0.668, 0.27, 0.44, -0.30, -0.06, +1)], M["prop_nightcap_top"], cs, _arm)
-quad_mesh("Nightcap sprite (tail)", [rect_quad("x", 0.412, -0.26, -0.08, F0 + 0.42, F0 + 0.665, +1)], M["prop_nightcap_tail"], cs, _arm)
+# (his nightcap on the chair's arm is a billboard: level.json)
 # against the bedroom wall, just right of its door (as Scrooge sees it), turned to face his chair
 chair_side("Chair opposite (Marley sits here)", 6.85, 4.45, math.radians(-19.5), cs)
 # small table at his elbow (on the side away from the fire)
@@ -1263,9 +1258,10 @@ cyl("Elbow table pillar", tx, ty, F0 + 0.10, F0 + 0.68, 0.035, M["mahog"], cs)
 for k in range(3):
     a = 2 * math.pi * k / 3
     box(f"Elbow table foot {k}", -0.02, 0.0, F0, 0.02, 0.28, F0 + 0.10, M["mahog"], cs, rot_z(tx, ty, a))
-# writing table under the left window
+# writing table under the left window: a writing pad on it (the inkpot and quill: a billboard)
 wx, wy = BAYS[1], 0.80
 box("Writing table top", wx - 0.45, wy - 0.30, F0 + 0.72, wx + 0.45, wy + 0.30, F0 + 0.76, M["mahog"], cs)
+plane("Writing pad sprite", "z", F0 + 0.764, wx - 0.28, wx - 0.06, wy - 0.16, wy + 0.16, +1, M["prop_pad"], cs)
 for (lx, ly) in ((-0.40, -0.25), (0.40, -0.25), (-0.40, 0.25), (0.40, 0.25)):
     box("Writing table leg", wx + lx - 0.025, wy + ly - 0.025, F0, wx + lx + 0.025, wy + ly + 0.025, F0 + 0.72, M["mahog"], cs)
 # the sofa ("nobody under the sofa") against the lobby wall
@@ -1284,26 +1280,9 @@ box("Peg rail", 0.227, 3.30, F0 + 1.70, 0.25, 4.60, F0 + 1.80, M["mahog"], C_LOB
 for py in (3.55, 4.05):
     cyl("Peg", 0.25, F0 + 1.75, py - 0.0, py + 0.0, 0.015, M["mahog"], C_LOBBY, axis="x") if False else \
         box("Peg", 0.25, py - 0.015, F0 + 1.73, 0.33, py + 0.015, F0 + 1.77, M["mahog"], C_LOBBY)
-# his top hat on the first peg (the great-coat went; the second peg is where his open door swings)
-# hung by its brim on the peg, crown out into the room and tipped a little down; six-sided
-_tip = math.radians(12)
-_d = (math.cos(_tip), 0.0, -math.sin(_tip))          # the hat's axis, brim to crown
-_e1, _e2 = (0.0, 1.0, 0.0), (math.sin(_tip), 0.0, math.cos(_tip))
-_hc = (0.25 + 0.012, 3.55, F0 + 1.70)                # brim centre, against the peg's end
-
-
-def hat_part(name, h0, h1, r0, r1):
-    """a six-sided frustum along the hat's axis, faces as quads (caps in two halves)"""
-    P = lambda u, v, h: tuple(_hc[i] + u * _e1[i] + v * _e2[i] + h * _d[i] for i in range(3))
-    ring = lambda h, r: [P(r * math.cos(k * math.pi / 3), r * math.sin(k * math.pi / 3), h) for k in range(6)]
-    v = ring(h0, r0) + ring(h1, r1)
-    f = [(3, 2, 1, 0), (0, 5, 4, 3), (6, 7, 8, 9), (9, 10, 11, 6)]
-    f += [(k, (k + 1) % 6, (k + 1) % 6 + 6, k + 6) for k in range(6)]
-    finish_mesh(name, v, f, M["charcoal"], C_LOBBY)
-
-
-hat_part("Top hat brim", 0.0, 0.02, 0.17, 0.17)
-hat_part("Top hat crown", 0.02, 0.18, 0.095, 0.105)
+# a short shelf over the peg rail (clear of his open door), his top hat on it (a billboard: level.json)
+box("Hat shelf", 0.225 + E, 3.36, F0 + 1.93, 0.43, 3.80, F0 + 1.96, M["mahog"], C_LOBBY)
+box("Hat shelf bracket", 0.225 + E, 3.56, F0 + 1.78, 0.25, 3.60, F0 + 1.93, M["mahog"], C_LOBBY)
 
 # bedroom: four-poster with curtains, the closet, the dressing-gown hanging "in a suspicious attitude"
 # 10 cm off the wall (its head z-fought the headcloth behind it)
@@ -1370,13 +1349,17 @@ for (ax, a0, a1, fixed, out) in (("y", bx0 - CO, bx1, by0 - CO - 0.04, -1), ("y"
 # a small portrait of Belle beside the door, "a fair young girl in a mourning-dress" (Stave 2): the
 # girl he gave up for gain, kept where only he would see it
 plane("Portrait of Belle sprite", "y", 4.975 + E + 0.02, 6.85 - 0.17, 6.85 + 0.17, F0 + 1.65, F0 + 2.105, +1, M["belle"], C_BED)
-# the closet: a door let into the wall (a poster)
-plane("Closet door sprite", "x", 4.075 + E + 0.01, 9.0 + DEEPER, 9.75 + DEEPER, F0, F0 + 2.0, +1, M["prop_closet_door"], C_BED)
+# the closet: a wardrobe in the corner; its front is a door (panels and a knob painted in, as the
+# doors': tools/level/build_level.py), the rest its sides and top
+_cy0, _cx1, _ct = 8.95 + DEEPER, 4.85, F0 + 2.40
+plane("Closet top", "z", _ct, 4.075 + E, _cx1, _cy0, BACK_IN - E, +1, M["door"], C_BED)
+plane("Closet side", "y", _cy0, 4.075 + E, _cx1, F0, _ct, -1, M["door"], C_BED)
+plane("Closet door", "x", _cx1, _cy0, BACK_IN - E, F0, _ct, +1, M["door"], C_BED)
+KNOBS.append(dict(door="Closet door", at=[_cx1, _cy0 + 0.09, F0 + 1.10]))
 # a washstand against the same wall: jug and basin on it (a billboard, level.json), a towel on its rail
 _ws = [(4.075 + E, 7.55, F0 + 0.78, 4.55, 8.25, F0 + 0.82, M["mahog"])]
 for (lx, ly) in ((4.10, 7.58), (4.50, 7.58), (4.10, 8.20), (4.50, 8.20)):
     _ws.append((lx - 0.02, ly - 0.02, F0, lx + 0.02, ly + 0.02, F0 + 0.78, M["mahog"]))
-_ws.append((4.075 + E, 7.55, F0 + 0.20, 4.55, 8.25, F0 + 0.23, M["mahog"]))          # undershelf
 solid("Washstand", _ws, C_BED)
 plane("Towel sprite", "x", 4.55 + 0.012, 7.62, 7.90, F0 + 0.50, F0 + 0.80, +1, M["prop_towel"], C_BED)
 # the bedside table at the bed's head, his repeater on it

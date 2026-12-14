@@ -1,5 +1,5 @@
 {
-  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead. texture_contrast: texel contrast about each material's mean (1 = as painted). bounce_saturation / bounce_lift: how much more vivid and lighter the colour a patch bounces is than its texture. palette_colours: colours per material (16: 4-bit texels with a palette of their own; 0: 15-bit). density_by_material: texels per metre for those materials instead of density. interactions: proximity prompts (tools/level/prompts.py): where, how close, the button and label, and for a seat where the eye goes, what it faces and where you stand up to its left and right (map metres); when: standing (default), seated (chosen by gaze from the chair) or both. column_copies: 8-byte-wide copies of the strips so near quads can be split into columns as well as rows (they double the memory of the strips they copy). billboards: pictures standing upright at points (map metres: the foot), turned to face you and lit like the arm: name, image (docs/map/textures/<image>.png, from tools/map/make_props.py), size (width, height in metres), density (texels a metre), at (one or more places).",
+  "_comment": "Level build settings (tools/level/build_level.py). density: texels per metre for the shared texture strips (rows exact; quad widths round to 8 texels). flat: materials drawn as gouraud colour only, no texture. min_mean: textured materials darker than this mean albedo are brightened to it (at most x4), so 5-bit texels keep some detail; gain: per-material brightness factor instead. texture_contrast: texel contrast about each material's mean (1 = as painted). bounce_saturation / bounce_lift: how much more vivid and lighter the colour a patch bounces is than its texture. palette_colours: colours per material (16: 4-bit texels with a palette of their own; 0: 15-bit). density_by_material: texels per metre for those materials instead of density. interactions: proximity prompts (tools/level/prompts.py): where, how close, the button and label, and for a seat where the eye goes, what it faces and where you stand up to its left and right (map metres); when: standing (default), seated (chosen by gaze from the chair) or both. column_copies: 8-byte-wide copies of the strips so near quads can be split into columns as well as rows (they double the memory of the strips they copy). billboards: pictures standing upright at points (map metres: the foot), turned to face you and lit like the arm: name, image (docs/map/textures/<image>.png, from tools/map/make_props.py), size (width, height in metres), density (texels a metre), at (one or more places). A billboard with wall: [nx, ny] (map) is fixed flat to that wall instead of turning to face you; swing: it rocks about its top when the bell rings.",
   "density": 24,
   "flat": [
     "Ceiling plaster (smoke-stained)",
@@ -27,18 +27,15 @@
     "Portrait of Marley (sprite)": 80,
     "Portrait of Belle (sprite)": 96,
     "Brass plate (sprite)": 220,
-    "Bell on its spring (sprite)": 140,
     "Poker (sprite)": 110,
-    "Big key (sprite)": 160,
+    "Big key (sprite)": 200,
     "Repeater watch (sprite)": 220,
     "Spoon (sprite)": 160,
     "Old shoe (sprite)": 110,
     "Slippers (sprite)": 110,
-    "Nightcap (crown) (sprite)": 120,
-    "Nightcap (tail) (sprite)": 120,
     "Towel (sprite)": 90,
-    "Closet door (sprite)": 48,
-    "Shutters (closed) (sprite)": 48
+    "Shutters (closed) (sprite)": 48,
+    "Writing pad (sprite)": 110
   },
   "column_copies": true,
   "interactions": [
@@ -80,7 +77,7 @@
         2.55,
         3.55
       ],
-      "reach": 3.6,
+      "reach": 2.2,
       "when": "both"
     },
     {
@@ -181,13 +178,77 @@
           3.82,
           6.2,
           2.05
-        ],
-        [
-          3.82,
-          8.8,
-          2.05
         ]
       ]
+    },
+    {
+      "name": "Nightcap",
+      "image": "prop_nightcap",
+      "size": [
+        0.22,
+        0.22
+      ],
+      "density": 110,
+      "at": [
+        [
+          5.84,
+          2.1,
+          3.965
+        ]
+      ]
+    },
+    {
+      "name": "Inkpot and quill",
+      "image": "prop_inkpot",
+      "size": [
+        0.11,
+        0.22
+      ],
+      "density": 160,
+      "at": [
+        [
+          3.25,
+          0.88,
+          4.06
+        ]
+      ]
+    },
+    {
+      "name": "Top hat",
+      "image": "prop_top_hat",
+      "size": [
+        0.3,
+        0.26
+      ],
+      "density": 110,
+      "at": [
+        [
+          0.34,
+          3.58,
+          5.26
+        ]
+      ]
+    },
+    {
+      "name": "Bell on its spring",
+      "image": "prop_bell",
+      "size": [
+        0.24,
+        0.46
+      ],
+      "density": 140,
+      "at": [
+        [
+          7.762,
+          4.15,
+          5.5
+        ]
+      ],
+      "wall": [
+        -1,
+        0
+      ],
+      "swing": true
     }
   ]
 }
