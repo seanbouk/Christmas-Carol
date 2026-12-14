@@ -441,6 +441,8 @@ _walk_move(int32_t dxg, int32_t dzg)
 
 static bool _project_world(const int32_t *w, int16_t *sx, int16_t *sy, int32_t *zout);
 static void _look(uint32_t look);
+static bool _look_spent(uint32_t look);
+static void _react(uint32_t which);
 static void _bark_due(uint32_t kind);
 
 static int32_t _pr_panel = -1;      /* panel in the map */
@@ -504,7 +506,6 @@ _prompt_action(uint32_t ia)
     if (a->look != 255) { _look(a->look); return; }
     if (ia == PR_IA_CHAIR) {
         if (!_seated) {
-            _bark_due(5);                    /* sitting down: the low fire */
             _sit_save[0] = _cam_x; _sit_save[1] = _cam_z; _sit_save[2] = (int32_t)_wp; _sit_save[3] = _yaw;
             _cam_x = a->sx; _cam_y = a->sy; _cam_z = a->sz;
             _yaw = _yaw_towards(a->fx, a->fz);
@@ -525,10 +526,13 @@ _prompt_action(uint32_t ia)
         }
     } else if (ia == PR_IA_FIRE) {
         _fire_lit = true;
+        _bark_due(5);                         /* "A very low fire." */
     } else if (ia == PR_IA_SNUFF) {
         _candle_out = true;                   /* Z: snuff it */
+        _react(0);
     } else if (ia == PR_IA_RELIGHT) {
         _candle_out = false;                  /* B: relight it from the fire */
+        _react(1);
     } else if (ia == PR_IA_PORTRAIT) {
         _marley_called = true;
         if (_ghost_t < 0) _ghost_t = 0;
@@ -572,7 +576,7 @@ _prompt_update(uint32_t dt)
         int64_t bf2 = 0, bd2 = 1;              /* the best so far: fwd^2 / d^2 (the most central) */
         for (uint32_t i = 0; i < PR_NIA; i++) {
             const pr_ia_t *a = &pr_ia[i];
-            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit)) continue;
+            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit) || (a->look != 255 && _look_spent(a->look))) continue;
             const int32_t dx = a->x - _cam_x, dz = a->z - _cam_z, dy = a->y - _cam_y;
             if (dy < -2048 || dy > 1024) continue;                  /* another floor */
             const int32_t d2 = (dx * dx + dz * dz) >> 10;            /* Q10 */
@@ -654,11 +658,12 @@ _prompt_update(uint32_t dt)
 
 /* ---------------------------------------------------------------- footsteps and barks
  * Footsteps: one every stride on the flat, one a tread on the stairs; left and right feet
- * alternate (their own recordings, a little to each side). Stone on the ground floor, boards
- * upstairs and on the landings, wooden treads on the stairs. Under boards and treads a hollow
- * ring: strongest in the open, dull by a wall; always strong on the stairs. Some boards squeak,
- * and always the same ones (a hash of the board): more often by doorways, where boards wear, and
- * on the stairs. */
+ * alternate (their own recordings, a touch to each side: the feet are close together, below the
+ * ears). Stone on the ground floor, boards upstairs and on the landings, wooden treads on the
+ * stairs (recorded on real stairs: hollower than the boards). Out in a room the boards sound a
+ * little deeper and fuller than by a wall, where they sit on it. Some boards creak, and always the
+ * same ones with the same creak (a hash of the board): more often by doorways, where boards wear,
+ * and on the stairs. All of it real recordings (tools/audio/build_sound.py). */
 #define STRIDE 573                  /* Q10: an old man's step, 0.56 m */
 #define TREAD_RUN 266               /* a tread's run, 0.26 m */
 #define BOARD_W 154                 /* boards 0.15 m wide, 2.4 m long, their joints staggered */
@@ -683,63 +688,61 @@ _footstep(bool stair, bool up)
     const uint32_t room = level_wp_room[_wp];
     const bool foot = (_st_n++ & 1) != 0;                  /* false: left */
     const uint32_t hv = _hash(_st_n, 77, 3);
-    int32_t vol, hollow = 0;
-    uint32_t smp, hs = 0;
+    int32_t vol;
+    uint32_t smp;
+    int32_t pitch = 1000 + (int32_t)((hv >> 8) & 47);      /* a little variety */
     const bool stone = !stair && _floor_y < 512 && (room == 0 || room == 1);
     if (stair) {
         smp = (up ? SND_STAIR_UP : SND_STAIR_DOWN) + (hv % 3) * 2 + foot;
-        hs = (up ? SND_HOLLOW_UP : SND_HOLLOW_DOWN) + hv % 3;
         vol = 190;
-        hollow = 120;                                       /* treads ring hollower than the floors */
     } else if (stone) {
         smp = SND_STONE + (hv % 3) * 2 + foot;
         vol = 150;
     } else {
         smp = SND_BOARD + (hv % 3) * 2 + foot;
-        hs = SND_HOLLOW_BOARD + hv % 3;
-        vol = 150;
-        /* the nearest wall of the room: by a wall the boards sit on it and ring dull */
+        /* the nearest wall of the room: out in the open the boards span the joists, deeper and a
+         * little louder (up to 5% lower and 15% up, 1.2 m out); by a wall they're dull */
         const int16_t *b = snd_room_in[room];
         int32_t d = _cam_x - b[0];
         if (b[2] - _cam_x < d) d = b[2] - _cam_x;
         if (_cam_z - b[1] < d) d = _cam_z - b[1];
         if (b[3] - _cam_z < d) d = b[3] - _cam_z;
         if (d < 0) d = 0;
-        if (d > 1229) d = 1229;                             /* 1.2 m out: as hollow as it gets */
-        hollow = 20 + (d * 70) / 1229;
+        if (d > 1229) d = 1229;
+        pitch -= (d * 50) / 1229;
+        vol = 140 + (d * 22) / 1229;
     }
-    vol = vol * (232 + (int32_t)(hv >> 27)) >> 8;           /* a little variety */
-    const int32_t pitch = 1000 + (int32_t)((hv >> 8) & 47);
-    const int32_t pan = foot ? 2 : -2;
+    vol = vol * (232 + (int32_t)(hv >> 27)) >> 8;
+    const int32_t pan = foot ? 1 : -1;
     audio_play(smp, vol, pan, pitch, 0);
-    if (hollow > 0) audio_play(hs, hollow, pan / 2, pitch, 1);
     if (stone) return;
-    /* does this board (or tread) squeak? */
+    /* does this board (or tread) creak? */
     uint32_t key, p;
     if (stair) {
         key = _hash(0x5747u, (uint32_t)((_floor_y + 40) / 169), (uint32_t)(_cam_x > 2150));   /* the tread */
-        p = 96;                                                 /* of 256: ~37% of treads */
+        p = 64;                                                 /* of 256: a quarter of the treads */
     } else {
         const uint32_t across = (uint32_t)((_cam_x + 32768) / BOARD_W);
         const uint32_t stagger = _hash(across, 11, 0) % BOARD_L;
         const uint32_t along = (uint32_t)((_cam_z + 32768 + (int32_t)stagger) / BOARD_L);
         key = _hash(across, along, (uint32_t)(_floor_y >> 10));
-        p = 12;                                                 /* ~5% of boards in the open */
+        p = 10;                                                 /* ~4% of boards in the open */
         for (uint32_t i = 0; i < SND_NDOOR; i++) {
             const int32_t dy = snd_door[i][1] - _floor_y;
             if (dy < -600 || dy > 600) continue;
             const int32_t dx = snd_door[i][0] - _cam_x, dz = snd_door[i][2] - _cam_z;
             const int32_t d2 = (dx * dx + dz * dz) >> 10;
-            if (d2 < 1024) {                                    /* within a metre of a doorway: up to ~45% */
-                const uint32_t q = (uint32_t)(115 - (d2 * 100) / 1024);
+            if (d2 < 1024) {                                    /* within a metre of a doorway: up to ~35% */
+                const uint32_t q = (uint32_t)(90 - (d2 * 80) / 1024);
                 if (q > p) p = q;
             }
         }
     }
     if ((key & 255) >= p) return;
-    const uint32_t k = (key >> 8) % SND_SQUEAK_N;
-    const int32_t sp = 880 + (int32_t)((key >> 16) & 255);         /* its own pitch, always the same */
-    audio_play(SND_SQUEAK + k, 60 + (int32_t)((key >> 24) & 31), pan, sp, 3 + ((key >> 12) & 3));
+    const uint32_t k = (key >> 8) % SND_CREAK_N;
+    const int32_t cp = 960 + (int32_t)((key >> 16) & 127);         /* its own pitch (within 6%), always the same */
+    /* the board gives as the weight comes onto it, a moment after the heel */
+    audio_play(SND_CREAK + k, 70 + (int32_t)((key >> 24) & 31), pan, cp, 2 + ((key >> 12) & 3));
 }
 
 static void
@@ -816,12 +819,29 @@ _barks_update(void)
     }
 }
 
+/* a Look prompt plays its muttered take, then its sharp one; then it's gone */
 static void
 _look(uint32_t look)
 {
     const uint32_t take = _look_n[look] < snd_look[look][1] - 1u ? _look_n[look] : snd_look[look][1] - 1u;
     if (_look_n[look] < 255) _look_n[look]++;
     audio_bark(snd_look[look][0] + take);
+}
+
+static bool
+_look_spent(uint32_t look)
+{
+    return _look_n[look] >= 2;
+}
+
+/* snuffing the candle (0) and relighting it (1): a line the first time and the second; then he's
+ * said his piece. Not over another line. */
+static void
+_react(uint32_t which)
+{
+    static uint8_t n[2];
+    if (n[which] >= 2 || audio_bark_busy()) return;
+    audio_bark((which == 0 ? SND_REACT_SNUFF : SND_REACT_LIGHT) + n[which]++);
 }
 
 /* ---------------------------------------------------------------- camera */
@@ -1978,6 +1998,15 @@ main(void)
             if (tf == 300) audio_play(SND_STONE + 1, 256, 15, 1024, 0);
             if (tf == 360) audio_play(SND_STONE + 2, 256, 0, 1024, 0);
             if (tf == 420) audio_bark(BARK_HAT_1);
+#ifdef TEST_SND_RUN
+            /* a run of steps through every slot: pitch (TEST_SND_RUN 1) or slots alone (0) */
+            if (tf >= 500 && tf < 1100 && tf % 15 == 0) {
+                const uint32_t i = (tf - 500) / 15;
+                if (TEST_SND_RUN == 2) audio_play(SND_CREAK + i % SND_CREAK_N, 90, 0, 1024, 0);
+                else if (TEST_SND_RUN >= 3) audio_play((TEST_SND_RUN == 5 ? SND_STAIR_DOWN : TEST_SND_RUN == 6 ? SND_BOARD : SND_STAIR_UP) + i % 6, TEST_SND_RUN == 4 ? 90 : 190, 0, 1024, 0);
+                else audio_play(SND_STONE + i % 6, 150, (i & 1) ? 1 : -1, TEST_SND_RUN ? 1000 + (int32_t)((i * 7) % 47) : 1024, 0);
+            }
+#endif
         }
 #endif
         audio_update();

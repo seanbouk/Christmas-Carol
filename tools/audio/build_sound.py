@@ -1,13 +1,14 @@
 """The level's sound bank: footsteps (cut from the BBC library recordings in private/sfx/bbc, which stay
-out of git), a hollow layer under them, floorboard squeaks (synthesised), and Scrooge's barks
-(docs/audio/barks, tools/audio/barks.json).
+out of git), floorboard and tread creaks (real recordings: Freesound, CC0, in private/sfx/fs; see
+CREAKS), and Scrooge's barks (docs/audio/barks, tools/audio/barks.json). Nothing is synthesised: a
+synthetic hollow layer rang like a xylophone, and the synthetic squeaks were the likely high whine (2026-12-14).
 
     python tools/audio/build_sound.py [preview_dir]
 
 Writes saturn/level/cd/SNDRES.DAT and SOUND.DAT and saturn/level/gen/sound.h. Both files load
 into low work RAM after LEVEL.DAT, one after the other into the same place:
   - SNDRES.DAT, the resident bank: signed 8-bit PCM at 22050 Hz, copied into sound RAM at boot (footsteps by
-    surface, their hollow layers, squeaks);
+    surface, creaks);
   - SOUND.DAT, the barks (they stay): IMA ADPCM (4-bit) at 11025 Hz, decoded by the game into a looping 16-bit buffer in
     sound RAM a little ahead of the play position, so a line can be any length.
 With a preview_dir, writes WAVs of each set and a walk-through mock-up for listening.
@@ -18,7 +19,7 @@ import sys
 
 import numpy as np
 from scipy.io import wavfile
-from scipy.signal import butter, sosfilt, fftconvolve
+from scipy.signal import butter, sosfilt
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BBC = os.path.join(ROOT, "private", "sfx", "bbc")
@@ -28,7 +29,8 @@ SR = 22050                 # the resident bank
 VSR = 11025                # the barks
 SND_LWRAM_OFF = 0x68000    # SOUND.DAT's place in low work RAM (LEVEL.DAT is below it)
 SRAM_RES = 0x20000         # the resident bank's place in sound RAM (the voice ring is below it)
-RNG = np.random.default_rng(1843)
+SILENT_TAIL = 64           # zero samples after each one: a slot left playing past its sample's end
+                           # sang a tone at half its rate (Mednafen, 2026-12-14), so it loops here
 
 
 def load(path, sr):
@@ -83,60 +85,45 @@ def steps(path, n, min_gap, length, pre=0.012, skip_start=0.0, want="loud"):
     return out
 
 
-def hollow_ir(modes, decay, seconds=0.35):
-    """a cavity under boards: a few low modes ringing down"""
-    t = np.arange(int(seconds * SR)) / SR
-    ir = np.zeros_like(t)
-    for f, d in zip(modes, decay):
-        ir += np.sin(2 * np.pi * f * t + RNG.uniform(0, 6.28)) * np.exp(-t / d)
-    ir[:int(0.003 * SR)] *= np.linspace(0, 1, int(0.003 * SR))
-    return ir / np.abs(ir).sum() * 40
+# ---------------------------------------------------------------- creaks
+FS = os.path.join(ROOT, "private", "sfx", "fs")
+# Freesound, all CC0 (checked on each page 2026-12-14), the HQ previews: (sound id, author, title)
+CREAKS = [(502504, "Rudmer_Rotteveel", "Wood Creak Single V2"), (502505, "Rudmer_Rotteveel", "Wood Creak Single V1"),
+          (502511, "Rudmer_Rotteveel", "Wood Creak Single V3"), (506665, "Rudmer_Rotteveel", "Wood Creak Single V10"),
+          (802580, "qubodup", "Creaking Floorboards 08"), (502507, "Rudmer_Rotteveel", "Creaking Wood 4 Steps")]
 
 
-def hollow_layer(step_set, ir, lo=70, hi=900, n=3, length=0.26):
-    """the ring of the cavity under a step: n of them (the game picks one by the step's index)"""
+def creaks(path, most=4, longest=0.70):
+    """the creaks in a recording: stretches louder than an eighth of its peak (gaps under 80 ms
+    bridged), each from 15 ms before to 120 ms after, at most `longest` seconds, faded out"""
+    y = load(path, SR)
+    y = lp(hp(y, 140), 7000)
+    hop = 128
+    env = np.array([np.sqrt(np.mean(y[i:i + 512] ** 2)) for i in range(0, len(y) - 512, hop)])
+    on = env > env.max() / 8
+    segs, st, gap = [], None, 0
+    for i, a in enumerate(on):
+        if a:
+            if st is None: st = i
+            gap = 0
+        elif st is not None:
+            gap += 1
+            if gap * hop > 0.08 * SR:
+                segs.append((st, i - gap)); st = None
+    if st is not None: segs.append((st, len(on) - 1))
     out = []
-    for s in step_set[:n]:
-        h = fftconvolve(s, ir)[: int(length * SR)]
-        h = lp(hp(h, lo), hi)
-        fl = int(0.06 * SR)
-        h[-fl:] *= np.linspace(1, 0, fl)
-        out.append(h)
-    return out
-
-
-# ---------------------------------------------------------------- squeaks
-def squeak(seed, kind):
-    """stick-slip friction (a board on its nail, a tread on its riser): a train of pulses whose rate
-    glides and jitters, each exciting the board's resonances. kind 0: a squeak (high, short);
-    1: a groan (low, longer)"""
-    r = np.random.default_rng(seed)
-    dur = r.uniform(0.15, 0.26) if kind == 0 else r.uniform(0.30, 0.45)
-    n = int(dur * SR)
-    t = np.arange(n) / SR
-    f0 = r.uniform(330, 620) if kind == 0 else r.uniform(85, 170)
-    glide = r.uniform(-0.35, 0.45)
-    f = f0 * (1 + glide * (t / dur) + 0.04 * np.sin(2 * np.pi * r.uniform(5, 11) * t))
-    f *= 1 + 0.03 * np.cumsum(r.standard_normal(n)) / np.sqrt(n)
-    ph = np.cumsum(f / SR)
-    pulses = np.zeros(n)
-    idx = np.nonzero(np.diff(np.floor(ph)) > 0)[0]
-    pulses[idx] = r.uniform(0.5, 1.0, len(idx))
-    # the grip comes and goes
-    env = np.interp(t, np.linspace(0, dur, 7), r.uniform(0.3, 1.0, 7)) * np.minimum(1, t / 0.025) * np.minimum(1, (dur - t) / 0.06)
-    pulses *= env
-    out = np.zeros(n)
-    modes = ([r.uniform(700, 900), r.uniform(1150, 1450), r.uniform(1900, 2400), r.uniform(2800, 3300)] if kind == 0
-             else [r.uniform(220, 320), r.uniform(420, 560), r.uniform(700, 900), r.uniform(1200, 1500)])
-    from scipy.signal import lfilter
-    for i, fm in enumerate(modes):
-        q = r.uniform(18, 40)
-        w = 2 * np.pi * fm / SR
-        rr = np.exp(-w / (2 * q))
-        out += lfilter([1 - rr], [1, -2 * rr * np.cos(w), rr * rr], pulses) * (0.8 ** i)
-    out = hp(out, 120)
-    pad = np.zeros(int(0.01 * SR))
-    return np.concatenate([pad, out])
+    for (a, b) in segs:
+        o0 = max(0, a * hop - int(0.015 * SR))
+        o1 = min(len(y), min(b * hop + 512 + int(0.12 * SR), o0 + int(longest * SR)))
+        if o1 - o0 < int(0.12 * SR):
+            continue
+        c = y[o0:o1].copy()
+        fl = min(int(0.10 * SR), len(c) // 3)
+        c[-fl:] *= np.linspace(1, 0, fl) ** 2
+        c[:int(0.003 * SR)] *= np.linspace(0, 1, int(0.003 * SR))
+        out.append(c)
+    out.sort(key=lambda c: -np.abs(c).max())
+    return out[:most]
 
 
 # ---------------------------------------------------------------- IMA ADPCM
@@ -224,18 +211,12 @@ def main():
     # each step to the same peak (the game sets loudness, with a little variety of its own)
     for k, v in sets.items():
         sets[k] = [s / np.abs(s).max() * 0.95 for s in v]
-    floor_ir = hollow_ir([92, 141, 207, 288, 410], [0.055, 0.045, 0.035, 0.028, 0.02])
-    stair_ir = hollow_ir([118, 176, 243, 331, 455, 610], [0.16, 0.12, 0.09, 0.07, 0.05, 0.04], 0.5)
-    sets["hollow_board"] = hollow_layer(sets["board"], floor_ir)
-    sets["hollow_up"] = hollow_layer(sets["stair_up"], stair_ir, 80, 1200, 3, 0.36)
-    sets["hollow_down"] = hollow_layer(sets["stair_down"], stair_ir, 80, 1200, 3, 0.36)
-    for k in ("hollow_board", "hollow_up", "hollow_down"):
-        m = max(np.abs(s).max() for s in sets[k])
-        sets[k] = [s / m * 0.95 for s in sets[k]]
-    sets["squeak"] = [squeak(100 + i, 0) for i in range(5)] + [squeak(200 + i, 1) for i in range(3)]
-    sets["squeak"] = [s / np.abs(s).max() * 0.95 for s in sets["squeak"]]
+    sets["creak"] = []
+    for (sid, _who, _title) in CREAKS:
+        sets["creak"] += creaks(os.path.join(FS, f"{sid}.mp3"), 3 if sid == 502507 else 1)
+    sets["creak"] = [c / np.abs(c).max() * 0.95 for c in sets["creak"]]
 
-    order = ["stone", "board", "stair_up", "stair_down", "hollow_board", "hollow_up", "hollow_down", "squeak"]
+    order = ["stone", "board", "stair_up", "stair_down", "creak"]
     res = bytearray()
     table = []
     first = {}
@@ -246,13 +227,14 @@ def main():
             while len(res) % 2:
                 res.append(0)
             table.append((len(res), len(pcm)))
-            res += pcm
+            res += pcm + bytes(SILENT_TAIL)     # the slot loops on this silence once the sample's played
     while len(res) % 16:
         res.append(0)
     assert len(res) <= 0x80000 - SRAM_RES - 0x10000, "the resident bank leaves room for a reverb ring"
 
     # barks: auto lines, then each look line's takes
-    bark_ids = [b["id"] for b in CFG["auto"]] + [f"{l['id']}_{k}" for l in CFG["look"] for k in range(len(l["texts"]))]
+    bark_ids = ([b["id"] for b in CFG["auto"]] + [f"{l['id']}_{k}" for l in CFG["react"] for k in range(len(l["texts"]))]
+                + [f"{l['id']}_{k}" for l in CFG["look"] for k in range(len(l["texts"]))])
     btab, bdat = [], bytearray()
     for bid in bark_ids:
         x = bark(os.path.join(BARKS, bid + ".mp3"))
@@ -271,7 +253,7 @@ def main():
     L = ["/* generated by tools/audio/build_sound.py: the level's sound bank (cd/SOUND.DAT) */",
          "#ifndef SOUND_DATA_H", "#define SOUND_DATA_H",
          f"#define SND_DAT_SIZE {len(dat)}", f"#define SND_LWRAM_OFF 0x{SND_LWRAM_OFF:X}",
-         f"#define SND_RES_SIZE {len(res)}", f"#define SND_SRAM_RES 0x{SRAM_RES:X}",
+         f"#define SND_RES_SIZE {len(res)}", f"#define SND_SILENT_TAIL {SILENT_TAIL}", f"#define SND_SRAM_RES 0x{SRAM_RES:X}",
          f"#define SND_NSMP {len(table)}", f"#define SND_NBARK {len(btab)}"]
     for k in order:
         L.append(f"#define SND_{k.upper()} {first[k]}")
@@ -281,9 +263,9 @@ def main():
     L.append("/* barks: byte offset in SOUND.DAT, samples (IMA ADPCM, 11025 Hz) */")
     L.append("static const uint32_t snd_bark[SND_NBARK][2] = { " + ", ".join(f"{{ {o}, {n} }}" for o, n in btab) + " };")
     L.append("enum { " + ", ".join(f"BARK_{b.upper()} = {i}" for i, b in enumerate(bark_ids)) + " };")
-    # automatic barks: kind (0 start, 1 walked, 2 box, 3 room, 4 all three rooms seen, 5 sit), box in game
+    # automatic barks: kind (0 start, 1 walked, 2 box, 3 room, 4 all three rooms seen, 5 the fire lit), box in game
     # coordinates (Q10: x, y up, z = -map y; min, max), room
-    kinds = {"start": 0, "walked": 1, "box": 2, "room": 3, "rooms_seen": 4, "sit": 5}
+    kinds = {"start": 0, "walked": 1, "box": 2, "room": 3, "rooms_seen": 4, "fire": 5}
     L.append("typedef struct { uint8_t bark, kind, room; int32_t v; int16_t lo[3], hi[3]; } snd_auto_t;")
     rows = []
     for i, a in enumerate(CFG["auto"]):
@@ -297,14 +279,18 @@ def main():
     L += rows
     L.append("};")
     # look lines: their first take (the muttered one) and the number of takes
-    look_first, n = [], len(CFG["auto"])
+    n = len(CFG["auto"])
+    for l in CFG["react"]:
+        L.append(f"#define SND_REACT_{l['id'].upper()} {n}   /* {len(l['texts'])} takes */")
+        n += len(l["texts"])
+    look_first = []
     for l in CFG["look"]:
         look_first.append((n, len(l["texts"])))
         n += len(l["texts"])
     L.append(f"#define SND_NLOOK {len(look_first)}")
     L.append("static const uint8_t snd_look[SND_NLOOK][2] = { " + ", ".join(f"{{ {a}, {b} }}" for a, b in look_first) + " };")
     # rooms' insides (map metres -> Q10 game x, z): how far you are from a wall (floorboards ring
-    # hollow out in the open, dull by a wall); board direction; doorways (worn, squeakier boards)
+    # deeper out in the open, dull by a wall); doorways (worn boards, creakier)
     ROOMS_IN = [(0.225, 0.225, 2.925, 4.825), (0.225, 4.975, 3.925, 10.375), (0.225, 4.975, 3.925, 10.375),
                 (0.225, 4.975, 3.925, 10.375), (0.225, 2.975, 2.325, 4.825), (0.225, 0.225, 2.325, 2.825),
                 (2.475, 0.225, 7.775, 4.825), (4.075, 4.975, 7.775, 10.375)]
@@ -331,23 +317,23 @@ def main():
             gap = np.zeros(int(0.25 * SR))
             y = np.concatenate([np.concatenate([s, gap]) for s in sets[k]])
             wavfile.write(os.path.join(preview, k + ".wav"), SR, (y * 32767 * 0.9).astype(np.int16))
-        # a walk: stone, then boards mid-room with hollow, then up the stairs with a squeak
+        # a walk: stone, then boards, then up the stairs with creaks
         walk = np.zeros(int(18 * SR))
         t = 0.3
         for i in range(6):
             s = sets["stone"][i % 6]
             o = int(t * SR); walk[o:o + len(s)] += s * 0.6; t += 0.7
         for i in range(8):
-            s, h = sets["board"][i % 6], sets["hollow_board"][i % 3]
-            o = int(t * SR); walk[o:o + len(s)] += s * 0.55; walk[o:o + len(h)] += h * 0.25 * (i / 7)
+            s = sets["board"][i % 6]
+            o = int(t * SR); walk[o:o + len(s)] += s * 0.55
             if i == 4:
-                q_ = sets["squeak"][1]; o2 = o + int(0.07 * SR); walk[o2:o2 + len(q_)] += q_ * 0.3
+                q_ = sets["creak"][1]; o2 = o + int(0.07 * SR); walk[o2:o2 + len(q_)] += q_ * 0.3
             t += 0.62
         for i in range(8):
-            s, h = sets["stair_up"][i % 6], sets["hollow_up"][i % 3]
-            o = int(t * SR); walk[o:o + len(s)] += s * 0.6; walk[o:o + len(h)] += h * 0.3
+            s = sets["stair_up"][i % 6]
+            o = int(t * SR); walk[o:o + len(s)] += s * 0.6
             if i in (2, 5):
-                q_ = sets["squeak"][5 + i % 3]; o2 = o + int(0.09 * SR); walk[o2:o2 + len(q_)] += q_ * 0.3
+                q_ = sets["creak"][(5 + i) % len(sets["creak"])]; o2 = o + int(0.09 * SR); walk[o2:o2 + len(q_)] += q_ * 0.3
             t += 0.8
         walk = walk / np.abs(walk).max() * 0.9
         wavfile.write(os.path.join(preview, "walk_mockup.wav"), SR, (walk * 32767).astype(np.int16))

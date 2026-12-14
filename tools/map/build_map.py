@@ -508,7 +508,7 @@ box("Stair hall roof slab", 0.0, 4.9, S1, 4.0, BACK, S1 + 0.3, M["structure"], C
 
 def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, ceil_coll,
                 panel_mat=None, openings=None, dado=0.95, skirt=0.18, cornice=0.12, floor=True, ceiling=True,
-                trim_holes=None, breasts=None, floor_holes=()):
+                trim_holes=None, breasts=None, floor_holes=(), ceiling_holes=()):
     """Walls run the full height, floor to ceiling, behind the skirting, dado rail and cornice (the
     room is whole without its trim). Trim floats GAP off the wall. In a concave corner the trim on
     the walls along y (W, E) runs to the other wall's finish and the trim on the walls along x
@@ -590,8 +590,10 @@ def room_finish(name, x0, y0, x1, y1, z0, z1, wall_mat, collection, floor_mat, c
     if floor:    # floor_holes (x0, x1, y0, y1): hearths, the foot of a chimney breast
         for i, (a, c, b, d) in enumerate(cut([(x0, y0, x1, y1)], [(h[0], h[1], h[2], h[3]) for h in floor_holes])):
             plane(f"{name} floor{'' if i == 0 else f' {i}'}", "z", z0 + e, a, b, c, d, +1, floor_mat, collection)
-    if ceiling:
-        plane(f"{name} ceiling", "z", z1 - e, x0, x1, y0, y1, -1, M["ceiling"], ceil_coll)
+    if ceiling:  # ceiling_holes (x0, x1, y0, y1): the top of a chimney breast (the ceiling over it
+        # sorted against the breast's faces and showed through them, jagged, on the Saturn)
+        for i, (a, c, b, d) in enumerate(cut([(x0, y0, x1, y1)], [(h[0], h[1], h[2], h[3]) for h in ceiling_holes])):
+            plane(f"{name} ceiling{'' if i == 0 else f' {i}'}", "z", z1 - e, a, b, c, d, -1, M["ceiling"], ceil_coll)
 
 
 # chimney breasts (part of their rooms' finishes): the sitting-room's on the right party wall, the
@@ -638,14 +640,16 @@ room_finish("Lumber-room", 0.225, 0.225, 2.325, 2.825, F0, F1, M["lime"], C_LUMB
             panel_mat=None, dado=0, openings={"S": [WIN_F(BAYS[0])], "N": [LUMBER_DOOR]},
             breasts={"W": [(lby0, lby1, 0.32, [(loy0, loy1, F0, loz)] if TRIM else [(lby0 - 0.01, lby1 + 0.01, F0 - 1.0, LSURR_TOP)],
                             [(loy0 - 0.14, loy1 + 0.14, F0 - 1.0, loz + 0.15)])]},
-            floor_holes=() if TRIM else [(LX, LX + 0.62, lby0 - E, lby1 + E)])
+            floor_holes=() if TRIM else [(LX, LX + 0.62, lby0 - E, lby1 + E)],
+            ceiling_holes=[(LX, LX + 0.32, lby0, lby1)])
 room_finish("Sitting-room", 2.475, 0.225, 7.775, 4.825, F0, F1, M["wp_sitting"], C_SIT, M["boards"], C_CEIL_F,
             panel_mat=M["panel"],
             openings={"S": [WIN_F(b) for b in BAYS[1:]], "W": [SIT_DOOR], "N": [BED_DOOR]},
             # the trim stops at the stone surround and runs under the mantel shelf
             breasts={"E": [(FY0, FY1, 0.45, [(OY0, OY1, F0, OZ1)] if TRIM else [(FY0 - 0.01, FY1 + 0.01, F0 - 1.0, SHELF_TOP)],
                             [(OY0 - 0.24, OY1 + 0.24, F0 - 1.0, OZ1 + 0.31)])]},
-            floor_holes=() if TRIM else [(BX - 0.45, FX, FY0 - E, FY1 + E)])
+            floor_holes=() if TRIM else [(BX - 0.45, FX, FY0 - E, FY1 + E)],
+            ceiling_holes=[(BX, FX, FY0, FY1)])
 room_finish("Bedroom", 4.075, 4.975, 7.775, BACK_IN, F0, F1, M["wp_bed"], C_BED, M["boards"], C_CEIL_F,
             panel_mat=None, openings={"S": [BED_DOOR], "N": [BED_WIN]},
             # the dado rail stops at the dressing-gown's sides (it hangs over it; a sprite can't sort
@@ -1056,9 +1060,9 @@ for k, (s_, w_) in enumerate(((6, 0.22), (7, 0.12))):
 # ------------------------------------------------------------------ sitting-room fireplace (right party wall)
 cs = C_SIT
 # the breast is masonry around a real fire opening (the firebox sits inside it)
-box("Chimney breast (left of opening)", BX, FY0, F0, FX, OY0, F1, M["structure"], cs)
-box("Chimney breast (right of opening)", BX, OY1, F0, FX, FY1, F1, M["structure"], cs)
-box("Chimney breast (over the opening)", BX, OY0, OZ1, FX, OY1, F1, M["structure"], cs)
+box("Chimney breast (left of opening)", BX, FY0, F0, FX, OY0, F1 - E, M["structure"], cs)
+box("Chimney breast (right of opening)", BX, OY1, F0, FX, FY1, F1 - E, M["structure"], cs)
+box("Chimney breast (over the opening)", BX, OY0, OZ1, FX, OY1, F1 - E, M["structure"], cs)
 box("Firebox back", FX - 0.08, OY0, F0, FX, OY1, OZ1, M["structure"], cs)
 # (the breast's paper, panelling and trim are part of the sitting-room's finish)
 # Portland stone bolection surround and mantel
@@ -1352,13 +1356,14 @@ plane("Closet top", "z", _ct, 4.075 + E, _cx1, _cy0, BACK_IN - E, +1, M["door"],
 plane("Closet side", "y", _cy0, 4.075 + E, _cx1, F0, _ct, -1, M["door"], C_BED)
 plane("Closet door", "x", _cx1, _cy0, BACK_IN - E, F0, _ct, +1, M["door"], C_BED)
 KNOBS.append(dict(door="Closet door", at=[_cx1, _cy0 + 0.09, F0 + 1.10]))
-# a washstand against the same wall: jug and basin on it (a billboard, level.json), a towel on its rail
-# (an inch off the wall: its back edge and the jug fought the wall's faces)
-_ws = [(4.10, 7.55, F0 + 0.78, 4.575, 8.25, F0 + 0.82, M["mahog"])]
-for (lx, ly) in ((4.125, 7.58), (4.525, 7.58), (4.125, 8.20), (4.525, 8.20)):
+# a washstand against the far (east) wall, between the bedside table and the corner by Belle's
+# portrait: jug and basin on it (a billboard, level.json), a towel on its rail facing the room
+# (an inch off the wall; by the closet its jug showed through the wall to the landing)
+_ws = [(7.275, 6.45, F0 + 0.78, 7.75, 7.15, F0 + 0.82, M["mahog"])]
+for (lx, ly) in ((7.30, 6.48), (7.725, 6.48), (7.30, 7.12), (7.725, 7.12)):
     _ws.append((lx - 0.02, ly - 0.02, F0, lx + 0.02, ly + 0.02, F0 + 0.78, M["mahog"]))
 solid("Washstand", _ws, C_BED)
-plane("Towel sprite", "x", 4.575 + 0.012, 7.62, 7.90, F0 + 0.50, F0 + 0.80, +1, M["prop_towel"], C_BED)
+plane("Towel sprite", "x", 7.275 - 0.012, 6.70, 6.98, F0 + 0.50, F0 + 0.80, -1, M["prop_towel"], C_BED)
 # the bedside table at the bed's head, his repeater on it
 solid("Bedside table", [(7.25, 7.28, F0 + 0.68, 7.65, 7.66, F0 + 0.71, M["mahog"]),
                         (7.28, 7.31, F0, 7.62, 7.63, F0 + 0.68, M["mahog"])], C_BED)
@@ -1377,9 +1382,9 @@ plane("Dressing-gown sprite", "x", 4.075 + E + (0.06 if TRIM else 0.02), 6.02 - 
 # here, the worn shoes are pushed under it, the fish-baskets are stacked in a corner "in case".
 # Shutters closed. The one unheated room on the route.
 cl = C_LUMBER
-box("Lumber-room chimney breast (left of grate)", LX, lby0, F0, LX + 0.32, loy0, F1, M["structure"], cl)
-box("Lumber-room chimney breast (right of grate)", LX, loy1, F0, LX + 0.32, lby1, F1, M["structure"], cl)
-box("Lumber-room chimney breast (over the grate)", LX, loy0, loz, LX + 0.32, loy1, F1, M["structure"], cl)
+box("Lumber-room chimney breast (left of grate)", LX, lby0, F0, LX + 0.32, loy0, F1 - E, M["structure"], cl)
+box("Lumber-room chimney breast (right of grate)", LX, loy1, F0, LX + 0.32, lby1, F1 - E, M["structure"], cl)
+box("Lumber-room chimney breast (over the grate)", LX, loy0, loz, LX + 0.32, loy1, F1 - E, M["structure"], cl)
 box("Lumber-room firebox back", LX, loy0, F0, LX + 0.06, loy1, loz, M["coal"], cl)
 # (the breast's limewash and skirting are part of the lumber-room's finish)
 for yy, sg in ((loy0 + 0.001, +1), (loy1 - 0.001, -1)):

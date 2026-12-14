@@ -4,7 +4,8 @@
  *   0x00000-0x1FFFF  the voice ring: 65536 16-bit samples at 11025 Hz (5.9 s), played by slot 0 on
  *                    a loop; the line is decoded from IMA ADPCM (low work RAM) a little ahead of
  *                    where it's playing, so a line can be any length
- *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, squeaks)
+ *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, creaks)
+ *   0x78000-0x7BFFF  the effects DSP's ring (idle: see audio_hw_init)
  * Slots 1..AUDIO_SLOTS-1 play effects, round robin, the oldest taken when all are busy. */
 #include <yaul.h>
 
@@ -52,10 +53,19 @@ void
 audio_hw_init(void)
 {
     scsp_init();
+    /* every slot off and cleared (the BIOS left its own settings: a slot's EFSDL also mixes in a
+     * DSP output) */
     for (uint8_t s = 0; s < SCSP_SLOT_COUNT; s++) {
-        scsp_slot_word_set(s, SCSP_SLOT_WORD_KYONEX, 0);
+        for (uint8_t w = 0; w < SCSP_SLOT_WORD_COUNT; w++) scsp_slot_word_set(s, w, 0);
     }
     scsp_slot_kyonex_execute();
+    /* Stop the effects DSP. Halting the sound CPU leaves it running the BIOS's program (the boot
+     * jingle's reverb), which went on writing its echo ring over sound RAM 0x30000-0x3FFFF: the
+     * board and stair samples stored there came out as a held level and a high whine. An empty
+     * program writes nothing; the ring goes to the top of sound RAM (16 KiB, kept free). */
+    volatile uint16_t * const dsp = (volatile uint16_t *)0x25B00700UL;   /* COEF, MADRS, then MPRO */
+    for (uint32_t i = 0; i < (0x0C00 - 0x0700) / 2; i++) dsp[i] = 0;
+    scsp_rbl_rbp_set(scsp_rbl_rbp_pack(0, 0x78000));
     scsp_mvol_set(scsp_mvol_pack(true, false, 15));
 }
 
@@ -123,7 +133,7 @@ _dipan(int32_t pan)
 }
 
 static void
-_slot_start(uint8_t slot, uint32_t sa, bool pcm8, bool loop, uint16_t lea, uint16_t octfns, uint8_t tl, uint8_t dipan)
+_slot_start(uint8_t slot, uint32_t sa, bool pcm8, bool loop, uint16_t lsa, uint16_t lea, uint16_t octfns, uint8_t tl, uint8_t dipan)
 {
     scsp_slot_kyonb_set(slot, false);
     scsp_slot_kyonex_execute();
@@ -135,7 +145,7 @@ _slot_start(uint8_t slot, uint32_t sa, bool pcm8, bool loop, uint16_t lea, uint1
     r.pcm8b = pcm8 ? 1 : 0;
     r.sa_high = (sa >> 16) & 0xF;
     r.sa = sa & 0xFFFF;
-    r.lsa = 0;
+    r.lsa = lsa;
     r.lea = lea;
     r.ar = 31;
     r.d1r = 0;
@@ -178,7 +188,9 @@ _play_now(uint32_t smp, int32_t vol, int32_t pan, int32_t pitch)
     _slot_next = slot % (AUDIO_SLOTS - 1) + 1;
     const uint32_t len = snd_smp[smp][1];
     _slot_end[slot] = _vb + (uint32_t)(((uint64_t)len * 60 * 1024) / (22050u * (uint32_t)pitch)) + 2;
-    _slot_start(slot, SND_SRAM_RES + snd_smp[smp][0], true, false, (uint16_t)(len - 1),
+    /* once through, then round and round the silence after it (a slot left to run off the end
+     * of a one-shot sample sang a tone at half its sample rate, the high whine on the stairs) */
+    _slot_start(slot, SND_SRAM_RES + snd_smp[smp][0], true, true, (uint16_t)len, (uint16_t)(len + SND_SILENT_TAIL - 1),
                 _oct_fns(22050, pitch), snd_tl[vol], _dipan(pan));
 }
 
@@ -211,10 +223,15 @@ audio_play_at(uint32_t smp, int32_t vol, int32_t pitch, int32_t x, int32_t y, in
     const uint32_t d = _isqrt((uint32_t)((dx * dx + dy * dy + dz * dz) >> 4)) << 2;   /* Q10 */
     /* full within a metre, then falling as 1/d */
     const int32_t v = d <= 1024 ? vol : (int32_t)(((int64_t)vol * 1024) / (int32_t)d);
-    /* the camera's right is (c, -s) in (x, z) (yaw 0 looks along -z): pan by the sine of the bearing */
+    /* the camera's right is (c, -s) in (x, z) (yaw 0 looks along -z): pan by the sine of the
+     * bearing, by the constant-power law (the far side down 20 log tan, 3 dB a DIPAN step): ahead
+     * is centred, 30 degrees off is 8 dB down on the far side, straight to one side is that side only */
+    static const uint8_t law[17] = { 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 4, 5, 6, 7, 9, 15 };
     const int32_t side = (int32_t)(((int64_t)dx * c - (int64_t)dz * s) >> 14);
     const int32_t hd = (int32_t)_isqrt((uint32_t)((dx * dx + dz * dz) >> 4)) << 2;
-    const int32_t pan = hd > 0 ? (side * 10) / hd : 0;      /* at most 10 steps (30 dB) off one side */
+    int32_t k = hd > 0 ? ((side < 0 ? -side : side) * 16) / hd : 0;
+    if (k > 16) k = 16;
+    const int32_t pan = side < 0 ? -(int32_t)law[k] : (int32_t)law[k];
     _play_now(smp, v, pan, pitch);
 }
 
@@ -283,7 +300,7 @@ audio_update(void)
     if (_v_src == NULL) return;
     if (!_v_on) {
         _voice_fill(VOICE_START);
-        _slot_start(VOICE_SLOT, 0, false, true, (uint16_t)(VOICE_RING - 1), _oct_fns(11025, 1024), snd_tl[256], 0);
+        _slot_start(VOICE_SLOT, 0, false, true, 0, (uint16_t)(VOICE_RING - 1), _oct_fns(11025, 1024), snd_tl[256], 0);
         _v_t0 = _vb;
         _v_on = true;
         return;

@@ -26,7 +26,7 @@ head (the gruel is for it), so a sniff or a snuffle works as a bark on its own a
 | Into the lumber-room | "Lumber-room. As usual." | [narration] *Lumber-room as usual.* |
 | All three rooms seen | "All as they should be." | [narration] |
 | Back in the sitting-room after the tour (the cue to lock up) | "Locked. ...Double-locked." | [narration] *locked himself in; double-locked himself in, which was not his custom* |
-| Sitting down by the fire (before the tiles) | "A very low fire. On such a bitter night." | [narration] *It was a very low fire indeed; nothing on such a bitter night.* |
+| Lighting the fire | "A very low fire. On such a bitter night." | [narration] *It was a very low fire indeed; nothing on such a bitter night.* |
 
 Room names alone sound clipped and businesslike: that's him counting, not exploring. If that feels thin,
 drop them and keep "Lumber-room. As usual." and "All as they should be."
