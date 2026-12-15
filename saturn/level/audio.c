@@ -2,14 +2,17 @@
  *
  * Sound RAM (512 KiB, the SCSP's):
  *   0x00000-0x1FFFF  the voice ring: 65536 16-bit samples at 11025 Hz (5.9 s), played by slot 0 on
- *                    a loop; the line is decoded from IMA ADPCM (low work RAM) a little ahead of
- *                    where it's playing, so a line can be any length
+ *                    a loop; the line is decoded from IMA ADPCM a little ahead of where it's playing
+ *   (low work RAM, from SND_LWRAM_OFF: the line being spoken, read off the disc as it's asked for. The
+ *   drive gives ~27 times what a line needs, so it plays once its first 1.5 s are in, ~0.2-0.4 s after)
  *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, creaks)
  *   0x78000-0x7BFFF  the effects DSP's ring (idle: see audio_hw_init)
  * Slots 1..AUDIO_SLOTS-1 play effects, round robin, the oldest taken when all are busy. */
 #include <yaul.h>
 
 #include <string.h>
+
+#include <cd-block/cmd.h>
 
 #include "audio.h"
 #include "sound.h"                  /* tools/audio/build_sound.py */
@@ -19,6 +22,10 @@
 #define VOICE_RING 65536u           /* samples */
 #define VOICE_AHEAD 6144u           /* decoded this far ahead of the play position (~0.56 s) */
 #define VOICE_START 3072u           /* decoded before the line starts */
+#define SECTOR 2048u
+#define SECTOR_SMP (SECTOR * 2u)    /* samples in a sector of ADPCM */
+#define LEAD_SECTORS 4u             /* read before the line starts (1.5 s) */
+#define SECTORS_A_FRAME 4u          /* most moved out of the CD block a frame (the drive gives ~2.5) */
 #define AUDIO_SLOTS 24
 #define DELAYED_MAX 8
 /* DIPAN's side bit: set, the level falls on the left (the sound moves right). Checked against
@@ -26,7 +33,8 @@
 #define PAN_SIDE_RIGHT 0x10
 
 static volatile uint32_t _vb;       /* vblanks since boot */
-static const uint8_t *_barks;       /* SOUND.DAT in low work RAM */
+static uint8_t *_vbuf;              /* the line being spoken, read into low work RAM */
+static uint32_t _dat_fad;           /* SOUND.DAT on the disc */
 
 static uint32_t _slot_end[AUDIO_SLOTS];   /* vblank each effect slot is free again */
 static uint32_t _slot_next = 1;
@@ -40,6 +48,10 @@ static bool _v_on;
 static uint32_t _v_n, _v_wr, _v_t0;       /* its samples; decoded so far; the vblank it started */
 static const uint8_t *_v_src;
 static int32_t _v_pred, _v_idx;
+/* its reading: sectors of it in the buffer, of how many; the disc read under way (sectors still to
+ * come); the line asked for next, held till that read's done (so no old sector lands in a new line) */
+static uint32_t _v_got, _v_nsec, _cd_left;
+static int32_t _v_next = -1;
 
 static const int16_t _ima_step[89] = {
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88,
@@ -75,17 +87,23 @@ audio_vblank(void)
     _vb++;
 }
 
-static bool
-_cd_read(const cdfs_filelist_t *fl, const char *name, uint32_t len, void *dst, uint32_t want)
+static const cdfs_filelist_entry_t *
+_cd_find(const cdfs_filelist_t *fl, const char *name, uint32_t len, uint32_t want)
 {
     for (uint32_t i = 0; i < fl->entries_count; i++) {
         if (memcmp(fl->entries[i].name, name, len) != 0) continue;
-        const cdfs_filelist_entry_t *e = &fl->entries[i];
-        if (e->size < want) return false;
-        const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
-        return cd_block_sectors_read(e->starting_fad, dst, sectors * CDFS_SECTOR_SIZE) == 0;
+        return fl->entries[i].size < want ? NULL : &fl->entries[i];
     }
-    return false;
+    return NULL;
+}
+
+static bool
+_cd_read(const cdfs_filelist_t *fl, const char *name, uint32_t len, void *dst, uint32_t want)
+{
+    const cdfs_filelist_entry_t *e = _cd_find(fl, name, len, want);
+    if (e == NULL) return false;
+    const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
+    return cd_block_sectors_read(e->starting_fad, dst, sectors * CDFS_SECTOR_SIZE) == 0;
 }
 
 bool
@@ -104,8 +122,10 @@ audio_load(void *lwram_base)
     for (uint32_t i = 0; i < SND_RES_SIZE / 2; i++) d[i] = s[i];
     volatile uint16_t * const ring = (volatile uint16_t *)SRAM(0);
     for (uint32_t i = 0; i < VOICE_RING; i++) ring[i] = 0;
-    if (!_cd_read(&filelist, "SOUND.DAT", 9, stage, SND_DAT_SIZE)) return false;
-    _barks = stage;
+    const cdfs_filelist_entry_t *e = _cd_find(&filelist, "SOUND.DAT", 9, SND_DAT_SIZE);
+    if (e == NULL) return false;
+    _dat_fad = e->starting_fad;
+    _vbuf = stage;                  /* the bank's been copied out: the lines are read over it */
     return true;
 }
 
@@ -235,24 +255,51 @@ audio_play_at(uint32_t smp, int32_t vol, int32_t pitch, int32_t x, int32_t y, in
     _play_now(smp, v, pan, pitch);
 }
 
+/* the line's sectors off the disc into the buffer (the CD block's partition 0, as
+ * cd_block_sectors_read uses it). Only called with no read under way. */
+static bool
+_cd_start(uint32_t bark)
+{
+    const uint32_t nsec = ((snd_bark[bark][1] + 1) / 2 + SECTOR - 1) / SECTOR;
+    if (cd_block_cmd_selector_reset(0, 0) != 0) return false;
+    if (cd_block_cmd_cd_dev_connection_set(0) != 0) return false;
+    if (cd_block_cmd_disk_play(0, _dat_fad + snd_bark[bark][0] / SECTOR, (int32_t)nsec) != 0) return false;
+    _cd_left = nsec;
+    return true;
+}
+
+/* sectors that have come in, a few a frame: into the line's buffer, or dropped if the line's been
+ * replaced (its read still has to finish) */
+static void
+_cd_drain(void)
+{
+    if (_cd_left == 0) return;
+    uint32_t n = (uint32_t)cd_block_cmd_sector_number_get(0);
+    if (n == 0) return;
+    if (n > SECTORS_A_FRAME) n = SECTORS_A_FRAME;
+    if (n > _cd_left) n = _cd_left;
+    const bool keep = _v_next < 0 && _v_src != NULL;
+    uint8_t * const dst = _vbuf + (keep ? _v_got * SECTOR : 0);
+    if (cd_block_transfer_data(0, 0, dst, n * SECTOR) != 0) return;
+    _cd_left -= n;
+    if (keep) _v_got += n;
+}
+
 void
 audio_bark(uint32_t bark)
 {
-    if (_barks == NULL || bark >= SND_NBARK) return;
-    _v_src = _barks + snd_bark[bark][0];
-    _v_n = snd_bark[bark][1];
-    _v_wr = 0;
-    _v_pred = 0;
-    _v_idx = 0;
-    _v_on = false;
+    if (_vbuf == NULL || bark >= SND_NBARK) return;
     scsp_slot_kyonb_set(VOICE_SLOT, false);
     scsp_slot_kyonex_execute();
+    _v_on = false;
+    _v_src = NULL;
+    _v_next = (int32_t)bark;        /* started by audio_update once the disc is free */
 }
 
 bool
 audio_bark_busy(void)
 {
-    return _v_src != NULL;
+    return _v_src != NULL || _v_next >= 0;
 }
 
 /* decode the line up to sample `to` (or its end, then silence) into the ring */
@@ -297,8 +344,21 @@ audio_update(void)
             _delayed[i] = _delayed[--_ndelayed];
         } else i++;
     }
+    _cd_drain();
+    if (_v_next >= 0 && _cd_left == 0 && _cd_start((uint32_t)_v_next)) {
+        const uint32_t bark = (uint32_t)_v_next;
+        _v_next = -1;
+        _v_src = _vbuf;
+        _v_n = snd_bark[bark][1];
+        _v_nsec = _cd_left;
+        _v_got = 0;
+        _v_wr = 0;
+        _v_pred = 0;
+        _v_idx = 0;
+    }
     if (_v_src == NULL) return;
     if (!_v_on) {
+        if (_v_got < _v_nsec && _v_got < LEAD_SECTORS) return;     /* still coming off the disc */
         _voice_fill(VOICE_START);
         _slot_start(VOICE_SLOT, 0, false, true, 0, (uint16_t)(VOICE_RING - 1), _oct_fns(11025, 1024), snd_tl[256], 0);
         _v_t0 = _vb;
@@ -316,5 +376,6 @@ audio_update(void)
     }
     uint32_t to = played + VOICE_AHEAD;
     if (to > _v_n + VOICE_AHEAD) to = _v_n + VOICE_AHEAD;     /* silence after the end, till key-off */
+    if (_v_got < _v_nsec && to > _v_got * SECTOR_SMP) to = _v_got * SECTOR_SMP;   /* only what's in */
     if (to > _v_wr) _voice_fill(to);
 }

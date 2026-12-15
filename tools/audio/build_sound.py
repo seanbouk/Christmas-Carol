@@ -5,12 +5,12 @@ synthetic hollow layer rang like a xylophone, and the synthetic squeaks were the
 
     python tools/audio/build_sound.py [preview_dir]
 
-Writes saturn/level/cd/SNDRES.DAT and SOUND.DAT and saturn/level/gen/sound.h. Both files load
-into low work RAM after LEVEL.DAT, one after the other into the same place:
-  - SNDRES.DAT, the resident bank: signed 8-bit PCM at 22050 Hz, copied into sound RAM at boot (footsteps by
-    surface, creaks);
-  - SOUND.DAT, the barks (they stay): IMA ADPCM (4-bit) at 11025 Hz, decoded by the game into a looping 16-bit buffer in
-    sound RAM a little ahead of the play position, so a line can be any length.
+Writes saturn/level/cd/SNDRES.DAT and SOUND.DAT and saturn/level/gen/sound.h:
+  - SNDRES.DAT, the resident bank: signed 8-bit PCM at 22050 Hz, loaded through low work RAM (after LEVEL.DAT)
+    into sound RAM at boot (footsteps by surface, creaks);
+  - SOUND.DAT, the lines: IMA ADPCM (4-bit) at 11025 Hz, each starting on a CD sector. It stays on the disc:
+    a line is read when it's spoken into the same place in low work RAM (the longest must fit), and decoded
+    from there into a looping 16-bit buffer in sound RAM a little ahead of the play position.
 With a preview_dir, writes WAVs of each set and a walk-through mock-up for listening.
 """
 import json
@@ -27,7 +27,8 @@ BARKS = os.path.join(ROOT, "docs", "audio", "barks")
 CFG = json.load(open(os.path.join(ROOT, "tools", "audio", "barks.json"), encoding="utf-8"))
 SR = 22050                 # the resident bank
 VSR = 11025                # the barks
-SND_LWRAM_OFF = 0x68000    # SOUND.DAT's place in low work RAM (LEVEL.DAT is below it)
+SND_LWRAM_OFF = 0x68000    # where SNDRES.DAT passes through and the line being spoken is read to (LEVEL.DAT is below it)
+SECTOR = 2048              # each line starts on a CD sector of SOUND.DAT
 SRAM_RES = 0x20000         # the resident bank's place in sound RAM (the voice ring is below it)
 SILENT_TAIL = 64           # zero samples after each one: a slot left playing past its sample's end
                            # sang a tone at half its rate (Mednafen, 2026-12-14), so it loops here
@@ -241,7 +242,7 @@ def main():
         a = ima_encode(x)
         btab.append((len(bdat), len(x)))
         bdat += a
-        while len(bdat) % 4:
+        while len(bdat) % SECTOR:
             bdat.append(0)
     dat = bytes(bdat)
     cd = os.path.join(ROOT, "saturn", "level", "cd")
@@ -260,7 +261,7 @@ def main():
         L.append(f"#define SND_{k.upper()}_N {len(sets[k])}")
     L.append("/* resident samples: byte offset in the bank (and in sound RAM from SND_SRAM_RES), length (8-bit, 22050 Hz) */")
     L.append("static const uint32_t snd_smp[SND_NSMP][2] = { " + ", ".join(f"{{ {o}, {n} }}" for o, n in table) + " };")
-    L.append("/* barks: byte offset in SOUND.DAT, samples (IMA ADPCM, 11025 Hz) */")
+    L.append("/* barks: byte offset in SOUND.DAT (a whole number of sectors), samples (IMA ADPCM, 11025 Hz) */")
     L.append("static const uint32_t snd_bark[SND_NBARK][2] = { " + ", ".join(f"{{ {o}, {n} }}" for o, n in btab) + " };")
     L.append("enum { " + ", ".join(f"BARK_{b.upper()} = {i}" for i, b in enumerate(bark_ids)) + " };")
     # automatic barks: kind (0 start, 1 walked, 2 box, 3 room, 4 all three rooms seen, 5 the fire lit), box in game
@@ -309,7 +310,9 @@ def main():
     open(out, "w", newline="\n").write("\n".join(L) + "\n")
     print(f"sound: resident {len(res) // 1024} KiB ({len(table)} samples), barks {len(bdat) // 1024} KiB "
           f"({len(btab)} lines, {sum(n for _, n in btab) / VSR:.0f} s); SOUND.DAT {len(dat) // 1024} KiB -> {out}")
-    assert SND_LWRAM_OFF + len(dat) <= 0x100000, f"SOUND.DAT does not fit in low work RAM ({len(dat)})"
+    longest = max((n + 1) // 2 for _, n in btab)
+    assert SND_LWRAM_OFF + longest + SECTOR <= 0x100000, f"the longest line does not fit in low work RAM ({longest})"
+    assert SND_LWRAM_OFF + len(res) <= 0x100000
 
     if preview:
         os.makedirs(preview, exist_ok=True)

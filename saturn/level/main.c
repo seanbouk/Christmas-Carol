@@ -576,7 +576,8 @@ _prompt_update(uint32_t dt)
         int64_t bf2 = 0, bd2 = 1;              /* the best so far: fwd^2 / d^2 (the most central) */
         for (uint32_t i = 0; i < PR_NIA; i++) {
             const pr_ia_t *a = &pr_ia[i];
-            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit) || (a->look != 255 && _look_spent(a->look))) continue;
+            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit) || (a->look != 255 && _look_spent(a->look))
+                || !(a->rooms & (1u << level_wp_room[_wp]))) continue;     /* not through a wall */
             const int32_t dx = a->x - _cam_x, dz = a->z - _cam_z, dy = a->y - _cam_y;
             if (dy < -2048 || dy > 1024) continue;                  /* another floor */
             const int32_t d2 = (dx * dx + dz * dz) >> 10;            /* Q10 */

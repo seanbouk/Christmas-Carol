@@ -8,7 +8,13 @@
   - 0x00000–0x1FFFF: the voice ring. 64 K samples at 11025 Hz, 16-bit, played on a loop by slot 0.
   - 0x20000–: the resident bank, 262 KiB of signed 8-bit at 22050 Hz (footsteps, creaks). Each sample is followed by 64 zeros; a slot plays its sample once, then loops on the zeros.
   - 0x78000–0x7BFFF: the DSP's ring (idle). The top 64 KiB is kept free for reverb.
-- **Lines** are IMA ADPCM, 4-bit at 11025 Hz: 95 s of barks take 511 KiB of low work RAM (`cd/SOUND.DAT`). They're decoded into the ring about 0.5 s ahead of where it's playing, so a line can be any length. That includes Marley's long speeches, once they're in.
+- **Lines stream from the disc** (2026-12-15). They're IMA ADPCM, 4-bit at 11025 Hz (5.5 KB a second), in `cd/SOUND.DAT`, each starting on a sector. Nothing of them is held in memory between lines, so there's no limit on how many: Marley's scene (about 8 minutes) fits as easily as a bark.
+  - When a line is asked for, the CD block reads its sectors (partition 0, as `cd_block_sectors_read` uses it) into low work RAM at 0x68000, up to four sectors a frame without waiting. The drive gives about 27 times what a line needs.
+  - It starts once 1.5 s of it is in (or all of it), and is decoded into the ring about 0.5 s ahead of where it's playing, never past what's arrived.
+  - Measured in Mednafen: a line plays 0.25 s after it's asked for (the 40 ms of breath trimmed in front of it included), whole, every quarter-second matching the source.
+  - A new line replaces the one being spoken, but waits for the old one's read to finish (a fraction of a second at most), so none of the old line's sectors can land in it.
+  - The longest line must fit in low work RAM above 0x68000 (608 KiB, about 110 s); `build_sound.py` checks.
+  - Not yet handled: on real hardware the drive spins down after a few idle minutes, and the first line after that would wait about a second for it to spin up. The emulator doesn't show it.
 - **Effects** use slots 1–23, round robin; the oldest is taken when all are busy. Delays are counted in vblanks: creaks come a beat after the step, as the weight goes on.
 - **Build:** `python tools/audio/build_sound.py [preview_dir]` writes `cd/SNDRES.DAT`, `cd/SOUND.DAT` and `gen/sound.h`. `python tools/level/prompts.py` adds the "Look" prompts from `tools/audio/barks.json`.
 - **Sources:**
@@ -52,6 +58,12 @@
   - the low fire when he lights it.
 - **Reactions:** snuffing the candle and relighting it each get a line the first time and the second ("There. No sense burning it for nothing" / "Darker. And cheaper."; "Tallow costs money. Oil costs more." / "Every light in this house costs money."), then nothing. They don't cut into a line.
 - **Look (A):** the office plate, the front-door key, the hall lamp by the front door, his hat and the rotten stair. The first press gives the muttered take, the second the sharp one, then the prompt goes. A Look line cuts off whatever he was saying.
+- **Look upstairs** (2026-12-15), from `barks-walkaround.md`. Here the second take often moves on rather than repeating sharper:
+  - sitting-room: the gruel (then the spoon), the slippers (then nightcap and bed), the writing table (nobody under it; then balancing his books), the sofa, the bell, the Dutch tiles (then Marley's head on every one);
+  - bedroom: the bed, the closet, the dressing-gown, the watch, the jug and basin, Belle ("Hm.", and nothing more);
+  - lumber-room: the junk (fire-guard, shoes, fish-baskets, washing-stand: one line, from any of them, then "And a poker."), the shutters.
+  - Each of these shows only from its own room, so none shows through a wall.
+  - The tiles share the fire's spot, so the fire's Light prompt comes first; once it's lit, the tiles take its place. The nightcap has none of its own (it's on the chair, where Sit is); the slippers line names it.
 - **Not done:** "Locked. Double-locked." His door stands open in the game, so there's no moment for it yet.
 
 ## Front/back and up/down: what the Saturn can do

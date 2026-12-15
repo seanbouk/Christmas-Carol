@@ -9,6 +9,11 @@ Dutch tiles. So these lines come from three places, marked on each line:
 - **[narration]**: the book's narration of this stretch, turned into his own words (first person, cut short).
 - **[new]**: written for the game, in his manner. Keep these few.
 
+**In the game (2026-12-15):** the automatic lines (bar "Locked. Double-locked.") and the Look lines for every
+room, as listed in `docs/notes/audio.md` (Barks). Upstairs the second take often moves on to the next item in
+the book's list instead of repeating sharper; the unlit fire has no line (its prompt is Light), and the
+spares and sniffs aren't in.
+
 Rules of thumb: one breath per bark, no line twice, and none at all once Marley's face has been in the knocker
 long enough to start the doubt. After the bell rings, he's silent except for the script. He has a cold in his
 head (the gruel is for it), so a sniff or a snuffle works as a bark on its own anywhere.

@@ -1,33 +1,392 @@
 {
-  "voice": "6qeNQsdtB4bQfCycAs6Z",
-  "note": "Scrooge's barks (docs/notes/barks-walkaround.md). 'auto' lines play once when you reach their place; 'react' lines answer snuffing and relighting the candle (the first time, then the second; then nothing); 'look' lines are A prompts ('Look'): the first press plays the muttered take, the second press the sharp one; then the prompt goes. Positions are map metres (x across, y back, z up).",
-  "auto": [
-    {"id": "pooh", "text": "[muttering] Pooh, pooh!", "when": "start"},
-    {"id": "dark", "text": "[muttering, dry] Darkness is cheap.", "when": "walked", "metres": 1.5},
-    {"id": "hearse", "text": "[muttering] You might get a hearse up that staircase. ... Broadwise.", "when": "box", "box": [0.225, 5.9, -0.2, 1.925, 7.0, 0.6]},
-    {"id": "pooh2", "text": "[uneasy, quiet] ...Pooh.", "when": "box", "box": [0.225, 9.1, 1.4, 3.925, 10.4, 2.1]},
-    {"id": "shut", "text": "[muttering] Before I shut that door, I'll see all's right.", "when": "box", "box": [0.225, 4.975, 3.1, 3.925, 6.5, 3.7]},
-    {"id": "holes", "text": "[scornful] Humbug!", "when": "box", "box": [0.225, 6.9, 3.6, 1.925, 8.0, 4.6]},
-    {"id": "sitting", "text": "[muttering] Sitting-room.", "when": "room", "room": 6},
-    {"id": "bedroom", "text": "[muttering] Bedroom.", "when": "room", "room": 7},
-    {"id": "lumber", "text": "[muttering] Lumber-room. As usual.", "when": "room", "room": 5},
-    {"id": "allright", "text": "[satisfied, muttering] All as they should be.", "when": "rooms_seen"},
-    {"id": "lowfire", "text": "[grumbling] A very low fire. On such a bitter night.", "when": "fire"}
-  ],
-  "react": [
-    {"id": "snuff", "texts": ["[muttering] There. No sense burning it for nothing.", "[muttering, dry] Darker. And cheaper."]},
-    {"id": "light", "texts": ["[grumbling] Tallow costs money. Oil costs more.", "[muttering, sour] Every light in this house costs money."]}
-  ],
-  "look": [
-    {"id": "plate", "at": [2.86, 2.30, 1.46], "reach": 1.8,
-     "texts": ["[muttering] Offices. Let, every one of them, and paid for.", "[sharp, sneering] Offices! Let, every one of them. And paid for."]},
-    {"id": "key", "at": [2.09, 0.24, 1.41], "reach": 1.8,
-     "texts": ["[muttering] Not convenient. And not fair.", "[irritated] It's not convenient, and it's not fair!"]},
-    {"id": "lamp", "at": [0.33, 1.4, 2.05], "reach": 2.0,
-     "texts": ["[muttering] Oil costs money.", "[sharp] Oil costs money!"]},
-    {"id": "hat", "at": [0.34, 3.58, 5.26], "reach": 1.8,
-     "texts": ["[muttering, sour] Fifteen shillings a week, and a wife and family. Talking about a merry Christmas.", "[scornful] Fifteen shillings a week, and a wife and family, talking about a merry Christmas! I'll retire to Bedlam."]},
-    {"id": "rot", "at": [1.0, 8.2, 4.3], "reach": 2.2,
-     "texts": ["[muttering] Rotten. Let it rot.", "[sharp] Let it rot!"]}
-  ]
+ "voice": "6qeNQsdtB4bQfCycAs6Z",
+ "note": "Scrooge's barks (docs/notes/barks-walkaround.md). 'auto' lines play once when you reach their place; 'react' lines answer snuffing and relighting the candle (the first time, then the second; then nothing); 'look' lines are A prompts ('Look'): the first press plays the muttered take, the second press the sharp one; then the prompt goes. 'room' (optional; a number or a list): the prompt shows only from those rooms (tools/level/walkmesh.py ROOMS: 1 stair (ground), 2 stair (first), 4 lobby, 5 lumber-room, 6 sitting-room, 7 bedroom), so none shows through a wall. The tiles share the fire's place: its Light prompt wins till the fire's lit. Positions are map metres (x across, y back, z up).",
+ "auto": [
+  {
+   "id": "pooh",
+   "text": "[muttering] Pooh, pooh!",
+   "when": "start"
+  },
+  {
+   "id": "dark",
+   "text": "[muttering, dry] Darkness is cheap.",
+   "when": "walked",
+   "metres": 1.5
+  },
+  {
+   "id": "hearse",
+   "text": "[muttering] You might get a hearse up that staircase. ... Broadwise.",
+   "when": "box",
+   "box": [
+    0.225,
+    5.9,
+    -0.2,
+    1.925,
+    7.0,
+    0.6
+   ]
+  },
+  {
+   "id": "pooh2",
+   "text": "[uneasy, quiet] ...Pooh.",
+   "when": "box",
+   "box": [
+    0.225,
+    9.1,
+    1.4,
+    3.925,
+    10.4,
+    2.1
+   ]
+  },
+  {
+   "id": "shut",
+   "text": "[muttering] Before I shut that door, I'll see all's right.",
+   "when": "box",
+   "box": [
+    0.225,
+    4.975,
+    3.1,
+    3.925,
+    6.5,
+    3.7
+   ]
+  },
+  {
+   "id": "holes",
+   "text": "[scornful] Humbug!",
+   "when": "box",
+   "box": [
+    0.225,
+    6.9,
+    3.6,
+    1.925,
+    8.0,
+    4.6
+   ]
+  },
+  {
+   "id": "sitting",
+   "text": "[muttering] Sitting-room.",
+   "when": "room",
+   "room": 6
+  },
+  {
+   "id": "bedroom",
+   "text": "[muttering] Bedroom.",
+   "when": "room",
+   "room": 7
+  },
+  {
+   "id": "lumber",
+   "text": "[muttering] Lumber-room. As usual.",
+   "when": "room",
+   "room": 5
+  },
+  {
+   "id": "allright",
+   "text": "[satisfied, muttering] All as they should be.",
+   "when": "rooms_seen"
+  },
+  {
+   "id": "lowfire",
+   "text": "[grumbling] A very low fire. On such a bitter night.",
+   "when": "fire"
+  }
+ ],
+ "react": [
+  {
+   "id": "snuff",
+   "texts": [
+    "[muttering] There. No sense burning it for nothing.",
+    "[muttering, dry] Darker. And cheaper."
+   ]
+  },
+  {
+   "id": "light",
+   "texts": [
+    "[grumbling] Tallow costs money. Oil costs more.",
+    "[muttering, sour] Every light in this house costs money."
+   ]
+  }
+ ],
+ "look": [
+  {
+   "id": "plate",
+   "at": [
+    2.86,
+    2.3,
+    1.46
+   ],
+   "reach": 1.8,
+   "texts": [
+    "[muttering] Offices. Let, every one of them, and paid for.",
+    "[sharp, sneering] Offices! Let, every one of them. And paid for."
+   ]
+  },
+  {
+   "id": "key",
+   "at": [
+    2.09,
+    0.24,
+    1.41
+   ],
+   "reach": 1.8,
+   "texts": [
+    "[muttering] Not convenient. And not fair.",
+    "[irritated] It's not convenient, and it's not fair!"
+   ]
+  },
+  {
+   "id": "lamp",
+   "at": [
+    0.33,
+    1.4,
+    2.05
+   ],
+   "reach": 2.0,
+   "texts": [
+    "[muttering] Oil costs money.",
+    "[sharp] Oil costs money!"
+   ]
+  },
+  {
+   "id": "hat",
+   "at": [
+    0.34,
+    3.58,
+    5.26
+   ],
+   "reach": 1.8,
+   "texts": [
+    "[muttering, sour] Fifteen shillings a week, and a wife and family. Talking about a merry Christmas.",
+    "[scornful] Fifteen shillings a week, and a wife and family, talking about a merry Christmas! I'll retire to Bedlam."
+   ],
+   "room": [
+    1,
+    2,
+    4
+   ]
+  },
+  {
+   "id": "rot",
+   "at": [
+    1.0,
+    8.2,
+    4.3
+   ],
+   "reach": 2.2,
+   "texts": [
+    "[muttering] Rotten. Let it rot.",
+    "[sharp] Let it rot!"
+   ]
+  },
+  {
+   "id": "gruel",
+   "at": [
+    7.03,
+    1.95,
+    3.4
+   ],
+   "reach": 1.8,
+   "room": 6,
+   "texts": [
+    "[sniffs, muttering] Gruel.",
+    "[muttering] Spoon and basin ready."
+   ]
+  },
+  {
+   "id": "slippers",
+   "at": [
+    7.03,
+    3.27,
+    3.3
+   ],
+   "reach": 1.8,
+   "room": 6,
+   "texts": [
+    "[muttering] Slippers. Nightcap.",
+    "[muttering, tired] Dressing-gown, slippers, nightcap. And bed."
+   ]
+  },
+  {
+   "id": "tiles",
+   "at": [
+    7.4,
+    2.55,
+    3.55
+   ],
+   "reach": 2.2,
+   "room": 6,
+   "texts": [
+    "[muttering] Cains and Abels. Pharaoh's daughters. Queens of Sheba.",
+    "[uneasy, quiet] Marley's head. On every one of them."
+   ]
+  },
+  {
+   "id": "table",
+   "at": [
+    3.07,
+    0.8,
+    3.7
+   ],
+   "reach": 1.9,
+   "room": 6,
+   "texts": [
+    "[muttering] Nobody under the table.",
+    "[muttering, sour] A time for balancing your books, and having every item in 'em presented dead against you."
+   ]
+  },
+  {
+   "id": "sofa",
+   "at": [
+    2.95,
+    2.0,
+    3.6
+   ],
+   "reach": 1.9,
+   "room": 6,
+   "texts": [
+    "[muttering] Nobody under the sofa.",
+    "[muttering, dry] Nobody under the sofa. Of course there isn't."
+   ]
+  },
+  {
+   "id": "bell",
+   "at": [
+    7.76,
+    4.15,
+    5.5
+   ],
+   "reach": 2.4,
+   "room": 6,
+   "texts": [
+    "[muttering] A disused bell.",
+    "[uneasy, quiet] Hung there for some purpose now forgotten."
+   ]
+  },
+  {
+   "id": "bed",
+   "at": [
+    6.5,
+    8.7,
+    3.6
+   ],
+   "reach": 2.2,
+   "room": 7,
+   "texts": [
+    "[muttering] Nobody under the bed.",
+    "[uneasy, quiet] ...Nobody."
+   ]
+  },
+  {
+   "id": "closet",
+   "at": [
+    4.85,
+    9.96,
+    4.2
+   ],
+   "reach": 1.9,
+   "room": 7,
+   "texts": [
+    "[muttering] Nobody in the closet.",
+    "[sharp] Nobody in the closet!"
+   ]
+  },
+  {
+   "id": "gown",
+   "at": [
+    4.1,
+    6.02,
+    4.5
+   ],
+   "reach": 1.9,
+   "room": 7,
+   "texts": [
+    "[muttering] Nobody in my dressing-gown.",
+    "[uneasy] Hanging there. In a suspicious attitude."
+   ]
+  },
+  {
+   "id": "watch",
+   "at": [
+    7.45,
+    7.48,
+    4.01
+   ],
+   "reach": 1.8,
+   "room": 7,
+   "texts": [
+    "[muttering] Past eleven. Fog and frost, and past eleven.",
+    "[muttering] It'll strike twelve soon enough."
+   ]
+  },
+  {
+   "id": "jug",
+   "at": [
+    7.38,
+    6.8,
+    4.12
+   ],
+   "reach": 1.8,
+   "room": 7,
+   "texts": [
+    "[muttering] Cold water. It's cheap.",
+    "[sharp] Cold water never hurt anybody."
+   ]
+  },
+  {
+   "id": "belle",
+   "at": [
+    6.85,
+    5.0,
+    5.18
+   ],
+   "reach": 2.4,
+   "room": 7,
+   "texts": [
+    "[quiet, curt] Hm."
+   ]
+  },
+  {
+   "id": "junk",
+   "at": [
+    [
+     0.9,
+     1.6,
+     3.6
+    ],
+    [
+     0.55,
+     2.5,
+     3.6
+    ],
+    [
+     1.95,
+     0.55,
+     3.8
+    ]
+   ],
+   "reach": 1.8,
+   "room": 5,
+   "texts": [
+    "[muttering] Old fire-guard. Old shoes. Two fish-baskets. Washing-stand on three legs.",
+    "[muttering, dry] And a poker."
+   ]
+  },
+  {
+   "id": "shutters",
+   "at": [
+    1.2,
+    0.2,
+    4.8
+   ],
+   "reach": 1.8,
+   "room": 5,
+   "texts": [
+    "[muttering] Shut. Good.",
+    "[muttering] Nothing out there worth the looking."
+   ]
+  }
+ ]
 }
