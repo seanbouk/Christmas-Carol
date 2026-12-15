@@ -1,6 +1,6 @@
 {
  "voice": "6qeNQsdtB4bQfCycAs6Z",
- "note": "Scrooge's barks (docs/notes/barks-walkaround.md). 'auto' lines play once when you reach their place; 'react' lines answer snuffing and relighting the candle (the first time, then the second; then nothing); 'look' lines are A prompts ('Look'): the first press plays the muttered take, the second press the sharp one; then the prompt goes. 'room' (optional; a number or a list): the prompt shows only from those rooms (tools/level/walkmesh.py ROOMS: 1 stair (ground), 2 stair (first), 4 lobby, 5 lumber-room, 6 sitting-room, 7 bedroom), so none shows through a wall. The tiles share the fire's place: its Light prompt wins till the fire's lit. Positions are map metres (x across, y back, z up).",
+ "note": "Scrooge's barks (docs/notes/barks-walkaround.md). 'auto' lines play once when you reach their place; 'react' lines answer snuffing and relighting the candle (the first time, then the second; then nothing); 'look' lines are A prompts ('Look'): the first press plays the muttered take, the second press the sharp one; then the prompt goes. 'room' (optional; a number or a list): the prompt shows only from those rooms (tools/level/walkmesh.py ROOMS: 1 stair (ground), 2 stair (first), 4 lobby, 5 lumber-room, 6 sitting-room, 7 bedroom), so none shows through a wall. A look with one take goes after one press; 'repeat': true never goes, and cycles its takes. Positions are map metres (x across, y back, z up).",
  "auto": [
   {
    "id": "pooh",
@@ -205,22 +205,7 @@
    "reach": 1.8,
    "room": 6,
    "texts": [
-    "[muttering] Slippers. Nightcap.",
-    "[muttering, tired] Dressing-gown, slippers, nightcap. And bed."
-   ]
-  },
-  {
-   "id": "tiles",
-   "at": [
-    7.4,
-    2.55,
-    3.55
-   ],
-   "reach": 2.2,
-   "room": 6,
-   "texts": [
-    "[muttering] Cains and Abels. Pharaoh's daughters. Queens of Sheba.",
-    "[uneasy, quiet] Marley's head. On every one of them."
+    "[muttering] Slippers. Nightcap."
    ]
   },
   {
@@ -233,7 +218,7 @@
    "reach": 1.9,
    "room": 6,
    "texts": [
-    "[muttering] Nobody under the table.",
+    "[muttering] Nobody behind the table.",
     "[muttering, sour] A time for balancing your books, and having every item in 'em presented dead against you."
    ]
   },
@@ -345,8 +330,13 @@
    "reach": 2.4,
    "room": 7,
    "texts": [
-    "[quiet, curt] Hm."
-   ]
+    "[quiet, curt] Hm.",
+    "[gruff, under his breath] Hmph.",
+    "[clears his throat] Harrumph.",
+    "[quiet] ...Hm.",
+    "[sniffs, curt] Hmph."
+   ],
+   "repeat": true
   },
   {
    "id": "junk",

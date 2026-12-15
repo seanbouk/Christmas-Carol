@@ -172,7 +172,6 @@ static int32_t _leap;              /* vblanks left of the fire's leap */
  * fire lights itself) */
 enum { MP_NONE, MP_ARRIVE, MP_GONE };
 static bool _marley_points;        /* he's pointing: you may stand (to your right only) */
-static bool _marley_talking;                /* his jaw works (shut / half open) while he speaks */
 static int32_t _mphase = MP_NONE;
 static int32_t _proc_t = -1;       /* vblanks since the phantoms began, or -1 */
 static uint8_t _hide_glass;        /* the window panes not drawn (the phantoms are beyond them) */
@@ -444,6 +443,18 @@ static void _look(uint32_t look);
 static bool _look_spent(uint32_t look);
 static void _react(uint32_t which);
 static void _bark_due(uint32_t kind);
+static uint32_t _look_take(uint32_t look);
+static void _scene_update(uint32_t dt);
+static uint8_t _react_n[2];                 /* candle lines said: snuffing, relighting */
+/* Marley's scene (tools/audio/scene.json, gen/sound.h scene_step): the step it's on (-1 before he
+ * comes, SCENE_N when it's done), whether its line has been asked for, vblanks waited before it */
+static int32_t _sc = -1;
+static bool _sc_said;
+static int32_t _sc_wait;
+static bool _m_may_sit, _m_sat;             /* he's been asked to sit (and said he can); he has */
+static int32_t _point_t = -1;               /* vblanks since he screamed and pointed, or -1 */
+#define SCENE_ON (_sc >= 0 && _sc < SCENE_N)
+#define WINDOW_Z (-1434)            /* game z: within 1.4 m of the sitting-room's front wall (its windows) */
 
 static int32_t _pr_panel = -1;      /* panel in the map */
 static int32_t _pr_hold;            /* Q8: 0..256 */
@@ -535,7 +546,7 @@ _prompt_action(uint32_t ia)
         _react(1);
     } else if (ia == PR_IA_PORTRAIT) {
         _marley_called = true;
-        if (_ghost_t < 0) _ghost_t = 0;
+        if (_ghost_t < 0) { _ghost_t = 0; audio_bark(SCENE_BELL); }      /* the bell, then the bang */
         _candle_out = true;                   /* he's the only light */
         _fire_lit = false;
     }
@@ -576,7 +587,7 @@ _prompt_update(uint32_t dt)
         int64_t bf2 = 0, bd2 = 1;              /* the best so far: fwd^2 / d^2 (the most central) */
         for (uint32_t i = 0; i < PR_NIA; i++) {
             const pr_ia_t *a = &pr_ia[i];
-            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit) || (a->look != 255 && _look_spent(a->look))
+            if (a->when == 1 || (i == PR_IA_FIRE && _fire_lit) || (a->look != 255 && (_look_spent(a->look) || SCENE_ON))
                 || !(a->rooms & (1u << level_wp_room[_wp]))) continue;     /* not through a wall */
             const int32_t dx = a->x - _cam_x, dz = a->z - _cam_z, dy = a->y - _cam_y;
             if (dy < -2048 || dy > 1024) continue;                  /* another floor */
@@ -598,6 +609,15 @@ _prompt_update(uint32_t dt)
         }
     }
     _pr_seen = best;
+    /* the line it'll start, read off the disc while you decide (most are spoken the moment the bar fills) */
+    if (best >= 0) {
+        const pr_ia_t *q = &pr_ia[best];
+        if (q->look != 255) audio_prefetch(_look_take(q->look));
+        else if (best == PR_IA_FIRE) audio_prefetch(BARK_LOWFIRE);
+        else if (best == PR_IA_SNUFF && _react_n[0] < 2) audio_prefetch(SND_REACT_SNUFF + _react_n[0]);
+        else if (best == PR_IA_RELIGHT && _react_n[1] < 2) audio_prefetch(SND_REACT_LIGHT + _react_n[1]);
+        else if (best == PR_IA_PORTRAIT) audio_prefetch(SCENE_BELL);
+    }
     const pr_ia_t *a = best >= 0 ? &pr_ia[best] : NULL;
     const int32_t panel = a == NULL ? -1 : (_seated && best == PR_IA_CHAIR ? a->alt : a->panel);
     /* hold to act: about a second to fill, a quarter to drain */
@@ -809,7 +829,7 @@ _barks_update(void)
         for (uint32_t i = 0; i < SND_NAUTO; i++)
             if (snd_auto[i].kind == 3 && snd_auto[i].room == room && _bark_state[i] == 2) _rooms_seen |= 1u << room;
     }
-    if (audio_bark_busy()) return;
+    if (audio_bark_busy() || SCENE_ON || (_marley_called && _sc < 0)) return;
     for (uint32_t i = 0; i < SND_NAUTO; i++) {
         if (_bark_state[i] != 1) continue;
         /* a room's name only while you're still in it */
@@ -820,19 +840,27 @@ _barks_update(void)
     }
 }
 
-/* a Look prompt plays its muttered take, then its sharp one; then it's gone */
+/* a Look prompt plays its takes in turn (most: the muttered one, then the sharp one or the next
+ * thing), then it's gone; a repeating one (Belle) goes round its takes for ever */
+static uint32_t
+_look_take(uint32_t look)
+{
+    const uint32_t n = _look_n[look], takes = snd_look[look][1];
+    return snd_look[look][0] + (snd_look[look][2] == 0 ? n % takes : (n < takes - 1u ? n : takes - 1u));
+}
+
 static void
 _look(uint32_t look)
 {
-    const uint32_t take = _look_n[look] < snd_look[look][1] - 1u ? _look_n[look] : snd_look[look][1] - 1u;
-    if (_look_n[look] < 255) _look_n[look]++;
-    audio_bark(snd_look[look][0] + take);
+    const uint32_t take = _look_take(look);
+    if (++_look_n[look] == 0) _look_n[look] = (uint8_t)snd_look[look][1];      /* (wrapped: keep going round) */
+    audio_bark(take);
 }
 
 static bool
 _look_spent(uint32_t look)
 {
-    return _look_n[look] >= 2;
+    return snd_look[look][2] != 0 && _look_n[look] >= snd_look[look][2];
 }
 
 /* snuffing the candle (0) and relighting it (1): a line the first time and the second; then he's
@@ -840,9 +868,8 @@ _look_spent(uint32_t look)
 static void
 _react(uint32_t which)
 {
-    static uint8_t n[2];
-    if (n[which] >= 2 || audio_bark_busy()) return;
-    audio_bark((which == 0 ? SND_REACT_SNUFF : SND_REACT_LIGHT) + n[which]++);
+    if (_react_n[which] >= 2 || audio_bark_busy() || SCENE_ON) return;
+    audio_bark((which == 0 ? SND_REACT_SNUFF : SND_REACT_LIGHT) + _react_n[which]++);
 }
 
 /* ---------------------------------------------------------------- camera */
@@ -1990,6 +2017,24 @@ main(void)
         _update_camera(dt);
         _footsteps_update();
         _barks_update();
+        _scene_update(dt);
+#ifdef TEST_SCENE
+        {   /* test builds (with TEST_SEATED): call him at once, stand when he points, then go to the
+             * window (record with saturn/sndrec.sh) */
+            static int32_t tf = 0, pt = 0;
+            tf++;
+            if (tf == 30) {                     /* (TEST_SEATED sat us without moving the walk polygon) */
+                const int32_t k = _wp_locate(4600, -2000, 3379);
+                if (k >= 0) _wp = (uint32_t)k;
+            }
+            if (tf == 60) _prompt_action(PR_IA_PORTRAIT);
+            if (_marley_points && _seated && ++pt == 60) { _stand_side = 1; _prompt_action(PR_IA_CHAIR); }
+            if (pt >= 60 && !_seated && _cam_z < WINDOW_Z + 300) {
+                const int32_t k = _wp_locate(5530, -1000, _floor_y);
+                if (k >= 0) { _cam_x = 5530; _cam_z = -1000; _wp = (uint32_t)k; }
+            }
+        }
+#endif
         _prompt_update(dt);
 #ifdef TEST_SND
         {   /* test builds: a step hard left, one hard right, then a line (record with saturn/sndrec.sh) */
@@ -2004,8 +2049,15 @@ main(void)
             if (tf >= 500 && tf < 1100 && tf % 15 == 0) {
                 const uint32_t i = (tf - 500) / 15;
                 if (TEST_SND_RUN == 2) audio_play(SND_CREAK + i % SND_CREAK_N, 90, 0, 1024, 0);
+                else if (TEST_SND_RUN == 7) { /* see below */ }
                 else if (TEST_SND_RUN >= 3) audio_play((TEST_SND_RUN == 5 ? SND_STAIR_DOWN : TEST_SND_RUN == 6 ? SND_BOARD : SND_STAIR_UP) + i % 6, TEST_SND_RUN == 4 ? 90 : 190, 0, 1024, 0);
                 else audio_play(SND_STONE + i % 6, 150, (i & 1) ? 1 : -1, TEST_SND_RUN ? 1000 + (int32_t)((i * 7) % 47) : 1024, 0);
+            }
+            /* 7: boards a stride apart (17 frames), a creak a moment after every other one */
+            if (TEST_SND_RUN == 7 && tf >= 500 && tf < 1180 && (tf - 500) % 17 == 0) {
+                const uint32_t i = (tf - 500) / 17;
+                audio_play(SND_BOARD + i % 6, 150, (i & 1) ? 1 : -1, 1024, 0);
+                if ((i & 1) == 0) audio_play(SND_CREAK + (i / 2) % SND_CREAK_N, 101, (i & 1) ? 1 : -1, 1024, 3);
             }
 #endif
         }
@@ -2473,6 +2525,35 @@ _angle_of(int32_t dx, int32_t dz)
 }
 
 
+/* Marley's scene, once he's in the doorway: each line after the one before it (and its gap); some
+ * wait for something (him sat; you at the window, after he's gone), some set something going (he
+ * sits; he screams, his jaw drops and he points). The next line is read off the disc while one plays. */
+static void
+_scene_update(uint32_t dt)
+{
+    if (_point_t >= 0) _point_t += (int32_t)dt;
+    if (!SCENE_ON) return;
+    const uint16_t *st = scene_step[_sc];
+    if (_sc_said) {
+        if (st[3] == 2 && _point_t < 0 && audio_bark_sounding()) _point_t = 0;   /* the scream: jaw and arm */
+        if (audio_bark_busy()) return;
+        if (st[3] == 1) _m_may_sit = true;                                     /* "I can." */
+        _sc++;
+        _sc_said = false;
+        _sc_wait = 0;
+        return;
+    }
+    audio_prefetch(st[0]);
+    if (st[2] == 1 && !_m_sat) return;
+    if (st[2] == 2 && !(_mphase == MP_GONE && level_wp_room[_wp] == ROOM_SITTING && _cam_z > WINDOW_Z)) return;
+    if (audio_bark_busy()) return;
+    _sc_wait += (int32_t)dt;
+    if (_sc_wait < (int32_t)st[1]) return;
+    audio_bark(st[0]);
+    _sc_said = true;
+    if (_sc + 1 < SCENE_N) audio_prefetch(scene_step[_sc + 1][0]);
+}
+
 static void
 _ghost_update(void)
 {
@@ -2481,10 +2562,10 @@ _ghost_update(void)
     _ghost_t = TEST_GHOST_T;               /* test builds: held at this point of the event */
 #endif
     {   /* the bell rocks on its spring as the orb gathers, then dies away */
+        /* softly at first, then wildly, to the bang: then still, all at once (the bells all stop together) */
         int32_t a = 0;
-        const int32_t end = EV_ORB + 150;
-        if (_ghost_t >= 0 && _ghost_t < end) {
-            const int32_t env = _ghost_t < 40 ? _ghost_t : ((end - _ghost_t) * 40) / (end - 40);
+        if (_ghost_t >= 0 && _ghost_t < EV_ORB) {
+            const int32_t env = 6 + (_ghost_t * _ghost_t * 44) / (EV_ORB * EV_ORB);
             a = (_sin((_ghost_t * 14) & 1023) * env) >> 14;
         }
         _bell_swing = a;
@@ -2540,7 +2621,9 @@ _ghost_update(void)
     }
     /* at the chair: he turns to Scrooge and settles, lower, nearly still, as if resting on it */
     static int32_t rest = 0;
-    if (seated) { fdx = _scrooge[0] - gx; fdz = _scrooge[1] - gz; rest += 2; } else rest = 0;
+    if (seated) { fdx = _scrooge[0] - gx; fdz = _scrooge[1] - gz; if (_m_may_sit) rest += 2; } else rest = 0;
+    _m_sat = rest >= 60;
+    if (_sc < 0) { _sc = 0; _sc_said = false; _sc_wait = 0; }      /* he's here: the scene begins */
     const int32_t sf = (rest > 60 ? 60 : rest) * 256 / 60;
     const int32_t se = (sf * sf * (768 - 2 * sf)) >> 16;                   /* smoothstep, Q8 */
     const int32_t drop = (300 * se) >> 8, amp = 25 - ((22 * se) >> 8);    /* 30 cm; bob 2.5 cm -> 3 mm */
@@ -2552,18 +2635,15 @@ _ghost_update(void)
     _gpos[0] = gx; _gpos[1] = floor_y + 1150 - drop; _gpos[2] = gz;
     _ghost_i8 = 900 + ((_sin((int32_t)(_ghost_t * 3) & 1023) * 160) >> 14);   /* a slow pulse */
     _ghost_on = true;
-    /* once he's settled he points (past you, at the window) and the phantoms begin outside; a moment
-     * later his jaw drops (the book: "its lower jaw dropped down upon its breast"). He stays until you
+    /* with his scream (_scene_update) he points, past you, at the window, and the phantoms begin
+     * outside; his jaw drops (the book: "its lower jaw dropped down upon its breast"). He stays until you
      * stand up (only to your right, towards the window, while he's there): then he's gone and the fire
      * lights itself (_prompt_action). */
     if (_mphase == MP_NONE) _mphase = MP_ARRIVE;
 #ifdef TEST_MPHASE
     _mphase = TEST_MPHASE;
 #endif
-    const bool pointing = rest >= 105;
-#ifdef TEST_TALK
-    _marley_talking = true;
-#endif
+    const bool pointing = _point_t >= 0;      /* from his scream */
     _marley_points = pointing;
     if (pointing && _proc_t < 0) _proc_t = 0;
     if (_mphase == MP_GONE) { _ghost_on = false; return; }
@@ -2571,10 +2651,9 @@ _ghost_update(void)
                                                            jaw half open */
     int32_t view = 0;
     if (pointing) {
-        /* the jaw drops through its half-open frame (a fifth of a second); before that, while he
-         * speaks (_marley_talking, for the voice), it works between shut and half open */
-        spr = rest >= 105 + 45 ? 5 : rest >= 105 + 33 ? 6
-            : (_marley_talking && (_ghost_t / 6) % 2) ? 6 : 4;
+        /* with his scream the jaw drops through its half-open frame (a fifth of a second). Before
+         * that it's bound up in his kerchief (the book), so it doesn't move while he speaks */
+        spr = _point_t >= 12 ? 5 : _point_t >= 6 ? 6 : 4;
 #ifdef TEST_SPR
         spr = TEST_SPR;                                 /* test builds: hold one of his pictures */
 #endif
@@ -2724,7 +2803,12 @@ static void
 _fx_update(void)
 {
     _n_fx = 0;
-    if (_ghost_t >= 0) _ghost_t += 2;               /* (vblanks: 30 fps) */
+    /* (vblanks: 30 fps). The bell's line sets the pace: the orb waits for it to sound (a moment, if
+     * it's still coming off the disc), so the bang lands as he appears */
+    {
+        static int32_t held = 0;
+        if (_ghost_t > 0 || (_ghost_t == 0 && (audio_bark_sounding() || (held += 2) > 90))) _ghost_t += 2;
+    }
     if (_leap > 0) _leap -= 2;
     /* the fire: lit or embers, flickering (a random walk), wherever the sitting-room is in view */
     const bool room = (_rooms_reached & (1u << ROOM_SITTING)) != 0;

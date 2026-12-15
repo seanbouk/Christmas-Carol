@@ -10,12 +10,14 @@
   - 0x78000–0x7BFFF: the DSP's ring (idle). The top 64 KiB is kept free for reverb.
 - **Lines stream from the disc** (2026-12-15). They're IMA ADPCM, 4-bit at 11025 Hz (5.5 KB a second), in `cd/SOUND.DAT`, each starting on a sector. Nothing of them is held in memory between lines, so there's no limit on how many: Marley's scene (about 8 minutes) fits as easily as a bark.
   - When a line is asked for, the CD block reads its sectors (partition 0, as `cd_block_sectors_read` uses it) into low work RAM at 0x68000, up to four sectors a frame without waiting. The drive gives about 27 times what a line needs.
+  - **Read ahead** (2026-12-15): there are two buffers, the line being spoken and one read ahead (`audio_prefetch`). The game reads a prompt's line as soon as the prompt shows (a Look's next take, the low fire, the candle lines, the bell for Observe), so it's in memory before the hold bar fills and starts at once. The scene reads each line while the one before it plays.
+  - **Keep-alive:** a sector is read whenever the disc's gone 45 s unused, so a real drive never spins down (its spin-up would hold the next line a second or more).
+  - Lines can be 11025 Hz (voices) or 22050 Hz (the scene's effects: the bell rings above a voice's 5.5 kHz).
   - It starts once 1.5 s of it is in (or all of it), and is decoded into the ring about 0.5 s ahead of where it's playing, never past what's arrived.
   - Measured in Mednafen: a line plays 0.25 s after it's asked for (the 40 ms of breath trimmed in front of it included), whole, every quarter-second matching the source.
   - A new line replaces the one being spoken, but waits for the old one's read to finish (a fraction of a second at most), so none of the old line's sectors can land in it.
-  - The longest line must fit in low work RAM above 0x68000 (608 KiB, about 110 s); `build_sound.py` checks.
-  - Not yet handled: on real hardware the drive spins down after a few idle minutes, and the first line after that would wait about a second for it to spin up. The emulator doesn't show it.
-- **Effects** use slots 1–23, round robin; the oldest is taken when all are busy. Delays are counted in vblanks: creaks come a beat after the step, as the weight goes on.
+  - The longest line must fit its buffer (302 KiB: 56 s of voice, 28 s of effects); `build_sound.py` checks.
+- **Effects** use slots 1–23, round robin; the oldest is taken when all are busy. **A slot goes off as soon as its sound is done** (2026-12-15): the SCSP acts on KYONEX once a sample, so a key-off and key-on in the same 22.7 µs never reach a slot that was on, and it went on looping its last sound's silence. That was the silent footsteps: every reused slot, now and then, more often with creaks keeping slots busy (14 of 40 steps in a test run; none since). A slot taken while still sounding gets about 0.1 ms off before it's keyed on again. Delays are counted in vblanks: creaks come a beat after the step, as the weight goes on.
 - **Build:** `python tools/audio/build_sound.py [preview_dir]` writes `cd/SNDRES.DAT`, `cd/SOUND.DAT` and `gen/sound.h`. `python tools/level/prompts.py` adds the "Look" prompts from `tools/audio/barks.json`.
 - **Sources:**
   - Footsteps come from the BBC Sound Effects Library (the company's licence, on the shared Drive): volumes 55 and 56, cut into single steps.
@@ -26,10 +28,11 @@
   - `wsl -d Ubuntu-24.04 -- bash saturn/sndrec.sh level TAG SECONDS [cflags]` records Mednafen's output to `build/bench/TAG.wav`. Boot takes about 15 s of it.
   - `-DTEST_SND` plays a step hard left, one hard right, one centred, then a long line.
   - Pan was checked this way: −15 gives the left channel only, +15 the right only.
-  - `-DTEST_SND_RUN=N` (with `-DHOLD_WP=3 -DHOLD_YAW=0`) plays a run of one set through every slot: 0/1 stone (fixed or varied pitch), 2 creaks, 3/4 stairs up (loud, quiet), 5 stairs down, 6 boards. That's how the DSP bug was found: look for a tone at half the sample rate (about 11 kHz) and a DC level between steps.
+  - `-DTEST_SND_RUN=N` (with `-DHOLD_WP=3 -DHOLD_YAW=0`) plays a run of one set through every slot: 0/1 stone (fixed or varied pitch), 2 creaks, 3/4 stairs up (loud, quiet), 5 stairs down, 6 boards, 7 boards a stride apart with a creak after every other one (the silent-step check: each step's level at its own time). That's how the DSP bug was found: look for a tone at half the sample rate (about 11 kHz) and a DC level between steps.
 
 ## Footsteps
 
+- **Loudness:** each set (and the creaks) is levelled to one loudness, its RMS over the loudest 50 ms (2026-12-15). By peak, the steps in a set had been up to 7 dB apart and the creaks 13; the two loudest creaks drowned the next step.
 - **Stride:** a step every 0.56 m on the flat, one a tread (0.26 m) on the stairs. Each foot has its own recordings, one pan step (3 dB) to its side: the feet are close together, below the ears.
 - **Surface** comes from where you are:
   - stone on the ground floor (hall and stair hall);
@@ -63,8 +66,21 @@
   - bedroom: the bed, the closet, the dressing-gown, the watch, the jug and basin, Belle ("Hm.", and nothing more);
   - lumber-room: the junk (fire-guard, shoes, fish-baskets, washing-stand: one line, from any of them, then "And a poker."), the shutters.
   - Each of these shows only from its own room, so none shows through a wall.
-  - The tiles share the fire's spot, so the fire's Light prompt comes first; once it's lit, the tiles take its place. The nightcap has none of its own (it's on the chair, where Sit is); the slippers line names it.
+  - Changed 2026-12-15: the Dutch tiles are gone (their line named figures the tiles don't show); the slippers have one take ("Slippers. Nightcap."), so their prompt goes after one press; "Nobody behind the table" (it's beside the sofa); Belle's never goes, and he answers her with a different grunt each time (Hm, Hmph, Harrumph), round and round.
 - **Not done:** "Locked. Double-locked." His door stands open in the game, so there's no moment for it yet.
+
+## Marley's scene (2026-12-15)
+
+`tools/audio/scene.json`: the lines kept in `docs/notes/script-stave-one.md` (marked with a `-`), in order, with the gap before each and what each waits for or sets going. Takes in `docs/audio/scene`; Marley's go through `tools/audio/scene_fx.py` (his wetter reverse reverb; "godly", bigger and longer, for the two at the window).
+
+- **Observe** (the portrait, from the chair) starts the bell: three soft strikes, the full ring rising, the house's other bells joining, all cut dead on a bang as the orb becomes Marley in the doorway. The bell swings softly, then wildly, and stops dead with them. The orb waits for the bell to sound, so the bang always lands on him.
+- **The lines** follow the bang, each after the one before and its gap. Marley waits standing at the chair until "I can.", then sits; "You don't believe in me" waits until he's sat.
+- **Until his jaw drops** he speaks through the kerchief bound round his chin (the book), so his mouth doesn't move.
+- After Scrooge's "Don't be flowery, Jacob! Pray!" comes **the scream**: the jaw drops (half, then full, in a fifth of a second), he points at the window, the phantoms begin, and you may stand (to your right). Standing ends him and lights the fire.
+- **At the window** (within 1.4 m of the sitting-room's front wall), his voice comes from everywhere: "You will be haunted by Three Spirits", then "Expect the first tomorrow, when the bell tolls One."
+- No barks, reactions or Look prompts while the scene's lines are still to come; any due wait till after.
+- **Sources** (all CC0, Freesound, in the uncommitted `private/sfx/fs`, built into `SOUND.DAT`): the bell, [laft2k's servant bell](https://freesound.org/s/397621/); the bang, [BennettFilmTeacher's boom](https://freesound.org/s/523783/) with the tail of [their boom + reverb](https://freesound.org/s/608070/); the scream, [qubodup's cut of the Wilhelm scream](https://freesound.org/s/813308/), from craigsmith's CC0 transfer of the original 1951 session.
+- **Test:** `-DTEST_SEATED=0 -DTEST_SCENE` calls him at once, stands when he points and goes to the window; record it with `sndrec.sh` (about 4 minutes).
 
 ## Front/back and up/down: what the Saturn can do
 

@@ -23,6 +23,8 @@ void audio_play_at(uint32_t smp, int32_t vol, int32_t pitch, int32_t x, int32_t 
                    int32_t cx, int32_t cy, int32_t cz, int32_t s, int32_t c);
 
 void audio_bark(uint32_t bark);     /* speak a line (cuts off the one before) */
-bool audio_bark_busy(void);
+void audio_prefetch(uint32_t bark); /* read a line off the disc ahead of time, so it starts at once when asked for */
+bool audio_bark_busy(void);         /* a line asked for and not yet over */
+bool audio_bark_sounding(void);     /* ... and actually sounding (its start is in) */
 
 #endif

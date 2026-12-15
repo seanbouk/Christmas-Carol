@@ -25,10 +25,13 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BBC = os.path.join(ROOT, "private", "sfx", "bbc")
 BARKS = os.path.join(ROOT, "docs", "audio", "barks")
 CFG = json.load(open(os.path.join(ROOT, "tools", "audio", "barks.json"), encoding="utf-8"))
+SCENE = json.load(open(os.path.join(ROOT, "tools", "audio", "scene.json"), encoding="utf-8"))
+SCENE_DIR = os.path.join(ROOT, "docs", "audio", "scene")
 SR = 22050                 # the resident bank
 VSR = 11025                # the barks
 SND_LWRAM_OFF = 0x68000    # where SNDRES.DAT passes through and the line being spoken is read to (LEVEL.DAT is below it)
 SECTOR = 2048              # each line starts on a CD sector of SOUND.DAT
+VBUF_BYTES = (0x100000 - SND_LWRAM_OFF - SECTOR) // 2 // SECTOR * SECTOR   # two line buffers, then a sector
 SRAM_RES = 0x20000         # the resident bank's place in sound RAM (the voice ring is below it)
 SILENT_TAIL = 64           # zero samples after each one: a slot left playing past its sample's end
                            # sang a tone at half its rate (Mednafen, 2026-12-14), so it loops here
@@ -46,6 +49,25 @@ def hp(y, f, sr=SR):
 
 def lp(y, f, sr=SR):
     return sosfilt(butter(2, f, "lowpass", fs=sr, output="sos"), y)
+
+
+def loudness(x, sr=SR):
+    """RMS over its loudest 50 ms"""
+    w = int(0.05 * sr)
+    return np.sqrt(np.convolve(x ** 2, np.ones(w) / w, "valid").max())
+
+
+def level(v):
+    """a set of sounds to one loudness (their median), peaks softly limited under full scale"""
+    v = [x / np.abs(x).max() for x in v]
+    target = np.median([loudness(x) for x in v])
+    out = []
+    for x in v:
+        y = x * (target / loudness(x))
+        if np.abs(y).max() > 0.95:                     # only the quiet ones raised that far: limit
+            y = np.tanh(y * 1.5) / np.tanh(1.5) * 0.95 / max(1.0, np.abs(np.tanh(y * 1.5) / np.tanh(1.5)).max())
+        out.append(y)
+    return out
 
 
 # ---------------------------------------------------------------- footsteps
@@ -199,6 +221,73 @@ def bark(path):
     return np.clip(np.round(y * 32767 * 0.95), -32768, 32767).astype(np.int16)
 
 
+# ---------------------------------------------------------------- the scene's effects
+def bell_bang():
+    """The disused bell (Freesound 397621, laft2k, CC0: a servant's bell): "it swung so softly in the
+    outset that it scarcely made a sound; but soon it rang out loudly, and so did every bell in the
+    house" - three soft strikes, then the full ring, the house's other bells joining (the same bell,
+    retuned, duller, further off), all cut dead at BELL_CUT, when the orb becomes Marley in the doorway:
+    the bang (523783 and the tail of 608070, BennettFilmTeacher, CC0). 22050 Hz, int16."""
+    import librosa
+    y = load(os.path.join(FS, "397621.mp3"), SR)
+    y = y / np.abs(y).max()
+    out = np.zeros(int((BELL_CUT + 2.6) * SR))
+
+    def put(x, t, g):
+        o = int(t * SR)
+        n = min(len(x), len(out) - o)
+        out[o:o + n] += x[:n] * g
+
+    on = [0.05, 0.23, 0.37]                                    # its first strikes (onsets)
+    for k, (t, g) in enumerate([(0.0, 0.22), (0.55, 0.34), (0.95, 0.5)]):
+        a = int(max(0, on[k] - 0.005) * SR)
+        x = y[a:a + int(0.6 * SR)].copy()
+        x[-int(0.2 * SR):] *= np.linspace(1, 0, int(0.2 * SR))
+        put(x, t, g)
+    ring = y[int(0.04 * SR):int(1.45 * SR)]
+    ring = np.concatenate([ring, ring])                        # rung on, past where the recording stops
+    put(ring, 1.2, 1.0)
+    for t, f, g, cut in [(1.45, 0.89, 0.42, 3000), (1.62, 1.12, 0.3, 2500), (1.8, 0.8, 0.3, 2000), (1.95, 1.25, 0.22, 1800)]:
+        x = librosa.resample(ring, orig_sr=SR, target_sr=int(SR / f))   # played back at f times the pitch
+        put(lp(x, cut), t, g)
+    c = int(BELL_CUT * SR)
+    # louder and louder till they stop (the recording dies away within its loop): ride its level up
+    # a ramp, -14 dB at the full ring's start to -8 at the cut (by 50 ms windows, gain at most x4)
+    w = int(0.05 * SR)
+    a0 = int(1.2 * SR)
+    env = np.array([np.sqrt(np.mean(out[i:i + w] ** 2)) + 1e-6 for i in range(a0, c, w)])
+    want = 10 ** (np.linspace(-14, -8, len(env)) / 20) * np.abs(out[:c]).max()
+    g = np.clip(want / env, 0.5, 4.0)
+    g = np.convolve(np.pad(g, 2, mode="edge"), np.ones(5) / 5, "valid")
+    gs = np.interp(np.arange(a0, c), np.arange(a0, c, w) + w // 2, g)
+    out[a0:c] *= gs
+    out[c - int(0.008 * SR):c] *= np.linspace(1, 0, int(0.008 * SR))
+    out[c:] = 0
+    out[:c] *= 0.9 / np.abs(out[:c]).max()
+    b1 = load(os.path.join(FS, "523783.mp3"), SR)
+    b2 = load(os.path.join(FS, "608070.mp3"), SR)[: int(2.6 * SR)]
+    bang = np.zeros(int(2.6 * SR))
+    bang[:len(b1)] += b1 / np.abs(b1).max()
+    bang[:len(b2)] += 0.55 * b2 / np.abs(b2).max()
+    bang[-int(0.9 * SR):] *= np.linspace(1, 0, int(0.9 * SR)) ** 2
+    bang = np.tanh(bang * 1.3)
+    bang *= 0.97 / np.abs(bang).max()
+    out[c:c + len(bang)] = bang[:len(out) - c]
+    return np.clip(np.round(out * 32767), -32768, 32767).astype(np.int16)
+
+
+def scream():
+    """Marley's frightful cry: the Wilhelm scream (Freesound 813308, qubodup, CC0, cut from craigsmith's
+    CC0 transfer of the original session, S38-01). 22050 Hz, int16."""
+    y = load(os.path.join(FS, "813308.mp3"), SR)[: int(1.2 * SR)]
+    y[-int(0.15 * SR):] *= np.linspace(1, 0, int(0.15 * SR))
+    y *= 0.95 / np.abs(y).max()
+    return np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
+
+
+BELL_CUT = 2.5             # seconds: the bell stops and the bang comes (EV_ORB in saturn/level/main.c)
+
+
 # ---------------------------------------------------------------- build
 def main():
     preview = sys.argv[1] if len(sys.argv) > 1 else None
@@ -209,13 +298,14 @@ def main():
     up = steps(f("56-28 wooden stairs up 1 man.mp3"), 4, 0.55, 0.38) + steps(f("56-30 wooden stairs up 1 man.mp3"), 2, 0.55, 0.38)
     sets["stair_up"] = up[:6]
     sets["stair_down"] = steps(f("56-43 wooden stairs down 1 man.mp3"), 6, 0.28, 0.30)
-    # each step to the same peak (the game sets loudness, with a little variety of its own)
+    # each step to the same loudness (the game adds a little variety of its own). By peak they were up
+    # to 7 dB apart, and the creaks 13: the loudest creaks drowned the next step (2026-12-15)
     for k, v in sets.items():
-        sets[k] = [s / np.abs(s).max() * 0.95 for s in v]
+        sets[k] = level(v)
     sets["creak"] = []
     for (sid, _who, _title) in CREAKS:
         sets["creak"] += creaks(os.path.join(FS, f"{sid}.mp3"), 3 if sid == 502507 else 1)
-    sets["creak"] = [c / np.abs(c).max() * 0.95 for c in sets["creak"]]
+    sets["creak"] = level(sets["creak"])
 
     order = ["stone", "board", "stair_up", "stair_down", "creak"]
     res = bytearray()
@@ -237,13 +327,25 @@ def main():
     bark_ids = ([b["id"] for b in CFG["auto"]] + [f"{l['id']}_{k}" for l in CFG["react"] for k in range(len(l["texts"]))]
                 + [f"{l['id']}_{k}" for l in CFG["look"] for k in range(len(l["texts"]))])
     btab, bdat = [], bytearray()
-    for bid in bark_ids:
-        x = bark(os.path.join(BARKS, bid + ".mp3"))
-        a = ima_encode(x)
-        btab.append((len(bdat), len(x)))
-        bdat += a
+
+    def add(x, rate):
+        btab.append((len(bdat), len(x), rate))
+        bdat.extend(ima_encode(x))
         while len(bdat) % SECTOR:
             bdat.append(0)
+
+    for bid in bark_ids:
+        add(bark(os.path.join(BARKS, bid + ".mp3")), VSR)
+    # Marley's scene (tools/audio/scene.json): the bell and its bang, then the lines in order (Marley's
+    # with their reverb), the scream; effects at 22050 Hz (the bell's ring is above the voices' 5.5 kHz)
+    scene_ids = ["bell"]
+    add(bell_bang(), SR)
+    for l in SCENE["lines"]:
+        scene_ids.append(l["id"])
+        if l["who"] == "fx":
+            add(scream(), SR)
+        else:
+            add(bark(os.path.join(SCENE_DIR, l["id"] + ("_fx" if l["who"] == "M" else "") + ".mp3")), VSR)
     dat = bytes(bdat)
     cd = os.path.join(ROOT, "saturn", "level", "cd")
     open(os.path.join(cd, "SNDRES.DAT"), "wb").write(bytes(res))
@@ -253,7 +355,7 @@ def main():
     q = lambda v: round(v * 1024)
     L = ["/* generated by tools/audio/build_sound.py: the level's sound bank (cd/SOUND.DAT) */",
          "#ifndef SOUND_DATA_H", "#define SOUND_DATA_H",
-         f"#define SND_DAT_SIZE {len(dat)}", f"#define SND_LWRAM_OFF 0x{SND_LWRAM_OFF:X}",
+         f"#define SND_DAT_SIZE {len(dat)}", f"#define SND_LWRAM_OFF 0x{SND_LWRAM_OFF:X}", f"#define SND_VBUF_BYTES {VBUF_BYTES}",
          f"#define SND_RES_SIZE {len(res)}", f"#define SND_SILENT_TAIL {SILENT_TAIL}", f"#define SND_SRAM_RES 0x{SRAM_RES:X}",
          f"#define SND_NSMP {len(table)}", f"#define SND_NBARK {len(btab)}"]
     for k in order:
@@ -261,9 +363,21 @@ def main():
         L.append(f"#define SND_{k.upper()}_N {len(sets[k])}")
     L.append("/* resident samples: byte offset in the bank (and in sound RAM from SND_SRAM_RES), length (8-bit, 22050 Hz) */")
     L.append("static const uint32_t snd_smp[SND_NSMP][2] = { " + ", ".join(f"{{ {o}, {n} }}" for o, n in table) + " };")
-    L.append("/* barks: byte offset in SOUND.DAT (a whole number of sectors), samples (IMA ADPCM, 11025 Hz) */")
-    L.append("static const uint32_t snd_bark[SND_NBARK][2] = { " + ", ".join(f"{{ {o}, {n} }}" for o, n in btab) + " };")
+    L.append("/* lines: byte offset in SOUND.DAT (a whole number of sectors), samples (IMA ADPCM), rate (Hz) */")
+    L.append("static const uint32_t snd_bark[SND_NBARK][3] = { " + ", ".join(f"{{ {o}, {n}, {r} }}" for o, n, r in btab) + " };")
     L.append("enum { " + ", ".join(f"BARK_{b.upper()} = {i}" for i, b in enumerate(bark_ids)) + " };")
+    # the scene: each step's line, the silence before it (vblanks), what it waits for (0 nothing, 1 Marley
+    # sat, 2 you at the window) and what follows it (0 nothing, 1 Marley sits, 2 he screams: the jaw
+    # drops, he points)
+    n0 = len(bark_ids)
+    L.append(f"#define SCENE_BELL {n0}")
+    rows = []
+    for k, l in enumerate(SCENE["lines"]):
+        after = {None: 0, "sat": 1, "window": 2}[l.get("after")]
+        then = {None: 0, "sit": 1, "point": 2}[l.get("then")]
+        rows.append(f"{{ {n0 + 1 + k}, {round(l['gap'] * 60)}, {after}, {then} }}")
+    L.append(f"#define SCENE_N {len(rows)}")
+    L.append("static const uint16_t scene_step[SCENE_N][4] = { " + ", ".join(rows) + " };   /* line, gap, after, then */")
     # automatic barks: kind (0 start, 1 walked, 2 box, 3 room, 4 all three rooms seen, 5 the fire lit), box in game
     # coordinates (Q10: x, y up, z = -map y; min, max), room
     kinds = {"start": 0, "walked": 1, "box": 2, "room": 3, "rooms_seen": 4, "fire": 5}
@@ -286,10 +400,12 @@ def main():
         n += len(l["texts"])
     look_first = []
     for l in CFG["look"]:
-        look_first.append((n, len(l["texts"])))
-        n += len(l["texts"])
+        nt = len(l["texts"])
+        look_first.append((n, nt, 0 if l.get("repeat") else min(2, nt)))
+        n += nt
     L.append(f"#define SND_NLOOK {len(look_first)}")
-    L.append("static const uint8_t snd_look[SND_NLOOK][2] = { " + ", ".join(f"{{ {a}, {b} }}" for a, b in look_first) + " };")
+    L.append("/* look lines: the first take, how many, and the presses before the prompt goes (0: never; its takes in turn) */")
+    L.append("static const uint8_t snd_look[SND_NLOOK][3] = { " + ", ".join(f"{{ {a}, {b}, {c} }}" for a, b, c in look_first) + " };")
     # rooms' insides (map metres -> Q10 game x, z): how far you are from a wall (floorboards ring
     # deeper out in the open, dull by a wall); doorways (worn boards, creakier)
     ROOMS_IN = [(0.225, 0.225, 2.925, 4.825), (0.225, 4.975, 3.925, 10.375), (0.225, 4.975, 3.925, 10.375),
@@ -309,9 +425,9 @@ def main():
     out = os.path.join(ROOT, "saturn", "level", "gen", "sound.h")
     open(out, "w", newline="\n").write("\n".join(L) + "\n")
     print(f"sound: resident {len(res) // 1024} KiB ({len(table)} samples), barks {len(bdat) // 1024} KiB "
-          f"({len(btab)} lines, {sum(n for _, n in btab) / VSR:.0f} s); SOUND.DAT {len(dat) // 1024} KiB -> {out}")
-    longest = max((n + 1) // 2 for _, n in btab)
-    assert SND_LWRAM_OFF + longest + SECTOR <= 0x100000, f"the longest line does not fit in low work RAM ({longest})"
+          f"({len(btab)} lines, {sum(n / r for _, n, r in btab):.0f} s); SOUND.DAT {len(dat) // 1024} KiB -> {out}")
+    longest = max((n + 1) // 2 for _, n, _r in btab)
+    assert longest + SECTOR <= VBUF_BYTES, f"the longest line does not fit its buffer ({longest} > {VBUF_BYTES})"
     assert SND_LWRAM_OFF + len(res) <= 0x100000
 
     if preview:
@@ -340,7 +456,7 @@ def main():
             t += 0.8
         walk = walk / np.abs(walk).max() * 0.9
         wavfile.write(os.path.join(preview, "walk_mockup.wav"), SR, (walk * 32767).astype(np.int16))
-        for bid, (o, n) in zip(bark_ids[:3], btab[:3]):
+        for bid, (o, n, _r) in zip(bark_ids[:3], btab[:3]):
             x = ima_decode(dat[o:o + (n + 1) // 2], n)
             wavfile.write(os.path.join(preview, f"bark_{bid}_adpcm.wav"), VSR, x)
         print("previews ->", preview)

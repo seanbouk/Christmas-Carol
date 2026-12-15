@@ -1,0 +1,27 @@
+{
+ "note": "Stave One's scene with Marley (docs/notes/script-stave-one.md: the lines marked to keep), in the order they're spoken, and its sound effects. who: S (Scrooge, voice 6qeNQsdtB4bQfCycAs6Z) or M (Marley, BjY5BamNSgetjgC4jnsg; his lines get the wetter reverse reverb, or 'godly' at the window). gap: seconds of silence before the line (after the one before it ends). Takes in docs/audio/scene (raw TTS, and Marley's processed copy as <id>_fx.mp3).",
+ "voices": {"S": "6qeNQsdtB4bQfCycAs6Z", "M": "BjY5BamNSgetjgC4jnsg"},
+ "lines": [
+  {"id": "s06", "who": "S", "gap": 0.8, "text": "[wary, cold] Who are you?"},
+  {"id": "m07", "who": "M", "gap": 0.9, "text": "[slow, hollow] Ask me who I was."},
+  {"id": "s08", "who": "S", "gap": 0.5, "text": "[raising his voice, sharp] Who WERE you, then?"},
+  {"id": "m09", "who": "M", "gap": 1.0, "text": "[slow, hollow] In life I was your partner, Jacob Marley."},
+  {"id": "s10", "who": "S", "gap": 1.2, "text": "[doubtfully, hesitant] Can you... can you sit down?"},
+  {"id": "m11", "who": "M", "gap": 0.9, "text": "[slow] I can.", "then": "sit"},
+  {"id": "m13", "who": "M", "gap": 1.2, "after": "sat", "text": "[slow, hollow] You don't believe in me."},
+  {"id": "s14", "who": "S", "gap": 0.5, "text": "[dismissive, quick] I don't. [nervous, trying to be smart] Because a little thing affects them. A slight disorder of the stomach makes them cheats. You may be an undigested bit of beef, a blot of mustard, a crumb of cheese, a fragment of an underdone potato. There's more of gravy than of grave about you, whatever you are!"},
+  {"id": "s28", "who": "S", "gap": 3.0, "text": "[trembling] You are fettered. Tell me why?"},
+  {"id": "m29", "who": "M", "gap": 1.2, "text": "[slow, mournful] I wear the chain I forged in life. I made it link by link, and yard by yard; I girded it on of my own free will, and of my own free will I wore it."},
+  {"id": "s31", "who": "S", "gap": 1.0, "text": "[imploringly] Jacob. Old Jacob Marley. Speak comfort to me, Jacob!"},
+  {"id": "m32", "who": "M", "gap": 1.0, "text": "[mournful] I have none to give. [wailing, slow] At this time of the rolling year I suffer most. Why did I walk through crowds of fellow-beings with my eyes turned down, and never raise them to that blessed Star which led the Wise Men to a poor abode! Were there no poor homes to which its light would have conducted me!"},
+  {"id": "m44", "who": "M", "gap": 2.2, "text": "[shouting] Hear me! My time is nearly gone!"},
+  {"id": "s45", "who": "S", "gap": 0.4, "text": "[terrified, pleading] I will. But don't be hard upon me! Don't be flowery, Jacob! Pray!"},
+  {"id": "scream", "who": "fx", "gap": 0.15, "then": "point"},
+  {"id": "m49", "who": "M", "fx": "godly", "after": "window", "gap": 0.6, "text": "[slow, solemn] You will be haunted by Three Spirits."},
+  {"id": "m53", "who": "M", "fx": "godly", "gap": 1.2, "text": "[slow, solemn] Without their visits you cannot hope to shun the path I tread. Expect the first tomorrow, when the bell tolls One."}
+ ],
+ "fx": {
+  "bell": "the disused bell, softly then loud, every bell in the house with it; all stop together on the bang (Freesound 397621, laft2k, CC0) then the bang (523783 or 608070, BennettFilmTeacher, CC0)",
+  "scream": "the Wilhelm scream (Freesound 813308, qubodup, CC0: cut from craigsmith's CC0 transfer of the original session, S38-01)"
+ }
+}
