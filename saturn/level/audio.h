@@ -12,6 +12,7 @@
 void audio_hw_init(void);           /* from user_init, before any INTBACK: halts the sound CPU */
 bool audio_load(void *lwram_base);  /* after LEVEL.DAT: the resident bank into sound RAM, then the lines */
 void audio_vblank(void);            /* from the VBlank-IN handler */
+uint32_t audio_vblanks(void);       /* vblanks since boot */
 void audio_update(void);            /* once a frame: streams the line being spoken, starts delayed effects */
 
 /* an effect from the resident bank: vol Q8 (256 = full), pan -15..15, pitch Q10 (1024 = as recorded),

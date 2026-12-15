@@ -285,6 +285,16 @@ def scream():
     return np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
 
 
+def door():
+    """Scrooge's front door: opened, and slammed behind him (BBC Sound Effects Library, '12 Front door,
+    unlock, open, close', 10.0 to 14.6 s: the opening and the slam). 22050 Hz, int16."""
+    y = load(os.path.join(BBC, "12 Front door, unlock, open, close.mp3"), SR)[int(10.0 * SR):int(14.6 * SR)]
+    y[:int(0.05 * SR)] *= np.linspace(0, 1, int(0.05 * SR))
+    y[-int(0.4 * SR):] *= np.linspace(1, 0, int(0.4 * SR))
+    y *= 0.95 / np.abs(y).max()
+    return np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
+
+
 BELL_CUT = 2.5             # seconds: the bell stops and the bang comes (EV_ORB in saturn/level/main.c)
 
 
@@ -346,6 +356,9 @@ def main():
             add(scream(), SR)
         else:
             add(bark(os.path.join(SCENE_DIR, l["id"] + ("_fx" if l["who"] == "M" else "") + ".mp3")), VSR)
+    # the front door opening and slamming, in the dark between the title and the game
+    door_id = len(btab)
+    add(door(), SR)
     dat = bytes(bdat)
     cd = os.path.join(ROOT, "saturn", "level", "cd")
     open(os.path.join(cd, "SNDRES.DAT"), "wb").write(bytes(res))
@@ -371,6 +384,7 @@ def main():
     # drops, he points)
     n0 = len(bark_ids)
     L.append(f"#define SCENE_BELL {n0}")
+    L.append(f"#define SND_DOOR {door_id}   /* the front door, opened and slammed (the title's end) */")
     rows = []
     for k, l in enumerate(SCENE["lines"]):
         after = {None: 0, "sat": 1, "window": 2}[l.get("after")]

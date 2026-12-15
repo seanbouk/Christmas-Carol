@@ -17,10 +17,12 @@ rm -f "$OUT"/shot*.png
 DISC="$TMP/$(basename "$CUE")"
 
 if [ "$EMU" = mednafen ]; then
-  # 1x scale in a 320x224 window, so the root window is the Saturn screen
-  CMD=(/usr/games/mednafen -sound 0 -video.fs 0 -ss.xscale 1 -ss.yscale 1 -ss.stretch 0 -ss.videoip 0 -ss.special none -ss.shader none "$DISC")
-  GEOM="320x224"
-  SCREEN="320x224x24"
+  # SCALE x scale (default 1) in a 320x224 (times SCALE) window, so the root window is the Saturn screen
+  # (SCALE=2 to see the 704x448 front end: it's drawn into 640x448)
+  S="${SCALE:-1}"
+  CMD=(/usr/games/mednafen -sound 0 -video.fs 0 -ss.xscale "$S" -ss.yscale "$S" -ss.stretch 0 -ss.videoip 0 -ss.special none -ss.shader none "$DISC")
+  GEOM="$((320 * S))x$((224 * S))"
+  SCREEN="$((320 * S))x$((224 * S))x24"
 else
   CMD=(yabause -a -nb -ns --iso="$DISC")
   GEOM="640x448+0+52"

@@ -18,6 +18,7 @@
 #include <cd-block/cmd.h>
 
 #include "audio.h"
+#include "disc.h"
 #include "sound.h"                  /* tools/audio/build_sound.py */
 
 #define SRAM(o) ((volatile uint8_t *)(0x25A00000UL + (o)))
@@ -101,9 +102,33 @@ audio_vblank(void)
     _vb++;
 }
 
-static const cdfs_filelist_entry_t *
-_cd_find(const cdfs_filelist_t *fl, const char *name, uint32_t len, uint32_t want)
+uint32_t
+audio_vblanks(void)
 {
+    return _vb;
+}
+
+const cdfs_filelist_t *
+disc_files(void)
+{
+    static cdfs_filelist_t fl;
+    static bool ok;
+    if (!ok) {
+        cdfs_filelist_entry_t * const e = cdfs_entries_alloc(-1);
+        if (e == NULL) return NULL;
+        cdfs_config_default_set();
+        cdfs_filelist_init(&fl, e, -1);
+        cdfs_filelist_root_read(&fl);
+        ok = true;
+    }
+    return &fl;
+}
+
+const cdfs_filelist_entry_t *
+disc_find(const char *name, uint32_t len, uint32_t want)
+{
+    const cdfs_filelist_t * const fl = disc_files();
+    if (fl == NULL) return NULL;
     for (uint32_t i = 0; i < fl->entries_count; i++) {
         if (memcmp(fl->entries[i].name, name, len) != 0) continue;
         return fl->entries[i].size < want ? NULL : &fl->entries[i];
@@ -112,9 +137,9 @@ _cd_find(const cdfs_filelist_t *fl, const char *name, uint32_t len, uint32_t wan
 }
 
 static bool
-_cd_read(const cdfs_filelist_t *fl, const char *name, uint32_t len, void *dst, uint32_t want)
+_cd_read(const char *name, uint32_t len, void *dst, uint32_t want)
 {
-    const cdfs_filelist_entry_t *e = _cd_find(fl, name, len, want);
+    const cdfs_filelist_entry_t *e = disc_find(name, len, want);
     if (e == NULL) return false;
     const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
     return cd_block_sectors_read(e->starting_fad, dst, sectors * CDFS_SECTOR_SIZE) == 0;
@@ -123,20 +148,15 @@ _cd_read(const cdfs_filelist_t *fl, const char *name, uint32_t len, void *dst, u
 bool
 audio_load(void *lwram_base)
 {
-    static cdfs_filelist_t filelist;
-    cdfs_filelist_entry_t * const entries = cdfs_entries_alloc(-1);
-    if (entries == NULL) return false;
-    cdfs_filelist_init(&filelist, entries, -1);
-    cdfs_filelist_root_read(&filelist);
     uint8_t * const stage = (uint8_t *)lwram_base + SND_LWRAM_OFF;
     /* the resident bank through low work RAM into sound RAM; then the lines over it */
-    if (!_cd_read(&filelist, "SNDRES.DAT", 10, stage, SND_RES_SIZE)) return false;
+    if (!_cd_read("SNDRES.DAT", 10, stage, SND_RES_SIZE)) return false;
     volatile uint16_t * const d = (volatile uint16_t *)SRAM(SND_SRAM_RES);
     const uint16_t * const s = (const uint16_t *)stage;
     for (uint32_t i = 0; i < SND_RES_SIZE / 2; i++) d[i] = s[i];
     volatile uint16_t * const ring = (volatile uint16_t *)SRAM(0);
     for (uint32_t i = 0; i < VOICE_RING; i++) ring[i] = 0;
-    const cdfs_filelist_entry_t *e = _cd_find(&filelist, "SOUND.DAT", 9, SND_DAT_SIZE);
+    const cdfs_filelist_entry_t *e = disc_find("SOUND.DAT", 9, SND_DAT_SIZE);
     if (e == NULL) return false;
     _dat_fad = e->starting_fad;
     _lw = stage;                    /* the bank's been copied out: the lines are read over it */

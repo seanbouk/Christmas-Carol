@@ -10,6 +10,7 @@ SH_PROGRAM:= level
 SH_SRCS:= \
 	main.c \
 	audio.c \
+	front.c \
 	gen/level_data.c \
 	lighting.c
 

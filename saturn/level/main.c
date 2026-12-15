@@ -22,6 +22,12 @@
 #include "flames.h"              /* tools/level/flames.py: the animated flame sprite */
 #include "sound.h"               /* tools/audio/build_sound.py: the sound bank */
 #include "audio.h"
+#include "front.h"
+#include "disc.h"
+/* the logo and title first (front.c), except in test builds (bench.sh, sndrec.sh) unless TEST_FRONT */
+#if !defined(NO_FRONT) && (!defined(BENCH_TAG) || defined(TEST_FRONT))
+#define FRONT 1
+#endif
 #ifdef NO_HUD
 #define dbgio_printf(...) ((void)0)          /* test builds: shots without the HUD */
 #endif
@@ -34,16 +40,9 @@ static const uint32_t *level_cl_vis;
 static bool
 _load_level_dat(void)
 {
-    static cdfs_filelist_t filelist;
-    cdfs_filelist_entry_t * const entries = cdfs_entries_alloc(-1);
-    if (entries == NULL) return false;
-    cdfs_config_default_set();
-    cdfs_filelist_init(&filelist, entries, -1);
-    cdfs_filelist_root_read(&filelist);
-    for (uint32_t i = 0; i < filelist.entries_count; i++) {
-        if (memcmp(filelist.entries[i].name, "LEVEL.DAT", 9) != 0) continue;
-        const cdfs_filelist_entry_t *e = &filelist.entries[i];
-        if (e->size < LEVEL_DAT_SIZE || e->size > LWRAM_SIZE) return false;
+    const cdfs_filelist_entry_t *e = disc_find("LEVEL.DAT", 9, LEVEL_DAT_SIZE);
+    if (e == NULL || e->size > LWRAM_SIZE) return false;
+    {
         const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
         if (cd_block_sectors_read(e->starting_fad, (void *)LWRAM(0), sectors * CDFS_SECTOR_SIZE) != 0) return false;
         level_tex = (const uint16_t *)LWRAM(LEVEL_DAT_TEX_OFF);
@@ -1948,13 +1947,28 @@ main(void)
         }
     }
 
-    dbgio_init();
-    dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
-    dbgio_dev_font_load();
-
+#ifdef FRONT
+    front_logo_begin();                 /* the logo, while the level and its sound load */
+#endif
     bool data_ok = level_face_vert_start[NF] == NV && level_face_quad_start[NF] == NQ && _load_level_dat();
     for (uint32_t f = 0; f < NF; f++)
         if (level_face_nu[f] + 1u > LEVEL_MAX_GRID || level_face_nv[f] + 1u > LEVEL_MAX_GRID) data_ok = false;
+#ifdef FRONT
+    front_logo_end();
+    if (data_ok) front_title();         /* the knocker, then black */
+    front_end();
+    /* The front end's 704-wide mode runs the Saturn on its other clock, and the SMPC's clock change
+     * resets everything but this CPU: the sound chip with it (both ways). So the sound is set up only
+     * now, back on the game's clock; then the front door, in the dark (the game fades up after it). */
+    audio_hw_init();
+#endif
+    if (data_ok) audio_load((void *)LWRAM(0));   /* no sound if its files are missing; the level still runs */
+#ifdef FRONT
+    audio_bark(SND_DOOR);
+#endif
+    dbgio_init();
+    dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
+    dbgio_dev_font_load();
     if (!data_ok) {
         dbgio_printf("level data missing or does not match level_data.h:\nrebuild gen/ and cd/LEVEL.DAT\n");
         dbgio_flush();
@@ -1963,7 +1977,6 @@ main(void)
         while (true) { }
     }
 
-    audio_load((void *)LWRAM(0));      /* no sound if its files are missing; the level still runs */
     _init_vdp1();
     _arm_init();
     _lt.num_patches = LEVEL_NUM_BP;
@@ -2014,9 +2027,17 @@ main(void)
         _frame_tag++;
         if (_frame_tag == 0) _frame_tag = 1;
 
-        _update_camera(dt);
-        _footsteps_update();
-        _barks_update();
+#ifdef FRONT
+        /* black, and still, till the front door's slammed behind him; then up from black */
+        const bool still = front_fade_in();
+#else
+        const bool still = false;
+#endif
+        if (!still) {
+            _update_camera(dt);
+            _footsteps_update();
+            _barks_update();
+        }
         _scene_update(dt);
 #ifdef TEST_SCENE
         {   /* test builds (with TEST_SEATED): call him at once, stand when he points, then go to the
