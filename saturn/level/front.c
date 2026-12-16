@@ -30,6 +30,8 @@
 #define N0_PND 0x50000
 #define N1_PND 0x60000
 #define N1_CPD 0x64000
+#define SWAY_T0 600                   /* the sway starts this far in (vblanks): his face just about to come
+                                       * forward, then pan right (before it, ten seconds of little movement) */
 #define WIND_VOL 128                  /* the title's wind (Q8) */
 #define REFL_PAL 256                  /* NBG1's colours: CRAM 256..511 (NBG0's: 0..255) */
 #define LW_STAGE ((uint8_t *)0x20200000UL + 0x68000)   /* low work RAM above LEVEL.DAT (as the sound bank) */
@@ -252,8 +254,9 @@ front_title(void)
         t += dt;
         n_frames++;
         /* the head: a slow sway (x), a slower bob (y), leaning in and out */
-        const int32_t sx = _wave(t, 3, 7, 11), sy = (_wave(t + 777, 2, 5, 9) * 2) / 3;
-        const int32_t lean = 128 + (_sn(t / 2) >> 10);              /* leaning in and back: +-12% */
+        const uint32_t ts = t + SWAY_T0;
+        const int32_t sx = _wave(ts, 3, 7, 11), sy = (_wave(ts + 777, 2, 5, 9) * 2) / 3;
+        const int32_t lean = 128 + (_sn(ts / 2) >> 10);             /* leaning in and back: +-12% */
         _mirror(sx * 2, sy * 2, lean);              /* (k 8..31: ~8 to 30 texels at the sway's widest) */
         if (fade < 0) { fade += 6 * (int32_t)dt; if (fade > 0) fade = 0; _fade(fade); }
         /* the wind, up over two seconds as the door comes up (it blows on till the door's slammed) */

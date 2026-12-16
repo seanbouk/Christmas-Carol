@@ -228,7 +228,8 @@ def refl_palette(ghost, gloss_rgb):
         for l in range(32):
             f = (l / 31) ** 1.1
             if ghost:
-                c = np.array([0.62, 0.95, 0.80]) * f * 1.05
+                # the teal, its highlights lifting to a pale mint: more of the photograph's range shows
+                c = np.array([0.62, 0.95, 0.80]) * f * 1.0 + np.array([0.30, 0.08, 0.18]) * max(0.0, f - 0.55) / 0.45
             else:
                 c = np.array([1.0, 0.80, 0.58]) * f * 0.85
             words[32 + s * 32 + l] = rgb555(np.clip(c + add, 0, 1) * 255)
@@ -292,7 +293,7 @@ def main():
     dcells, dpnd, dn = cells(didx, 0)
     # the faces
     sface = face(os.path.join(SRC, "scrooge_face_fal.png"), (250, 230, 830, 810), True, 0.9)
-    mface = face(os.path.join(ROOT, "docs", "map", "textures", "source", "ghost_float_fal.png"), (330, 20, 590, 280), True, 1.2)
+    mface = face(os.path.join(SRC, "marley_face_fal.png"), (212, 170, 812, 770), True, 1.0)
 
     blobs = [("LOGO_PAL", palette_words(lpal, 1)), ("LOGO_PND", lpnd), ("LOGO_CPD", lcells),
              ("DOOR_PAL", palette_words(dpal, 1)), ("DOOR_PND", dpnd), ("DOOR_CPD", dcells),

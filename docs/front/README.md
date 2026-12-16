@@ -39,7 +39,7 @@ Without these files the build draws placeholders (`docs/front/placeholder`).
 ## Faces
 
 - **Scrooge:** `docs/front/source/scrooge_face_fal.png` (fal, nano-banana-2: a placeholder; a real face, or one painted in the game's style, would go in the same place). The build crops his face, flips it (it's a reflection) and fades its edges to black.
-- **Marley:** the ghost's head from `docs/map/textures/source/ghost_float_fal.png`.
+- **Marley:** `docs/front/source/marley_face_fal.png` (fal, nano-banana-2/edit, $0.08, 2026-12-16: a photograph in the style of Scrooge's, from his and the game's ghost sprite). The sprite's line drawing looked flat and posterised in the reflection.
 
 ## Testing
 
