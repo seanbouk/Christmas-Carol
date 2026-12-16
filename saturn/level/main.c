@@ -688,11 +688,15 @@ _prompt_update(uint32_t dt)
 #define TREAD_RUN 266               /* a tread's run, 0.26 m */
 #define BOARD_W 154                 /* boards 0.15 m wide, 2.4 m long, their joints staggered */
 #define BOARD_L 2458
+#define TURN_STEP 200               /* turning on the spot: a shuffle of the feet every ~70 degrees */
+#define TURN_GAIN 100               /* Q8: ... quiet, a gentle movement */
+#define STRAFE_GAIN 170             /* Q8: side-stepping: quieter than walking, louder than turning */
 
 static int32_t _st_acc;             /* distance walked since the last step, Q10 */
 static int32_t _st_x, _st_z, _st_fy;
 static uint32_t _st_n;              /* steps taken (left foot on even) */
 static int32_t _st_walked;          /* in all, Q10 (for "walked" barks) */
+static int32_t _st_yaw, _st_turn;   /* the facing last frame; turned since the last step (on the spot) */
 
 static uint32_t
 _hash(uint32_t a, uint32_t b, uint32_t c)
@@ -703,7 +707,7 @@ _hash(uint32_t a, uint32_t b, uint32_t c)
 }
 
 static void
-_footstep(bool stair, bool up)
+_footstep(bool stair, bool up, int32_t gain)
 {
     const uint32_t room = level_wp_room[_wp];
     const bool foot = (_st_n++ & 1) != 0;                  /* false: left */
@@ -733,6 +737,7 @@ _footstep(bool stair, bool up)
         vol = 140 + (d * 22) / 1229;
     }
     vol = vol * (232 + (int32_t)(hv >> 27)) >> 8;
+    vol = vol * gain >> 8;
     const int32_t pan = foot ? 1 : -1;
     audio_play(smp, vol, pan, pitch, 0);
     if (stone) return;
@@ -762,7 +767,7 @@ _footstep(bool stair, bool up)
     const uint32_t k = (key >> 8) % SND_CREAK_N;
     const int32_t cp = 960 + (int32_t)((key >> 16) & 127);         /* its own pitch (within 6%), always the same */
     /* the board gives as the weight comes onto it, a moment after the heel */
-    audio_play(SND_CREAK + k, 70 + (int32_t)((key >> 24) & 31), pan, cp, 2 + ((key >> 12) & 3));
+    audio_play(SND_CREAK + k, (70 + (int32_t)((key >> 24) & 31)) * gain >> 8, pan, cp, 2 + ((key >> 12) & 3));
 }
 
 static void
@@ -770,7 +775,9 @@ _footsteps_update(void)
 {
     const int32_t dx = _cam_x - _st_x, dz = _cam_z - _st_z, dy = _floor_y - _st_fy;
     _st_x = _cam_x; _st_z = _cam_z; _st_fy = _floor_y;
-    if (_seated) { _st_acc = 0; return; }
+    const int32_t dyaw = ((_yaw - _st_yaw + 512) & 1023) - 512;
+    _st_yaw = _yaw;
+    if (_seated) { _st_acc = 0; _st_turn = 0; return; }
     const int32_t adx = dx < 0 ? -dx : dx, adz = dz < 0 ? -dz : dz;
     if (adx > 1024 || adz > 1024) return;                   /* a jump (sitting, standing, a reset) */
     /* |d| without a square root: max + 3/8 min */
@@ -783,12 +790,30 @@ _footsteps_update(void)
     if (d == 0) {
         /* stood still: the next step comes a little sooner when you set off */
         if (_st_acc > stride / 2) _st_acc = stride / 2;
+        /* turning on the spot: now and then a quiet shuffle of the feet (the first soon after
+         * starting to turn) */
+        if (dyaw == 0) { if (_st_turn > TURN_STEP / 2) _st_turn = TURN_STEP / 2; return; }
+        _st_turn += dyaw < 0 ? -dyaw : dyaw;
+        if (_st_turn >= TURN_STEP) {
+            _st_turn -= TURN_STEP;
+            if (_st_turn > TURN_STEP) _st_turn = 0;
+            _footstep(stair, true, TURN_GAIN);
+        }
         return;
     }
+    _st_turn = TURN_STEP / 2;
     if (_st_acc >= stride) {
         _st_acc -= stride;
         if (_st_acc > stride) _st_acc = 0;
-        _footstep(stair, dy >= 0);
+        /* side-stepping is quieter: by how much of this frame's motion is across the facing */
+        const int32_t sn = _sin(_yaw), cs = _cos(_yaw);                     /* Q14 */
+        int32_t fw = dx * sn - dz * cs, sd = dx * cs + dz * sn;              /* (both x Q14) */
+        if (fw < 0) fw = -fw;
+        fw >>= 4; 
+        if (sd < 0) sd = -sd;
+        sd >>= 4;
+        const int32_t gain = fw + sd ? 256 - ((256 - STRAFE_GAIN) * sd) / (fw + sd) : 256;
+        _footstep(stair, dy >= 0, gain);
     }
 }
 

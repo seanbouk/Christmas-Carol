@@ -244,8 +244,9 @@ front_title(void)
     _face = _dat + FR_FACE_S_OFF;
     _layers(true);
     _text(0);
-    /* the flicker on START: Scrooge (0) and Marley (1) in turn, for so many vblanks each */
-    static const uint8_t flick[][2] = { { 1, 4 }, { 0, 7 }, { 1, 5 }, { 0, 5 }, { 1, 9 }, { 0, 3 }, { 1, 70 } };
+    /* the flicker on START: Scrooge (0) and Marley (1) in turn, for so many vblanks each (twice as
+     * fast as at first, 2026-12-16; the mirror takes ~2 vblanks a frame, so a phase is a frame or two) */
+    static const uint8_t flick[][2] = { { 1, 2 }, { 0, 4 }, { 1, 3 }, { 0, 3 }, { 1, 5 }, { 0, 2 }, { 1, 70 } };
     int32_t started = -1, fl = 0, fl_t = 0, fade = -255;
     const uint32_t vb0 = audio_vblanks();
     uint32_t t = 0, n_frames = 0;
