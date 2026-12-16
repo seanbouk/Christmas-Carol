@@ -532,7 +532,9 @@ _prompt_action(uint32_t ia)
             _floor_y = _wp_floor(_wp, _cam_x, _cam_z);
             _cam_y = _floor_y + EYE_H;
             _seated = false;
-            if (_marley_called && _mphase == MP_ARRIVE) { _mphase = MP_GONE; _fire_lit = true; }   /* he's gone */
+            /* he's gone: the fire lights itself, and the candle with it (so its reflection's in the
+             * window as you look out at the phantoms) */
+            if (_marley_called && _mphase == MP_ARRIVE) { _mphase = MP_GONE; _fire_lit = true; _candle_out = false; }
         }
     } else if (ia == PR_IA_FIRE) {
         _fire_lit = true;
@@ -2622,7 +2624,7 @@ _ghost_update(void)
     if (_ghost_t < 0) return;
     /* his sprites are in VDP1 VRAM while he's about and you're in the sitting-room; leave it and he's
      * gone (the textures you'd see out there come back) */
-    if (_mphase != MP_GONE && level_wp_room[_wp] != ROOM_SITTING) { _mphase = MP_GONE; _fire_lit = true; }
+    if (_mphase != MP_GONE && level_wp_room[_wp] != ROOM_SITTING) { _mphase = MP_GONE; _fire_lit = true; _candle_out = false; }
 #ifdef TEST_MPHASE
     _marley_load(true);
 #else
