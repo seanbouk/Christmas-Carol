@@ -84,7 +84,7 @@
 
 ## The title's wind (2026-12-16)
 
-A loop in sound RAM after the resident bank, on its own slot (31), from the BBC wind volume (city wind: the moan of "13 high pitched wind" with the whistle of "10 wind whistling through crack" under it; no leaves). It fades up with the title and is cut at the door's slam (`audio_wind`, `audio_wind_cut`). See `docs/front/README.md`.
+A loop in sound RAM after the resident bank, on its own slot (31), from the BBC wind volume (city wind: "11 low pitched wind", a low moan; no leaves, no whistle). It fades up with the title and is cut at the door's slam (`audio_wind`, `audio_wind_cut`). See `docs/front/README.md`.
 
 ## Front/back and up/down: what the Saturn can do
 

@@ -306,13 +306,14 @@ def door_slam():
 # ---------------------------------------------------------------- the title's wind
 WIND_SR = 7350             # 65535 samples at most (a slot's loop end is 16-bit): 8.9 s. Wind lives under 3 kHz
 WIND_XF = 1.5              # seconds of crossfade where the loop meets itself
-WIND = [("13 high pitched wind.mp3", 62.0, 1.0),         # the moan round the buildings: (file, from, weight)
-        ("10 wind whistling through crack.mp3", 100.0, 0.45)]   # and the whistle through a gap
+WIND = [("11 low pitched wind.mp3", 24.0, 1.0)]         # (file, from, weight): one gust, swelling and
+                                                        # falling back, its ends level (picked 2026-12-16;
+                                                        # "13 high pitched wind" with a whistle was too whistly)
 
 
 def wind():
-    """the wind on the title: city wind (moaning and whistling round buildings and through gaps: no
-    leaves), from the BBC library's wind volume. A seamless loop of signed 8-bit at WIND_SR, as loud
+    """the wind on the title: city wind (a low moan round buildings: no leaves, no whistle), from the
+    BBC library's wind volume. A seamless loop of signed 8-bit at WIND_SR, as loud
     as it can be (the game sets its level)"""
     n = 65535
     x = int(WIND_XF * WIND_SR)
