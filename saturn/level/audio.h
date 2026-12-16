@@ -31,5 +31,6 @@ void audio_bark(uint32_t bark);     /* speak a line (cuts off the one before) */
 void audio_prefetch(uint32_t bark); /* read a line off the disc ahead of time, so it starts at once when asked for */
 bool audio_bark_busy(void);         /* a line asked for and not yet over */
 bool audio_bark_sounding(void);     /* ... and actually sounding (its start is in) */
+int32_t audio_bark_at(void);        /* vblanks since the line began sounding (-1: none sounding) */
 
 #endif

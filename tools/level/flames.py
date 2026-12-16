@@ -95,7 +95,12 @@ GHOST_SPRITES = [("float_fal", 210, 826),       # front
                  ("rt90", 210, 826),            # ... 90: in profile (the head still to you)
                  ("point_fal", 190, 874),       # front, pointing past you (at the window)
                  ("point_jaw_fal", 190, 874),   # ... his jaw dropped, the mouth a black hole
-                 ("point_half_fal", 190, 874)]  # ... the jaw half open (on its way down, or talking)
+                 ("point_half_fal", 190, 874),  # ... the jaw half open (on its way down)
+                 ("float_talk", 210, 826),      # the views again, the mouth half open (talking:
+                 ("rt30_talk", 210, 826),       # tools/level/marley_talk.py)
+                 ("rt60_talk", 210, 826),
+                 ("rt90_talk", 210, 826)]
+GHOST_CHAIN = {"float_talk": "float_fal", "rt30_talk": "rt30", "rt60_talk": "rt60", "rt90_talk": "rt90"}
 
 
 def ghost_layers(name, chain, x0, x1, lo=72, hi=242, clear=0.20, hi1=0.78, hi2=0.90, waist=560):
@@ -184,7 +189,7 @@ def main():
     # ghost: the blacks cut out, the middle half-transparent (a VDP1 palette), the highlights drawn
     # again over it, opaque and at full brightness (a colour bank: near white with a blue tint, white).
     # Views (front, ~45 degrees turned: the game mirrors it) and the pointing poses, the head always to us.
-    views = [ghost_layers(f"ghost_{n}.png", f"ghost_{n}_chain.png", x0, x1) for n, x0, x1 in GHOST_SPRITES]
+    views = [ghost_layers(f"ghost_{n}.png", f"ghost_{GHOST_CHAIN.get(n, n)}_chain.png", x0, x1) for n, x0, x1 in GHOST_SPRITES]
     ghost = views[0][0]
     # the phantoms outside the window (fal sheet: seven figures, the last the living woman and her
     # infant on a doorstep), cut apart at the black between them, all at one scale; one layer each,

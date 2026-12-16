@@ -2583,7 +2583,8 @@ _scene_update(uint32_t dt)
     if (!SCENE_ON) return;
     const uint16_t *st = scene_step[_sc];
     if (_sc_said) {
-        if (st[3] == 2 && _point_t < 0 && audio_bark_sounding()) _point_t = 0;   /* the scream: jaw and arm */
+        /* the scream: jaw and arm, with the cry itself (after his reverb's swell into it) */
+        if (st[3] == 2 && _point_t < 0 && audio_bark_at() >= SND_SCREAM_AT) _point_t = 0;
         if (audio_bark_busy()) return;
         if (st[3] == 1) _m_may_sit = true;                                     /* "I can." */
         _sc++;
@@ -2696,7 +2697,7 @@ _ghost_update(void)
     if (pointing && _proc_t < 0) _proc_t = 0;
     if (_mphase == MP_GONE) { _ghost_on = false; return; }
     uint32_t spr = 0;                                   /* fl_gs: front, turned 30, 60, 90, pointing, jaw dropped,
-                                                           jaw half open */
+                                                           jaw half open; front .. 90 talking */
     int32_t view = 0;
     if (pointing) {
         /* with his scream the jaw drops through its half-open frame (a fifth of a second). Before
@@ -2722,6 +2723,17 @@ _ghost_update(void)
         view = ad < 28 ? 0 : ad < 71 ? 1 : ad < 128 ? 2 : 3;                   /* 10, 25, 45 degrees */
         if (d < 0) view = -view;                     /* (the drawings face your right: mirrored to face your left) */
         spr = (uint32_t)(view < 0 ? -view : view);
+        /* his jaw works as he speaks: half open on each syllable (gen/sound.h snd_mouth, from the
+         * dry take), the same view with its mouth open (fl_gs 7..10). The kerchief bound round his
+         * chin (the book) gives that much */
+        if (SCENE_ON && _sc_said && scene_mouth[_sc][1]) {
+            const int32_t at = audio_bark_at();
+            const uint32_t f = (uint32_t)at / 2, b = scene_mouth[_sc][0] + f;     /* (30 a second) */
+            if (at >= 0 && f < scene_mouth[_sc][1] && ((snd_mouth[b >> 3] >> (b & 7)) & 1)) spr += 7;
+        }
+#ifdef TEST_TALK
+        if ((_ghost_t / 6) % 2) spr = (uint32_t)(view < 0 ? -view : view) + 7;   /* test builds: the jaw works */
+#endif
     }
     /* the sprite: upright, facing you (the view's right across, up the world's up); 1.8 m from his
      * head to the chain's end; the head (fl_gs[.][3] across) over his place; mirrored by swapping

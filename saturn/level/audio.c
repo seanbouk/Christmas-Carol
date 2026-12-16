@@ -455,6 +455,12 @@ audio_bark_sounding(void)
     return _v_on;
 }
 
+int32_t
+audio_bark_at(void)
+{
+    return _v_on ? (int32_t)(_vb - _v_t0) : -1;
+}
+
 /* decode the line up to sample `to` (or its end, then silence) into the ring */
 static void
 _voice_fill(uint32_t to)

@@ -221,6 +221,57 @@ def bark(path):
     return np.clip(np.round(y * 32767 * 0.95), -32768, 32767).astype(np.int16)
 
 
+def mouth(lid, line):
+    """Marley's jaw while he speaks a line: open (1) or shut (0) for each 30th of a second of `line`
+    (the processed line as the game plays it), one syllable to an opening. The syllables are found in
+    the dry take (docs/audio/scene/<id>.mp3: the reverb smears them): the voice band's level every
+    10 ms, its peaks (4 dB above the dips either side, 80 ms apart at least) the syllables' nuclei,
+    each held open while within 7 dB of its peak and shut at the dip between two. The dry take is
+    found in the line by matching the two envelopes, and the jaw leads the sound by a frame (it opens
+    before the voice comes out)."""
+    from scipy.signal import find_peaks
+    dry = hp(load(os.path.join(SCENE_DIR, lid + ".mp3"), VSR), 90, VSR)
+    band = lp(hp(dry, 250, VSR), 2500, VSR)
+    hop = VSR // 100
+    def env(x):
+        e = np.sqrt(np.convolve(x ** 2, np.ones(3 * hop) / (3 * hop), "same")[::hop])
+        return e
+    ed = env(band)
+    el = env(lp(hp(line.astype(np.float64) / 32768, 250, VSR), 2500, VSR))
+    # where the dry take sits in the line (the reverb's swell comes first)
+    a, b = ed / (ed.max() + 1e-9), el / (el.max() + 1e-9)
+    best, lag = -1, 0
+    for k in range(0, max(1, len(b) - len(a) + 1)):
+        c = float(np.dot(a, b[k:k + len(a)]))
+        if c > best:
+            best, lag = c, k
+    db = 20 * np.log10(ed + 1e-9)
+    top = db.max()
+    pk, _ = find_peaks(db, prominence=4, distance=8, height=top - 28)
+    is_open = np.zeros(len(db), bool)
+    for i, p in enumerate(pk):
+        lo = pk[i - 1] + int(np.argmin(db[pk[i - 1]:p])) + 1 if i else 0
+        hi = p + int(np.argmin(db[p:pk[i + 1]])) if i + 1 < len(pk) else len(db)
+        l = p
+        while l > lo and db[l - 1] > db[p] - 7:
+            l -= 1
+        r = p
+        while r + 1 < hi and db[r + 1] > db[p] - 7:
+            r += 1
+        is_open[l:r + 1] = True
+        if i:
+            is_open[lo - 1] = False                # shut at the dip between syllables
+    n = -(-len(line) * 30 // VSR)
+    fr = np.zeros(n, bool)
+    for f in range(n):
+        t0, t1 = f * 100 // 30 - lag + 3, (f + 1) * 100 // 30 - lag + 3     # (+3: a frame's lead)
+        seg = is_open[max(0, t0):max(0, min(len(is_open), t1))]
+        fr[f] = len(seg) > 0 and seg.mean() >= 0.5
+    print(f"  mouth {lid}: dry take {lag / 100:.2f} s in (match {best / (np.linalg.norm(a) * np.linalg.norm(b[lag:lag + len(a)]) + 1e-9):.2f}), "
+          f"{len(pk)} syllables")
+    return fr
+
+
 # ---------------------------------------------------------------- the scene's effects
 def bell_bang():
     """The disused bell (Freesound 397621, laft2k, CC0: a servant's bell): "it swung so softly in the
@@ -276,13 +327,48 @@ def bell_bang():
     return np.clip(np.round(out * 32767), -32768, 32767).astype(np.int16)
 
 
+SCREAM_SPEED = 0.80        # slower: lower and heavier (an older, bigger man's cry), -3.9 semitones
+SCREAM_SWELL = 0.9         # his reverse reverb swells up into it over this long (s)
+
+
 def scream():
     """Marley's frightful cry: the Wilhelm scream (Freesound 813308, qubodup, CC0, cut from craigsmith's
-    CC0 transfer of the original session, S38-01). 22050 Hz, int16."""
-    y = load(os.path.join(FS, "813308.mp3"), SR)[: int(1.2 * SR)]
-    y[-int(0.15 * SR):] *= np.linspace(1, 0, int(0.15 * SR))
-    y *= 0.95 / np.abs(y).max()
-    return np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
+    CC0 transfer of the original session, S38-01), made big: slowed (lower, manlier), doubled (two
+    copies a few cents either side and a few tens of ms late: a chorus of the one voice), a sub layer an
+    octave down for weight, then his own reverse reverb (tools/audio/reverse_reverb.py) so it swells up
+    out of nothing like his lines and rings on after. Returns (22050 Hz int16, the vblank the cry
+    itself starts at: the jaw drops with it)."""
+    import subprocess, tempfile, librosa
+    y = load(os.path.join(FS, "813308.mp3"), 44100)[: int(1.2 * 44100)]
+    y[-int(0.15 * 44100):] *= np.linspace(1, 0, int(0.15 * 44100))
+    def speed(x, f):                               # played slower: longer and lower
+        return np.interp(np.arange(0, len(x) - 1, f), np.arange(len(x)), x)
+    base = speed(y, SCREAM_SPEED)
+    n = int(len(base) * 1.1)
+    mix = np.zeros(n)
+    mix[:len(base)] += base
+    for f, ms, g in ((SCREAM_SPEED * 0.991, 19, 0.55), (SCREAM_SPEED * 1.009, 31, 0.55)):    # +-15 cents
+        d = speed(y, f)[: n - int(ms * 44.1)]
+        mix[int(ms * 44.1):int(ms * 44.1) + len(d)] += g * d
+    sub = librosa.effects.pitch_shift(base, sr=44100, n_steps=-12)
+    mix[:len(sub)] += 0.35 * lp(sub, 1200, 44100)
+    mix = 0.95 * mix / np.abs(mix).max()
+    t = tempfile.mkdtemp()
+    wavfile.write(os.path.join(t, "in.wav"), 44100, (mix * 32767).astype(np.int16))
+    subprocess.run([sys.executable, os.path.join(ROOT, "tools", "audio", "reverse_reverb.py"), os.path.join(t, "in.wav"),
+                    os.path.join(t, "out.wav"), "0.9", str(SCREAM_SWELL), "0.6", "0.3"], check=True, capture_output=True)
+    sr, w = wavfile.read(os.path.join(t, "out.wav"))
+    w = w.astype(np.float64).mean(1) / 32768
+    w = librosa.resample(w, orig_sr=sr, target_sr=SR)
+    # (the cry starts where the dry voice was laid in: the swell's length and 0.3 s of the pad later)
+    cry = int((SCREAM_SWELL + 0.3) * SR) + int(np.argmax(np.abs(mix) > 0.1) * SR / 44100)
+    a = np.abs(w)
+    on = max(0, int(np.argmax(a > a.max() * 10 ** (-50 / 20))) - int(0.02 * SR))
+    off = len(a) - int(np.argmax(a[::-1] > a.max() * 10 ** (-50 / 20)))
+    w = w[on:off]
+    w[-int(0.3 * SR):] *= np.linspace(1, 0, int(0.3 * SR))
+    w *= 0.95 / np.abs(w).max()
+    return np.clip(np.round(w * 32767), -32768, 32767).astype(np.int16), round((cry - on) / SR * 60)
 
 
 def door():
@@ -390,13 +476,18 @@ def main():
     # Marley's scene (tools/audio/scene.json): the bell and its bang, then the lines in order (Marley's
     # with their reverb), the scream; effects at 22050 Hz (the bell's ring is above the voices' 5.5 kHz)
     scene_ids = ["bell"]
+    mouths = {}                                     # scene step: his jaw, frame by frame
     add(bell_bang(), SR)
     for l in SCENE["lines"]:
         scene_ids.append(l["id"])
         if l["who"] == "fx":
-            add(scream(), SR)
+            scr, scream_at = scream()
+            add(scr, SR)
         else:
-            add(bark(os.path.join(SCENE_DIR, l["id"] + ("_fx" if l["who"] == "M" else "") + ".mp3")), VSR)
+            x = bark(os.path.join(SCENE_DIR, l["id"] + ("_fx" if l["who"] == "M" else "") + ".mp3"))
+            add(x, VSR)
+            if l["who"] == "M" and not l.get("fx"):          # (the godly ones: he's gone, unseen)
+                mouths[len(scene_ids) - 2] = mouth(l["id"], x)
     # the front door opening and slamming, in the dark between the title and the game
     door_id = len(btab)
     add(door(), SR)
@@ -436,6 +527,19 @@ def main():
         rows.append(f"{{ {n0 + 1 + k}, {round(l['gap'] * 60)}, {after}, {then} }}")
     L.append(f"#define SCENE_N {len(rows)}")
     L.append("static const uint16_t scene_step[SCENE_N][4] = { " + ", ".join(rows) + " };   /* line, gap, after, then */")
+    L.append(f"#define SND_SCREAM_AT {scream_at}   /* vblanks into the scream: the cry itself (after his reverb's swell) */")
+    # Marley's jaw: for each step, its first bit and how many (30 fps frames; 0: none), then the bits
+    bits, rows = [], []
+    for k in range(len(SCENE["lines"])):
+        fr = mouths.get(k)
+        rows.append(f"{{ {len(bits)}, {0 if fr is None else len(fr)} }}")
+        if fr is not None:
+            bits += [bool(v) for v in fr]
+    by = [sum(1 << j for j in range(8) if i + j < len(bits) and bits[i + j]) for i in range(0, max(8, len(bits)), 8)]
+    L.append("/* Marley's jaw as he speaks: each step's first bit and its frames (30 a second, from the line's start;")
+    L.append(" * 0: no jaw), and the bits (1 open, a byte's lowest bit first) */")
+    L.append("static const uint16_t scene_mouth[SCENE_N][2] = { " + ", ".join(rows) + " };")
+    L.append(f"static const uint8_t snd_mouth[{len(by)}] = {{ " + ", ".join(str(v) for v in by) + " };")
     # automatic barks: kind (0 start, 1 walked, 2 box, 3 room, 4 all three rooms seen, 5 the fire lit), box in game
     # coordinates (Q10: x, y up, z = -map y; min, max), room
     kinds = {"start": 0, "walked": 1, "box": 2, "room": 3, "rooms_seen": 4, "fire": 5}
@@ -494,6 +598,7 @@ def main():
             gap = np.zeros(int(0.25 * SR))
             y = np.concatenate([np.concatenate([s, gap]) for s in sets[k]])
             wavfile.write(os.path.join(preview, k + ".wav"), SR, (y * 32767 * 0.9).astype(np.int16))
+        wavfile.write(os.path.join(preview, "scream.wav"), SR, scr)
         wavfile.write(os.path.join(preview, "wind_x3.wav"), WIND_SR, (np.tile(wpcm.astype(float) / 128, 3) * 32767 * 0.9).astype(np.int16))
         # a walk: stone, then boards, then up the stairs with creaks
         walk = np.zeros(int(18 * SR))
