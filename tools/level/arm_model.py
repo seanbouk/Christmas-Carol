@@ -36,6 +36,8 @@ FLESH = (8, 6, 4)
 BRASS = (7, 7, 7)           # pewter, not brass: a miser's chamberstick, and neutral enough to take the room's colours
                             # (the add-only gouraud can't put blue or green into a yellow base)
 TALLOW = (8, 8, 6)
+GLOW_DEPTH = 0.035          # the candle's top this deep glows when it's lit (wax lit from within)...
+GLOW_FULL = 0.015           # ... fully over its top 1.5 cm (the flame sprite covers the very top)
 
 
 def unit(v):
@@ -46,12 +48,14 @@ def unit(v):
 class Mesh:
     def __init__(self):
         self.v, self.n, self.w, self.q, self.c, self.d = [], [], [], [], [], []
+        self.g = []                           # glow (0..1): lit from within by the flame (the wax's top)
 
     def vert(self, p, n, w=1.0, direct=1.0):
         self.v.append(np.asarray(p, float))
         self.n.append(unit(n))
         self.w.append(w)
         self.d.append(direct)                 # how much of the flame's direct light it takes
+        self.g.append(0.0)
         return len(self.v) - 1
 
     def quad(self, a, b, c, d, col):
@@ -129,15 +133,24 @@ def build(flame):
     up = np.array([0.0, 1.0, 0.0])
     # elbow: low, right and back (it rises less than the hand when the candle is raised)
     E = np.array([F[0] + 0.17, -0.55 + 0.5 * (F[1] + 0.10), F[2] - 0.20])
-    # chamberstick: candle under the flame, socket, drip pan; the handle points back to the hand
+    # chamberstick: candle under the flame, socket, drip pan; the handle points back to the hand.
+    # The socket stands on the pan and the candle goes down into it (they floated 2 cm over the pan
+    # till 2026-12-16)
     top = F - up * 0.014                             # the wick's foot
-    cb = top - up * 0.085                            # candle base (in the socket)
-    pan = cb - up * 0.022                            # pan's top surface
+    pan = top - up * 0.107                           # pan's top surface (as before)
+    lip = 0.003                                      # the pan's top raised a touch (it showed a gap)
+    cb = pan + up * (lip + 0.001)                    # candle base: down in the socket, on the pan
     toh = unit([0.8, 0.0, -1.0])                     # towards the hand: right and back, level
     side = np.cross(up, toh)
-    m.loft([(top, up, toh, 0.011, 6), (cb, up, toh, 0.012, 6)][::-1], TALLOW, cap_end=True)
-    m.loft([(cb - up * 0.002, up, toh, 0.017, 6), (cb + up * 0.018, up, toh, 0.016, 6)], BRASS, cap_end=False)
-    m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan, up, toh, 0.066, 8)], BRASS, cap_start=True)
+    c0 = len(m.v)
+    # the candle, with a ring 3 cm down: the glow (the flame lighting the wax from within) fades over it
+    m.loft([(cb, up, toh, 0.012, 6), (top - up * GLOW_DEPTH, up, toh, 0.0115, 6),
+            (top - up * GLOW_FULL, up, toh, 0.0112, 6), (top, up, toh, 0.011, 6)], TALLOW, cap_end=True)
+    for i in range(c0, len(m.v)):
+        d = np.dot(top - m.v[i], up)
+        m.g[i] = float(np.clip((GLOW_DEPTH - d) / (GLOW_DEPTH - GLOW_FULL), 0, 1))
+    m.loft([(pan + up * lip, up, toh, 0.017, 6), (pan + up * 0.026, up, toh, 0.016, 6)], BRASS, cap_end=False)
+    m.loft([(pan - up * 0.014, up, toh, 0.058, 8), (pan + up * lip, up, toh, 0.066, 8)], BRASS, cap_start=True)
     # the pan's top, lit as if concave: each rim normal leans 70 degrees in towards the middle (so the
     # right edge takes the bounce from the left, and so on, little from the ceiling), and the flame's
     # direct light kept off it entirely (only 11 cm under the flame, any share of it swamped the bounce)
@@ -146,7 +159,7 @@ def build(flame):
         a = 2 * math.pi * (j + 0.5) / 8
         dvec = side * math.cos(a) + np.cross(up, side) * math.sin(a)
         nrm = -dvec * math.sin(math.radians(70)) + up * math.cos(math.radians(70))
-        rim.append(m.vert(pan + dvec * 0.064 + up * 0.001, nrm, 1.0, 0.0))
+        rim.append(m.vert(pan + dvec * 0.064 + up * (lip + 0.001), nrm, 1.0, 0.0))
     for k in range(1, 7, 2):
         m.quad(rim[0], rim[k], rim[k + 1], rim[k + 2], BRASS)
     # the handle: a flat tab out from the pan's rim, and the finger ring under its end
@@ -257,6 +270,7 @@ def export():
     arr("arm_qnrm", "int16_t", qn)
     arr("arm_follow", "uint16_t", [[round(w * 256)] for w in a.w])
     arr("arm_direct", "uint8_t", [[min(255, round(dd * 255))] for dd in a.d])
+    arr("arm_glow", "uint8_t", [[min(255, round(g * 255))] for g in a.g])
     arr("arm_quads", "uint8_t", a.q)
     arr("arm_cols", "uint8_t", a.c)
     lines.append("#endif")

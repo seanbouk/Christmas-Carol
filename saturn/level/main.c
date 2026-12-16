@@ -2372,6 +2372,12 @@ _arm_update(void)
             uint32_t l = ((e * _candle_col[k]) >> 8) + _ambient[k] + (uint32_t)((bl[k] * BOUNCE_GAIN) >> 8);
             if (l > 32767) l = 32767;
             sc[i][k] = _scale_lut[l >> 4];
+            /* the wax's top, lit from within by the flame: past the exposure curve, up to the
+             * gouraud's ceiling (31: as white as it goes), flickering with the flame */
+            if (arm_glow[i]) {
+                const uint32_t g = (arm_glow[i] * (i8 > CANDLE_I8 ? CANDLE_I8 : i8)) / CANDLE_I8;   /* 0..255 */
+                sc[i][k] = (uint8_t)(sc[i][k] + (((31u - sc[i][k]) * g) >> 8));
+            }
         }
     }
     _n_extra = 0;
