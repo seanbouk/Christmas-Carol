@@ -5,19 +5,19 @@ Built by `python tools/front/build_front.py [preview_dir]` into `saturn/level/cd
 ## The flow
 
 1. **Loading screen:** the logo, while the level loads behind it (fades in and out).
-2. **Title:** the front door at night and its knocker, with Scrooge's face reflected in the knocker's black glass boss and PRESS START pulsing. We're looking through his eyes: his head sways and leans a little all the time, the door moves with it, and the reflection slides and warps over the curved brass.
+2. **Title:** the front door at night and its knocker, with Scrooge's face reflected in the knocker's black glass boss and PRESS START pulsing. We're looking through his eyes: his head sways and leans a little all the time. The door stays still; his reflection slides and warps over the curved glass. A city wind (moaning and whistling round buildings) fades in with it.
 3. **START:** Marley's face takes the reflection's place in a few flickers (Scrooge, Marley, Scrooge...), with its own dismal green light ("like a bad lobster in a dark cellar"), and holds; then everything fades to black, Marley's glow last.
-4. **The door** opens and slams in the dark (BBC library), and the game fades up on the hall: "Pooh, pooh!"
+4. **The door** opens in the dark, the wind still blowing, and slams: the wind stops dead with the slam (BBC library), and the game fades up on the hall: "Pooh, pooh!"
 
 ## Screen mode
 
-VDP2's highest resolution: **704 x 448, interlaced** (two fields of 224 lines), 256 colours per layer. The Saturn's pixels in this mode are narrower than tall (about 0.85:1), so a 4:3 picture squeezed to 704 x 448 fills a TV correctly. The build does the squeeze.
+VDP2's hi-res mode A: **640 x 448, interlaced** (two fields of 224 lines), 256 colours per layer. The build squeezes a 4:3 picture to 640 x 448, so it fills a TV correctly.
 
-The 704-wide modes run the Saturn on its faster clock, and the SMPC's clock change resets everything but the main CPU, the sound chip included. So the title is silent and the sound is set up after it (`main.c`), in the black before the door.
+Not 704 x 448 (hi-res B), though it's sharper: the 704- and 352-wide modes run the Saturn on its faster clock, and the SMPC's clock change resets everything but the main CPU, the sound chip included (found 2026-12-15: the title was silent and the sound had to be set up after it). 640 runs on the game's own clock, so the sound's loaded during the logo and the wind plays over the title.
 
 ## Art to supply (in `docs/front/`)
 
-All PNG, **4:3, square pixels, at least 1408 x 1056** (twice the screen; bigger is fine). Keep anything that matters inside the middle 90% (TVs crop the edges). Avoid one-pixel-thin horizontal lines and sharp horizontal edges in fine detail: interlace makes them flicker (the build softens vertically a little). Up to 256 colours survive (the build quantises with dithering), so gradients are fine.
+All PNG, **4:3, square pixels, at least 1280 x 960** (twice the screen; bigger is fine). Keep anything that matters inside the middle 90% (TVs crop the edges). Avoid one-pixel-thin horizontal lines and sharp horizontal edges in fine detail: interlace makes them flicker (the build softens vertically a little). Up to 256 colours survive (the build quantises with dithering), so gradients are fine.
 
 - **`logo.png`**: the loading screen, on black.
 - **`door.png`**: the title's door and knocker, the full frame. PRESS START is drawn over it at 86% of the way down, so leave that strip quiet (a dark part of the door is best).
@@ -28,7 +28,11 @@ All PNG, **4:3, square pixels, at least 1408 x 1056** (twice the screen; bigger 
 
 Now in use: the logo and door from Gemini (Dec 2026), the mirror cut from the door's black boss (a circle, centre 1166.5, 878, radius 202 in the 2336 x 1752 original).
 
-Limits: the mirror's bounding box must fit 64 KiB of cells (about 250 x 250 screen pixels: a third of the screen's width), and the door must come to under 5,120 unique 8 x 8 cells (it's 4,928 for a full screen of detail, so any picture fits). The logo and the title are each read into the same 600 KiB of low work RAM in turn, so each must fit there on its own.
+## The wind
+
+The title's wind is a loop in sound RAM, after the effects bank (`tools/audio/build_sound.py`: `wind()`). It's a mix of the BBC wind volume's "13 high pitched wind" (the moan) and "10 wind whistling through crack" (the whistle), low-passed at 3 kHz with no leaves in it, at 7350 Hz, 65,535 samples (8.9 s: a slot's loop end is 16-bit), crossfaded into itself. It fades up over two seconds with the title (`WIND_VOL` in `front.c`), blows on through the black, and is cut at the door's slam (`SND_DOOR_SLAM`, found in the door clip by the build).
+
+Limits: the mirror's bounding box must fit 64 KiB of cells (about 250 x 250 screen pixels: a third of the screen's width), and the door must come to under 5,120 unique 8 x 8 cells (it's 4,480 for a full screen of detail, so any picture fits). The logo and the title are each read into the same 600 KiB of low work RAM in turn, so each must fit there on its own.
 
 Without these files the build draws placeholders (`docs/front/placeholder`).
 

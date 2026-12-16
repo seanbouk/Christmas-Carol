@@ -295,6 +295,39 @@ def door():
     return np.clip(np.round(y * 32767), -32768, 32767).astype(np.int16)
 
 
+def door_slam():
+    """when the slam lands in door(): its first 10 ms past half the clip's peak (vblanks, 60 a second)"""
+    d = np.abs(door().astype(float))
+    fr = int(0.01 * SR)
+    i = next(i for i in range(0, len(d) - fr, fr) if d[i:i + fr].max() > d.max() * 0.5)
+    return int(i / SR * 60)
+
+
+# ---------------------------------------------------------------- the title's wind
+WIND_SR = 7350             # 65535 samples at most (a slot's loop end is 16-bit): 8.9 s. Wind lives under 3 kHz
+WIND_XF = 1.5              # seconds of crossfade where the loop meets itself
+WIND = [("13 high pitched wind.mp3", 62.0, 1.0),         # the moan round the buildings: (file, from, weight)
+        ("10 wind whistling through crack.mp3", 100.0, 0.45)]   # and the whistle through a gap
+
+
+def wind():
+    """the wind on the title: city wind (moaning and whistling round buildings and through gaps: no
+    leaves), from the BBC library's wind volume. A seamless loop of signed 8-bit at WIND_SR, as loud
+    as it can be (the game sets its level)"""
+    n = 65535
+    x = int(WIND_XF * WIND_SR)
+    mix = np.zeros(n + x)
+    for name, t0, w in WIND:
+        y = load(os.path.join(BBC, name), WIND_SR)[int(t0 * WIND_SR):int(t0 * WIND_SR) + n + x]
+        y = lp(hp(y, 70, WIND_SR), 3000, WIND_SR)
+        mix += y / np.sqrt(np.mean(y ** 2)) * w
+    a = np.sin(np.linspace(0, np.pi / 2, x))            # equal power: the tail fades into the head
+    out = mix[:n].copy()
+    out[:x] = mix[:x] * a + mix[n:n + x] * np.cos(np.linspace(0, np.pi / 2, x))
+    out *= 0.95 / np.abs(out).max()
+    return out
+
+
 BELL_CUT = 2.5             # seconds: the bell stops and the bang comes (EV_ORB in saturn/level/main.c)
 
 
@@ -332,6 +365,13 @@ def main():
     while len(res) % 16:
         res.append(0)
     assert len(res) <= 0x80000 - SRAM_RES - 0x10000, "the resident bank leaves room for a reverb ring"
+    # the title's wind after it (loaded with it; it plays before the game's sounds are wanted)
+    wind_off = len(res)
+    wpcm = np.clip(np.round(wind() * 127), -128, 127).astype(np.int8)
+    res += wpcm.tobytes()
+    while len(res) % 16:
+        res.append(0)
+    assert SRAM_RES + len(res) <= 0x78000, "the bank and the wind overrun the effects DSP's ring"
 
     # barks: auto lines, then each look line's takes
     bark_ids = ([b["id"] for b in CFG["auto"]] + [f"{l['id']}_{k}" for l in CFG["react"] for k in range(len(l["texts"]))]
@@ -370,7 +410,10 @@ def main():
          "#ifndef SOUND_DATA_H", "#define SOUND_DATA_H",
          f"#define SND_DAT_SIZE {len(dat)}", f"#define SND_LWRAM_OFF 0x{SND_LWRAM_OFF:X}", f"#define SND_VBUF_BYTES {VBUF_BYTES}",
          f"#define SND_RES_SIZE {len(res)}", f"#define SND_SILENT_TAIL {SILENT_TAIL}", f"#define SND_SRAM_RES 0x{SRAM_RES:X}",
-         f"#define SND_NSMP {len(table)}", f"#define SND_NBARK {len(btab)}"]
+         f"#define SND_NSMP {len(table)}", f"#define SND_NBARK {len(btab)}",
+         f"#define SND_WIND_OFF {wind_off}   /* the title's wind: in the bank, a loop of signed 8-bit */",
+         f"#define SND_WIND_LEN {len(wpcm)}", f"#define SND_WIND_RATE {WIND_SR}",
+         f"#define SND_DOOR_SLAM {door_slam()}   /* vblanks into the door: the slam (the wind stops) */"]
     for k in order:
         L.append(f"#define SND_{k.upper()} {first[k]}")
         L.append(f"#define SND_{k.upper()}_N {len(sets[k])}")
@@ -450,6 +493,7 @@ def main():
             gap = np.zeros(int(0.25 * SR))
             y = np.concatenate([np.concatenate([s, gap]) for s in sets[k]])
             wavfile.write(os.path.join(preview, k + ".wav"), SR, (y * 32767 * 0.9).astype(np.int16))
+        wavfile.write(os.path.join(preview, "wind_x3.wav"), WIND_SR, (np.tile(wpcm.astype(float) / 128, 3) * 32767 * 0.9).astype(np.int16))
         # a walk: stone, then boards, then up the stairs with creaks
         walk = np.zeros(int(18 * SR))
         t = 0.3

@@ -1,13 +1,15 @@
-/* The front end: the loading screen (the logo) and the title (the knocker), in VDP2's highest
- * resolution, 704x448 interlaced, before the level's own display is set up. Data: cd/FRONT.DAT and
+/* The front end: the loading screen (the logo) and the title (the knocker), in VDP2's hi-res mode,
+ * 640x448 interlaced, before the level's own display is set up. (704 wide needs the Saturn's other
+ * clock, and the SMPC's clock change resets the sound chip: 640 runs on the game's own, so the title
+ * has its wind.) Data: cd/FRONT.DAT and
  * gen/front.h (tools/front/build_front.py).
  *
  * The title is two layers. NBG0, in front: the door and its knocker, with a hole where the knocker's
  * brass is polished. NBG1, behind it: that polished brass, drawn by the CPU each frame as an environment
  * map. Each of its pixels looks up Scrooge's face (FACE_S) at a place set by the surface's slope there
  * (where its reflection lands, looking straight in), shifted as his head moves (more where the surface
- * is steep), and lit by the brass's own sheen. His head sways a little all the time (we're looking
- * through his eyes): both layers move with it, and the reflection slides and warps over the dome.
+ * is steep), with the door art's own gloss added over it. His head sways a little all the time: the
+ * door stays still, and his reflection slides and warps over the dome.
  *
  * VDP2 VRAM (512 KiB): NBG0's cells from 0x00000 (A0, A1, B0), its pattern names at 0x50000 (B0; two
  * pages, 2-word); NBG1's pattern names at 0x60000 (B1, one page) and its cells from 0x64000 (a blank
@@ -28,6 +30,7 @@
 #define N0_PND 0x50000
 #define N1_PND 0x60000
 #define N1_CPD 0x64000
+#define WIND_VOL 128                  /* the title's wind (Q8) */
 #define REFL_PAL 256                  /* NBG1's colours: CRAM 256..511 (NBG0's: 0..255) */
 #define LW_STAGE ((uint8_t *)0x20200000UL + 0x68000)   /* low work RAM above LEVEL.DAT (as the sound bank) */
 
@@ -136,8 +139,8 @@ front_logo_begin(void)
     vdp2_sprite_priority_set(0, 0);           /* VDP1's frame buffer isn't ours yet: hidden */
     vdp2_sprite_priority_set(1, 0);
     _fade(-255);
-    vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_DOUBLE, VDP2_TVMD_HORZ_HIRESO_B, VDP2_TVMD_VERT_224);
-    vdp2_tvmd_display_set();          /* (the SMPC's clock change: the sound chip is reset; main.c sets it up after) */
+    vdp2_tvmd_display_res_set(VDP2_TVMD_INTERLACE_DOUBLE, VDP2_TVMD_HORZ_HIRESO_A, VDP2_TVMD_VERT_224);
+    vdp2_tvmd_display_set();          /* (640: the same clock as the game's 320, so no SMPC clock change, which would reset the sound chip) */
     if (_read(0, FR_LOGO_BYTES)) {
         _palette(0, FR_LOGO_PAL_OFF);
         _copy(N0_PND, FR_LOGO_PND_OFF, FR_LOGO_PND_SIZE);
@@ -251,13 +254,10 @@ front_title(void)
         /* the head: a slow sway (x), a slower bob (y), leaning in and out */
         const int32_t sx = _wave(t, 3, 7, 11), sy = (_wave(t + 777, 2, 5, 9) * 2) / 3;
         const int32_t lean = 128 + (_sn(t / 2) >> 10);              /* leaning in and back: +-12% */
-        const fix16_t ox = (fix16_t)(sx * 6 * 256), oy = (fix16_t)(sy * 4 * 256);     /* up to ~6 px, ~4 px */
-        vdp2_scrn_scroll_x_set(VDP2_SCRN_NBG0, ox);
-        vdp2_scrn_scroll_y_set(VDP2_SCRN_NBG0, oy);
-        vdp2_scrn_scroll_x_set(VDP2_SCRN_NBG1, ox);
-        vdp2_scrn_scroll_y_set(VDP2_SCRN_NBG1, oy);
         _mirror(sx * 2, sy * 2, lean);              /* (k 8..31: ~8 to 30 texels at the sway's widest) */
         if (fade < 0) { fade += 6 * (int32_t)dt; if (fade > 0) fade = 0; _fade(fade); }
+        /* the wind, up over two seconds as the door comes up (it blows on till the door's slammed) */
+        audio_wind(t >= 120 ? WIND_VOL : (WIND_VOL * (int32_t)t) / 120);
         smpc_peripheral_process();
         smpc_peripheral_digital_port(1, &pad);
         if (started < 0) {

@@ -23,6 +23,10 @@ void audio_play(uint32_t smp, int32_t vol, int32_t pan, int32_t pitch, uint32_t 
 void audio_play_at(uint32_t smp, int32_t vol, int32_t pitch, int32_t x, int32_t y, int32_t z,
                    int32_t cx, int32_t cy, int32_t cz, int32_t s, int32_t c);
 
+/* the title's wind, looping: vol Q8 (0: off; changed while it plays: no restart) */
+void audio_wind(int32_t vol);
+void audio_wind_cut(uint32_t bark, uint32_t vblanks);   /* stop it that far into that line (the door's slam) */
+
 void audio_bark(uint32_t bark);     /* speak a line (cuts off the one before) */
 void audio_prefetch(uint32_t bark); /* read a line off the disc ahead of time, so it starts at once when asked for */
 bool audio_bark_busy(void);         /* a line asked for and not yet over */

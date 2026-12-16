@@ -1,5 +1,5 @@
 """The front end: the loading screen (the logo) and the title (the door knocker, Scrooge's face reflected
-in it, PRESS START), both in VDP2's highest resolution, 704x448 interlaced.
+in it, PRESS START), both in VDP2's hi-res mode, 640x448 interlaced.
 
     python tools/front/build_front.py [preview_dir]
 
@@ -10,7 +10,7 @@ Art (docs/front; placeholders are drawn when a file is missing, into docs/front/
     White mirror, black not; grey edges are fine (they fade the reflection into the brass).
   - mirror_height.png (optional): the polished part's shape as a height map (white nearest you). Without
     it the mirror is taken as a dome over its white area.
-Every picture is squeezed to 704x448 (the Saturn's pixels are narrower than tall: a 4:3 picture fills the
+Every picture is squeezed to 640x448 (the Saturn's pixels are narrower than tall: a 4:3 picture fills the
 TV) and cut to 256 colours. Keep text and anything important inside the middle 90% (TVs crop the edges),
 and avoid single-pixel horizontal lines (interlace makes them flicker).
 
@@ -29,8 +29,8 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 ART = os.path.join(ROOT, "docs", "front")
 PH = os.path.join(ART, "placeholder")
 SRC = os.path.join(ART, "source")
-W, H = 704, 448                       # the screen
-CW, CH = W // 8, H // 8               # in cells (88 x 56)
+W, H = 640, 448                       # the screen (hi-res A: the game's own clock)
+CW, CH = W // 8, H // 8               # in cells (80 x 56)
 MW = 1600                             # placeholder masters: 1600 x 1200, square pixels
 MH = 1200
 TEXT_N = 16                           # door palette entries kept for PRESS START (its fade)
@@ -107,7 +107,7 @@ def art(name, make):
 
 # ---------------------------------------------------------------- screens
 def squeeze(im, resample=Image.LANCZOS):
-    """a 4:3 square-pixel picture to the screen's 704x448 (its pixels narrower than tall), with a touch of
+    """a 4:3 square-pixel picture to the screen's 640x448 (its pixels narrower than tall), with a touch of
     vertical softening against interlace flicker"""
     im = im.convert("RGB").resize((W, H * 2), resample).resize((W, H), Image.BOX)
     return im
@@ -124,7 +124,7 @@ def quantise(im, n, transparent_mask=None):
 
 
 def cells(idx, cpd_off):
-    """unique 8x8 cells (8 bpp) and the 2-word pattern names for a 704x448 picture on a 128x64-cell
+    """unique 8x8 cells (8 bpp) and the 2-word pattern names for a 640x448 picture on a 128x64-cell
     plane (two pages); blank cells share one"""
     uniq, data, pnd = {}, bytearray(), np.zeros((64, 128), np.uint32)
     for cy in range(CH):

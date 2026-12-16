@@ -82,6 +82,10 @@
 - **Sources** (all CC0, Freesound, in the uncommitted `private/sfx/fs`, built into `SOUND.DAT`): the bell, [laft2k's servant bell](https://freesound.org/s/397621/); the bang, [BennettFilmTeacher's boom](https://freesound.org/s/523783/) with the tail of [their boom + reverb](https://freesound.org/s/608070/); the scream, [qubodup's cut of the Wilhelm scream](https://freesound.org/s/813308/), from craigsmith's CC0 transfer of the original 1951 session.
 - **Test:** `-DTEST_SEATED=0 -DTEST_SCENE` calls him at once, stands when he points and goes to the window; record it with `sndrec.sh` (about 4 minutes).
 
+## The title's wind (2026-12-16)
+
+A loop in sound RAM after the resident bank, on its own slot (31), from the BBC wind volume (city wind: the moan of "13 high pitched wind" with the whistle of "10 wind whistling through crack" under it; no leaves). It fades up with the title and is cut at the door's slam (`audio_wind`, `audio_wind_cut`). See `docs/front/README.md`.
+
 ## Front/back and up/down: what the Saturn can do
 
 The SCSP gives each of its 32 voices:

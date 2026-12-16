@@ -1953,17 +1953,13 @@ main(void)
     bool data_ok = level_face_vert_start[NF] == NV && level_face_quad_start[NF] == NQ && _load_level_dat();
     for (uint32_t f = 0; f < NF; f++)
         if (level_face_nu[f] + 1u > LEVEL_MAX_GRID || level_face_nv[f] + 1u > LEVEL_MAX_GRID) data_ok = false;
-#ifdef FRONT
-    front_logo_end();
-    if (data_ok) front_title();         /* the knocker, then black */
-    front_end();
-    /* The front end's 704-wide mode runs the Saturn on its other clock, and the SMPC's clock change
-     * resets everything but this CPU: the sound chip with it (both ways). So the sound is set up only
-     * now, back on the game's clock; then the front door, in the dark (the game fades up after it). */
-    audio_hw_init();
-#endif
     if (data_ok) audio_load((void *)LWRAM(0));   /* no sound if its files are missing; the level still runs */
 #ifdef FRONT
+    front_logo_end();
+    if (data_ok) front_title();         /* the knocker in the wind, then black */
+    front_end();
+    /* the front door, in the dark: the wind stops as it slams (the game fades up after it) */
+    audio_wind_cut(SND_DOOR, SND_DOOR_SLAM);
     audio_bark(SND_DOOR);
 #endif
     dbgio_init();

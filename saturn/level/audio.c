@@ -8,7 +8,8 @@
  *   the scene its next line), so most start at once. Otherwise a line's read when it's asked for and
  *   plays once its first sectors are in, ~0.25 s later (the drive gives ~27 times what a line needs).
  *   A sector's read every 45 s the disc's not been used, so the drive never spins down.)
- *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, creaks)
+ *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, creaks), then
+ *                    the title's wind (a loop, played by WIND_SLOT)
  *   0x78000-0x7BFFF  the effects DSP's ring (idle: see audio_hw_init)
  * Slots 1..AUDIO_SLOTS-1 play effects, round robin, the oldest taken when all are busy. */
 #include <yaul.h>
@@ -31,6 +32,7 @@
 #define LEAD_SECTORS 4u             /* read before the line starts (1.5 s) */
 #define SECTORS_A_FRAME 4u          /* most moved out of the CD block a frame (the drive gives ~2.5) */
 #define AUDIO_SLOTS 24
+#define WIND_SLOT 31                /* the title's wind (effects use 1..AUDIO_SLOTS-1) */
 #define DELAYED_MAX 8
 /* DIPAN's side bit: set, the level falls on the left (the sound moves right). Checked against
  * Mednafen's output (saturn/level: TEST_SND) */
@@ -67,6 +69,11 @@ static int32_t _cd_buf = -1;
 static uint32_t _cd_left, _cd_idle;
 static int32_t _want_play = -1, _want_pre = -1;
 #define KEEPALIVE_VB (45u * 60u)    /* a sector read after this long without one: the drive keeps spinning */
+
+/* the wind: on, and the line whose moment (so many vblanks in) cuts it */
+static bool _wind_on;
+static int32_t _wind_cut_bark = -1;
+static uint32_t _wind_cut_vb;
 
 static const int16_t _ima_step[89] = {
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88,
@@ -262,6 +269,32 @@ _play_now(uint32_t smp, int32_t vol, int32_t pan, int32_t pitch)
      * of a one-shot sample sang a tone at half its sample rate, the high whine on the stairs) */
     _slot_start(slot, SND_SRAM_RES + snd_smp[smp][0], true, true, (uint16_t)len, (uint16_t)(len + SND_SILENT_TAIL - 1),
                 _oct_fns(22050, pitch), snd_tl[vol], _dipan(pan));
+}
+
+void
+audio_wind(int32_t vol)
+{
+    if (_lw == NULL) return;
+    if (vol <= 0) {
+        if (_wind_on) _slot_off(WIND_SLOT, false);
+        _wind_on = false;
+        return;
+    }
+    if (vol > 256) vol = 256;
+    if (!_wind_on) {
+        _slot_start(WIND_SLOT, SND_SRAM_RES + SND_WIND_OFF, true, true, 0, (uint16_t)(SND_WIND_LEN - 1),
+                    _oct_fns(SND_WIND_RATE, 1024), snd_tl[vol], 0);
+        _wind_on = true;
+    } else {
+        scsp_slot_word_set(WIND_SLOT, 6, snd_tl[vol]);   /* TL alone (STWINH, SDIR 0) */
+    }
+}
+
+void
+audio_wind_cut(uint32_t bark, uint32_t vblanks)
+{
+    _wind_cut_bark = (int32_t)bark;
+    _wind_cut_vb = vblanks;
 }
 
 void
@@ -495,6 +528,10 @@ audio_update(void)
     }
     if (!_v_live) return;
     const vbuf_t *vb = &_vb_[_pb];
+    if (_wind_on && _v_on && _vb_[_pb].bark == _wind_cut_bark && _vb - _v_t0 >= _wind_cut_vb) {
+        audio_wind(0);                  /* (the door slammed on it) */
+        _wind_cut_bark = -1;
+    }
     if (!_v_on) {
         if (vb->got < vb->nsec && vb->got < LEAD_SECTORS) return;     /* still coming off the disc */
         _voice_fill(VOICE_START);
