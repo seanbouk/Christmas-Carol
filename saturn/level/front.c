@@ -41,12 +41,15 @@ _wait(uint32_t vblanks)
     while (vblanks--) { vdp2_sync(); vdp2_sync_wait(); }
 }
 
+/* a part of FRONT.DAT to the staging area (the logo, then the title over it: the logo's in VRAM by
+ * then); _dat is set so the file's offsets still find their way */
 static bool
 _read(uint32_t off, uint32_t bytes)
 {
     const cdfs_filelist_entry_t * const e = disc_find("FRONT.DAT", 9, FR_DAT_SIZE);
     if (e == NULL) return false;
-    return cd_block_sectors_read(e->starting_fad + off / 2048, LW_STAGE + off, (bytes + 2047) / 2048 * 2048) == 0;
+    _dat = LW_STAGE - off;
+    return cd_block_sectors_read(e->starting_fad + off / 2048, LW_STAGE, (bytes + 2047) / 2048 * 2048) == 0;
 }
 
 static void
@@ -130,7 +133,6 @@ front_logo_begin(void)
 {
     for (uint32_t i = 0; i < 2048; i++) _cram_save[i] = CRAM16[i];
     _cycp_save = *vdp2_vram_cycp_get();
-    _dat = LW_STAGE;
     vdp2_sprite_priority_set(0, 0);           /* VDP1's frame buffer isn't ours yet: hidden */
     vdp2_sprite_priority_set(1, 0);
     _fade(-255);

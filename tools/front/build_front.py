@@ -168,10 +168,10 @@ def face(path, box, flip, gamma=1.0):
     return np.clip(np.round(a * 31), 0, 31).astype(np.uint8)
 
 
-def reflection_tables(mirror, height):
+def reflection_tables(mirror, height, gloss):
     """for each pixel of the mirror's bounding box of cells: where it looks in the face (du, dv from the
-    face's middle, at rest), how far that moves as your head moves (k), and the brass's light (shade
-    0-6; 7: not mirror). A convex mirror: the normal from the height map; your eye straight in front."""
+    face's middle, at rest), how far that moves as your head moves (k), and the gloss added over it
+    (0-6; 7: not mirror). A convex mirror: the normal from the height map; your eye straight in front."""
     m = mirror.astype(float) / 255
     ys, xs = np.nonzero(m > 0.02)
     x0, x1 = (xs.min() // 8) * 8, (xs.max() // 8 + 1) * 8
@@ -191,15 +191,15 @@ def reflection_tables(mirror, height):
     dv = np.clip(np.round(ry / span * 127), -127, 127)
     # your head moving shifts it more where the surface is steep (the edges): k 8..31
     k = np.clip(np.round(8 + 23 * (1 - n[..., 2]) * 3), 8, 31)
-    # the lamp (upper left, in front): diffuse sheen on the brass, 0..6
-    L = np.array([-0.45, -0.55, 0.7]); L /= np.linalg.norm(L)
-    sh = np.clip(np.round((n @ L) * 7.5 - 0.8), 0, 6)
-    sh = np.where(m > 0.5, sh, 7)
-    # mixed edge pixels: ordered dither between mirror and not (a blend, at this resolution)
+    # the gloss: whatever the door art shows inside the mirror (the sky's glint on it) is added over the
+    # face, in 7 levels (0: none), ordered-dithered between them
     bayer = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16
     th = np.tile(bayer, (H // 4, W // 4))
-    sh = np.where((m > 0.02) & (m <= 0.5) & (m * 2 > th), np.clip(sh, 0, 6), sh)
-    sh = np.where((m > 0.02) & (m <= 0.5) & (m * 2 > th), np.clip(np.round((n @ L) * 7.5 - 0.8), 0, 6), sh)
+    g = np.clip(gloss / GLOSS_TOP, 0, 1) ** (1 / GLOSS_GAMMA) * 6
+    sh = np.clip(np.floor(g + th), 0, 6)
+    sh = np.where(m > 0.5, sh, 7)
+    # mixed edge pixels: ordered dither between mirror and not (a blend, at this resolution)
+    sh = np.where((m > 0.02) & (m <= 0.5) & (m * 2 > th), np.clip(np.floor(g + th), 0, 6), sh)
     box = (slice(y0, y1), slice(x0, x1))
     w = (sh[box].astype(np.uint8) & 7) | (k[box].astype(np.uint8) << 3)
     # stored cell by cell, each cell's rows in turn (the order the VRAM holds them)
@@ -213,20 +213,25 @@ def reflection_tables(mirror, height):
     return tab.tobytes(), (x0, y0, cw, ch), m > 0.5
 
 
-def refl_palette(ghost):
-    """32 + shade * 32 + luminance: the brass, lit by its shade, carrying the face's light; Marley's the
-    same, but his face gives off its own dismal light ("like a bad lobster in a dark cellar")"""
+GLOSS_TOP = 200.0                     # door-art luminance taken as the brightest gloss level
+GLOSS_GAMMA = 1.6                     # levels spaced for the faint glints
+GLOSS_FLOOR = 22.0                    # door-art luminance below this inside the mirror is the glass, not gloss
+
+
+def refl_palette(ghost, gloss_rgb):
+    """32 + gloss * 32 + luminance: the black glass carrying the face's light (Scrooge's warm in the
+    lamplight; Marley's his own dismal light, "like a bad lobster in a dark cellar"), the sky's glint
+    added over it"""
     words = [0] * 256
-    brass = np.array([1.0, 0.76, 0.42])
     for s in range(7):
+        add = gloss_rgb * (s / 6) ** GLOSS_GAMMA * GLOSS_TOP / 255   # gloss_rgb: its hue, brightest part 1
         for l in range(32):
-            metal = 0.10 + 0.32 * s / 6
             f = (l / 31) ** 1.1
             if ghost:
-                c = brass * metal * 0.45 + np.array([0.62, 0.95, 0.80]) * f * 1.05
+                c = np.array([0.62, 0.95, 0.80]) * f * 1.05
             else:
-                c = brass * (metal * 0.55 + f * 0.95)
-            words[32 + s * 32 + l] = rgb555(np.clip(c, 0, 1) * 255)
+                c = np.array([1.0, 0.80, 0.58]) * f * 0.85
+            words[32 + s * 32 + l] = rgb555(np.clip(c + add, 0, 1) * 255)
     return np.array(words, ">u2").tobytes()
 
 
@@ -262,7 +267,13 @@ def main():
         dist = distance_transform_edt(mir > 127, sampling=(1.0, par))
         r = dist.max()
         hgt = np.sqrt(np.clip(1 - ((r - dist) / r) ** 2, 0, 1)) * 255
-    tab, (rx0, ry0, rcw, rch), is_mirror = reflection_tables(mir, hgt)
+    # the gloss: the door art's own light inside the mirror, and its hue
+    da = np.asarray(d).astype(float)
+    gl = np.clip(da.max(-1) - GLOSS_FLOOR, 0, None) * (mir > 127)     # (the black glass's own grain: none)
+    gw = gl[..., None] * (gl[..., None] > 30)
+    gloss_rgb = (da * gw).sum((0, 1)) / max(gw.sum(), 1e-6) if gw.sum() > 0 else np.ones(3) * 200
+    gloss_rgb = gloss_rgb / gloss_rgb.max()
+    tab, (rx0, ry0, rcw, rch), is_mirror = reflection_tables(mir, hgt, gl)
     didx, dpal = quantise(d, TEXT0 - 1, transparent_mask=is_mirror)
     # PRESS START: its own 16 entries (the game fades them), drawn into the door's bottom panel
     txt = Image.new("L", (W, H), 0)
@@ -286,7 +297,7 @@ def main():
     blobs = [("LOGO_PAL", palette_words(lpal, 1)), ("LOGO_PND", lpnd), ("LOGO_CPD", lcells),
              ("DOOR_PAL", palette_words(dpal, 1)), ("DOOR_PND", dpnd), ("DOOR_CPD", dcells),
              ("REFL_TAB", tab), ("FACE_S", sface.tobytes()), ("FACE_M", mface.tobytes()),
-             ("REFL_PAL_S", refl_palette(False)), ("REFL_PAL_M", refl_palette(True))]
+             ("REFL_PAL_S", refl_palette(False, gloss_rgb)), ("REFL_PAL_M", refl_palette(True, gloss_rgb))]
     dat, L = bytearray(), ["/* generated by tools/front/build_front.py: the front end (cd/FRONT.DAT) */",
                            "#ifndef FRONT_DATA_H", "#define FRONT_DATA_H"]
     logo_end = None
@@ -312,7 +323,7 @@ def main():
     assert dn * 64 <= 0x50000, "the door's cells overrun its VRAM (A0, A1 and B0 up to 0x50000)"
     assert ln * 64 <= 0x50000
     assert rcw * rch * 64 <= 0x10000 - 0x800, "the mirror's cells overrun B1"
-    assert FR_FIT(len(dat)), "FRONT.DAT doesn't fit in low work RAM below the sound's keep-alive sector"
+    assert FR_FIT(logo_end) and FR_FIT(len(dat) - logo_end), "FRONT.DAT doesn't fit in low work RAM below the sound's keep-alive sector"
     if preview:
         os.makedirs(preview, exist_ok=True)
         lp = np.zeros((256, 3)); lp[1:len(lpal) + 1] = lpal
@@ -323,7 +334,7 @@ def main():
         img = dp[didx]
         # the reflection at rest, as the game draws it
         t3 = np.frombuffer(tab, np.uint8).reshape(-1, 3)
-        pal = np.frombuffer(refl_palette(False), ">u2")
+        pal = np.frombuffer(refl_palette(False, gloss_rgb), ">u2")
         out = np.zeros((rch * 8, rcw * 8, 3))
         i = 0
         for cy in range(rch):
@@ -344,8 +355,8 @@ def main():
 
 
 def FR_FIT(n):
-    # read whole (logo, then title) from 0x68000: clear of the sector the sound reads to keep the drive
-    # spinning (after its two line buffers: saturn/level/audio.c), which may come while the title waits
+    # the logo, then the title, each read to 0x68000: clear of the sector the sound reads to keep the
+    # drive spinning (after its two line buffers: saturn/level/audio.c), which may come while the title waits
     return n <= 2 * ((0x100000 - 0x68000 - 2048) // 2 // 2048 * 2048)
 
 
