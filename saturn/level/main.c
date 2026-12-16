@@ -159,7 +159,8 @@ static bool _candle_out;           /* snuffed (relit from the fire) */
 
 /* Marley's ghost (Observe, from the chair): he comes in through the heavy door, crosses the lobby,
  * passes into the sitting-room (the fire leaps up) and sits across the fire. A sprite in the scene,
- * meshed (the VDP1's dither, its phase flipped each frame: a soft half), and a blue light. */
+ * half-transparent (VDP1 half-transparency through his own palette), its highlights drawn again over
+ * it opaque, and a blue light. (He was meshed once: the dither, its phase flipped each frame.) */
 static int32_t _ghost_t = -1;      /* vblanks since he came, or -1 */
 static bool _ghost_on;             /* his light this frame */
 static int32_t _gpos[3];           /* his light: his chest, game Q10 */
