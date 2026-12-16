@@ -72,6 +72,13 @@ static int32_t _want_play = -1, _want_pre = -1;
 
 /* the wind: on, and the line whose moment (so many vblanks in) cuts it */
 static bool _wind_on;
+static int32_t _wind_vol;           /* as last set (Q8) */
+#ifndef WIND_DIP_VB
+#define WIND_DIP_VB 24              /* the door nearly shut: the wind sinks over this long before the cut */
+#endif
+#ifndef WIND_DIP_TO
+#define WIND_DIP_TO 100             /* ... to this much of itself (Q8: ~40%) */
+#endif
 static int32_t _wind_cut_bark = -1;
 static uint32_t _wind_cut_vb;
 
@@ -281,6 +288,7 @@ audio_wind(int32_t vol)
         return;
     }
     if (vol > 256) vol = 256;
+    _wind_vol = vol;
     if (!_wind_on) {
         _slot_start(WIND_SLOT, SND_SRAM_RES + SND_WIND_OFF, true, true, 0, (uint16_t)(SND_WIND_LEN - 1),
                     _oct_fns(SND_WIND_RATE, 1024), snd_tl[vol], 0);
@@ -528,9 +536,17 @@ audio_update(void)
     }
     if (!_v_live) return;
     const vbuf_t *vb = &_vb_[_pb];
-    if (_wind_on && _v_on && _vb_[_pb].bark == _wind_cut_bark && _vb - _v_t0 >= _wind_cut_vb) {
-        audio_wind(0);                  /* (the door slammed on it) */
-        _wind_cut_bark = -1;
+    if (_wind_on && _v_on && _vb_[_pb].bark == _wind_cut_bark) {
+        const uint32_t in = _vb - _v_t0;
+        if (in >= _wind_cut_vb) {
+            audio_wind(0);              /* (the door slammed on it) */
+            _wind_cut_bark = -1;
+        } else if (in + WIND_DIP_VB > _wind_cut_vb) {
+            /* the door all but shut: less of the wind gets in (TL only; _wind_vol kept) */
+            const int32_t left = (int32_t)(_wind_cut_vb - in);           /* WIND_DIP_VB .. 1 */
+            const int32_t f = WIND_DIP_TO + ((256 - WIND_DIP_TO) * left) / WIND_DIP_VB;
+            scsp_slot_word_set(WIND_SLOT, 6, snd_tl[(_wind_vol * f) >> 8]);
+        }
     }
     if (!_v_on) {
         if (vb->got < vb->nsec && vb->got < LEAD_SECTORS) return;     /* still coming off the disc */

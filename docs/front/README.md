@@ -30,7 +30,7 @@ Now in use: the logo and door from Gemini (Dec 2026), the mirror cut from the do
 
 ## The wind
 
-The title's wind is a loop in sound RAM, after the effects bank (`tools/audio/build_sound.py`: `wind()`). It's a mix of the BBC wind volume's "13 high pitched wind" (the moan) and "10 wind whistling through crack" (the whistle), low-passed at 3 kHz with no leaves in it, at 7350 Hz, 65,535 samples (8.9 s: a slot's loop end is 16-bit), crossfaded into itself. It fades up over two seconds with the title (`WIND_VOL` in `front.c`), blows on through the black, and is cut at the door's slam (`SND_DOOR_SLAM`, found in the door clip by the build).
+The title's wind is a loop in sound RAM, after the effects bank (`tools/audio/build_sound.py`: `wind()`). It's a mix of the BBC wind volume's "13 high pitched wind" (the moan) and "10 wind whistling through crack" (the whistle), low-passed at 3 kHz with no leaves in it, at 7350 Hz, 65,535 samples (8.9 s: a slot's loop end is 16-bit), crossfaded into itself. It fades up over two seconds with the title (`WIND_VOL` in `front.c`), blows on through the black, sinks to about 40% over the 0.4 s before the door shuts (`WIND_DIP_VB`, `WIND_DIP_TO` in `audio.c`: the door all but closed), and is cut at its slam (`SND_DOOR_SLAM`, found in the door clip by the build).
 
 Limits: the mirror's bounding box must fit 64 KiB of cells (about 250 x 250 screen pixels: a third of the screen's width), and the door must come to under 5,120 unique 8 x 8 cells (it's 4,480 for a full screen of detail, so any picture fits). The logo and the title are each read into the same 600 KiB of low work RAM in turn, so each must fit there on its own.
 
