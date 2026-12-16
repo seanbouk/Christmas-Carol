@@ -12,7 +12,8 @@ EMU="${EMU:-mednafen}"
 if [ "$EMU" = mednafen ]; then FIRST="${5:-16}"; else FIRST="${5:-1.5}"; fi
 mkdir -p "$OUT"
 TMP="$(mktemp -d)"
-cp "${CUE%.cue}.iso" "$CUE" "$TMP/"
+# the cue and the image it names (an .iso, or a raw .bin)
+cp "$(dirname "$CUE")/$(sed -n 's/^FILE "\(.*\)".*/\1/p' "$CUE" | tr -d '\r')" "$CUE" "$TMP/"
 rm -f "$OUT"/shot*.png
 DISC="$TMP/$(basename "$CUE")"
 

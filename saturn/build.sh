@@ -20,7 +20,9 @@ make -C "$WORK/$PROGRAM" -j"$(nproc)"
 
 mkdir -p "$REPO/build/saturn"
 cp "$WORK/$PROGRAM/$PROGRAM.iso" "$WORK/$PROGRAM/$PROGRAM.cue" "$REPO/build/saturn/"
+# and a raw bin/cue (MODE1/2352) for the Satiator and other ODEs: build/saturn/sat/
+python3 "$REPO/tools/saturn/iso2bin.py" "$REPO/build/saturn/$PROGRAM.iso"
 # Double-click launcher for Windows (Mednafen location can be overridden with MEDNAFEN_EXE)
 MEDNAFEN_EXE="${MEDNAFEN_EXE:-C:\\Users\\Sean\\tools\\mednafen\\mednafen.exe}"
 printf '@echo off\r\nstart "" "%s" "%%~dp0%s.cue"\r\n' "$MEDNAFEN_EXE" "$PROGRAM" > "$REPO/build/saturn/$PROGRAM.bat"
-echo "built: build/saturn/$PROGRAM.cue (double-click build/saturn/$PROGRAM.bat to run)"
+echo "built: build/saturn/$PROGRAM.cue (double-click build/saturn/$PROGRAM.bat to run); for the Satiator: build/saturn/sat/$PROGRAM.bin + .cue"
