@@ -44,7 +44,7 @@ _load_level_dat(void)
     if (e == NULL || e->size > LWRAM_SIZE) return false;
     {
         const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
-        if (cd_block_sectors_read(e->starting_fad, (void *)LWRAM(0), sectors * CDFS_SECTOR_SIZE) != 0) return false;
+        if (!disc_read(e->starting_fad, (void *)LWRAM(0), sectors * CDFS_SECTOR_SIZE)) return false;
         level_tex = (const uint16_t *)LWRAM(LEVEL_DAT_TEX_OFF);
         level_cl_vis = (const uint32_t *)LWRAM(LEVEL_DAT_CLVIS_OFF);
         return true;

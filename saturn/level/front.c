@@ -58,7 +58,7 @@ _read(uint32_t off, uint32_t bytes)
     const cdfs_filelist_entry_t * const e = disc_find("FRONT.DAT", 9, FR_DAT_SIZE);
     if (e == NULL) return false;
     _dat = LW_STAGE - off;
-    return cd_block_sectors_read(e->starting_fad + off / 2048, LW_STAGE, (bytes + 2047) / 2048 * 2048) == 0;
+    return disc_read(e->starting_fad + off / 2048, LW_STAGE, (bytes + 2047) / 2048 * 2048);
 }
 
 static void

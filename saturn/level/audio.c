@@ -148,6 +148,50 @@ audio_vblanks(void)
     return _vb;
 }
 
+/* The CD block's data, a sector at a time through its 32-bit window (0x25818000), as Sega's own
+ * libraries take it. libyaul reads its 16-bit data register instead, which Yabause (the emulator in
+ * browsers, with its stand-in for the BIOS) answers with zeros: the file system read as nothing
+ * (2026-12-17). */
+#define CD_HIRQ ((volatile uint16_t *)0x25890008UL)
+#define CD_HIRQ_DRDY 0x0002
+#define CD_DATA ((volatile uint32_t *)0x25818000UL)
+
+bool
+disc_transfer(void *dst, uint32_t nsec)
+{
+    if (cd_block_cmd_sector_data_get_delete(0, 0, (uint16_t)nsec) != 0) return false;
+    uint32_t tries = 0;
+    while (!(*CD_HIRQ & CD_HIRQ_DRDY)) if (++tries > 2000000u) return false;
+    uint32_t *d = (uint32_t *)dst;
+    for (uint32_t i = 0; i < nsec * (2048u / 4u); i++) d[i] = *CD_DATA;
+    return cd_block_cmd_data_transfer_end() == 0;
+}
+
+bool
+disc_read(uint32_t fad, void *dst, uint32_t bytes)
+{
+    uint32_t left = (bytes + 2047u) / 2048u;
+    if (cd_block_cmd_selector_reset(0, 0) != 0) return false;
+    if (cd_block_cmd_cd_dev_connection_set(0) != 0) return false;
+    if (cd_block_cmd_disk_play(0, fad, (int32_t)left) != 0) return false;
+    uint8_t *p = (uint8_t *)dst;
+    while (left > 0) {
+        uint32_t n;
+        while ((n = (uint32_t)cd_block_cmd_sector_number_get(0)) == 0) { }
+        if (n > left) n = left;
+        if (!disc_transfer(p, n)) return false;
+        p += n * 2048u;
+        left -= n;
+    }
+    return true;
+}
+
+static void
+_cdfs_sector(sector_t sector, sector_buffer_t *buf)
+{
+    (void)disc_read(LBA2FAD(sector), buf, 2048u);
+}
+
 const cdfs_filelist_t *
 disc_files(void)
 {
@@ -156,7 +200,9 @@ disc_files(void)
     if (!ok) {
         cdfs_filelist_entry_t * const e = cdfs_entries_alloc(-1);
         if (e == NULL) return NULL;
-        cdfs_config_default_set();
+        static sector_buffer_t sec __aligned(4);
+        static const cdfs_config_t cfg = { .sector_read = _cdfs_sector, .sectors = &sec, .sector_count = 1 };
+        cdfs_config_set(&cfg);
         cdfs_filelist_init(&fl, e, -1);
         cdfs_filelist_root_read(&fl);
         ok = true;
@@ -182,7 +228,7 @@ _cd_read(const char *name, uint32_t len, void *dst, uint32_t want)
     const cdfs_filelist_entry_t *e = disc_find(name, len, want);
     if (e == NULL) return false;
     const uint32_t sectors = (e->size + CDFS_SECTOR_SIZE - 1) / CDFS_SECTOR_SIZE;
-    return cd_block_sectors_read(e->starting_fad, dst, sectors * CDFS_SECTOR_SIZE) == 0;
+    return disc_read(e->starting_fad, dst, sectors * CDFS_SECTOR_SIZE);
 }
 
 bool
@@ -418,7 +464,7 @@ _cd_drain(void)
     if (n > SECTORS_A_FRAME) n = SECTORS_A_FRAME;
     if (n > _cd_left) n = _cd_left;
     uint8_t * const dst = _cd_buf == 2 ? _buf(2) : _buf(_cd_buf) + _vb_[_cd_buf].got * SECTOR;
-    if (cd_block_transfer_data(0, 0, dst, n * SECTOR) != 0) return;
+    if (!disc_transfer(dst, n)) return;
     _cd_left -= n;
     if (_cd_buf != 2) _vb_[_cd_buf].got += n;
     if (_cd_left == 0) _cd_buf = -1;
