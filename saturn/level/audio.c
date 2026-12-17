@@ -9,9 +9,11 @@
  *   plays once its first sectors are in, ~0.25 s later (the drive gives ~27 times what a line needs).
  *   A sector's read every 45 s the disc's not been used, so the drive never spins down.)
  *   0x20000-         the resident bank: signed 8-bit samples at 22050 Hz (footsteps, creaks), then
- *                    the title's wind (a loop, played by WIND_SLOT)
- *   0x78000-0x7BFFF  the effects DSP's ring (idle: see audio_hw_init)
- * Slots 1..AUDIO_SLOTS-1 play effects, round robin, the oldest taken when all are busy. */
+ *                    the title's wind (a loop, played by WIND_SLOT), then the music box's tines
+ *   0x7C000-0x7FFFF  the effects DSP's ring: the music box's reverb (tools/audio/carol.py)
+ * Slots 1..AUDIO_SLOTS-1 play effects, round robin, the oldest taken when all are busy; the music box
+ * plays on MUS_SLOT0..30, its notes started from the vblank interrupt (to the frame, whatever the
+ * game's rate), never while the main loop is part way through setting a slot (_busy). */
 #include <yaul.h>
 
 #include <string.h>
@@ -31,14 +33,30 @@
 #define SECTOR_SMP (SECTOR * 2u)    /* samples in a sector of ADPCM */
 #define LEAD_SECTORS 4u             /* read before the line starts (1.5 s) */
 #define SECTORS_A_FRAME 4u          /* most moved out of the CD block a frame (the drive gives ~2.5) */
-#define AUDIO_SLOTS 24
+#define AUDIO_SLOTS 18
+#define MUS_SLOT0 18                /* the music box: 18..30 */
+#define MUS_SLOTS 13
 #define WIND_SLOT 31                /* the title's wind (effects use 1..AUDIO_SLOTS-1) */
+#define MUS_IMXL 7                  /* the music's send to the reverb (full) */
+#ifndef MUS_EFSDL
+#define MUS_EFSDL 7                 /* the reverb's return (full): EFREG 14 left, 15 right, through slots 14, 15 */
+#endif
+#define MUS_TAIL 360                /* after the last note, this long (vblanks) before the box's last chord is let go */
+#define MUS_FADE_RR 8               /* ... over a couple of seconds */
+#define MUS_RR 14                   /* a ringing note cut off for a new one: let go over ~0.1 s */
 #define DELAYED_MAX 8
 /* DIPAN's side bit: set, the level falls on the left (the sound moves right). Checked against
  * Mednafen's output (saturn/level: TEST_SND) */
 #define PAN_SIDE_RIGHT 0x10
 
 static volatile uint32_t _vb;       /* vblanks since boot */
+static volatile bool _busy;         /* the main loop is setting a slot: the interrupt leaves the SCSP alone */
+static uint8_t _dp[32];             /* each slot's DIPAN, as last set */
+static uint8_t _ef[32];             /* each slot's EFSDL << 5 | EFPAN (the DSP's outputs come out through slots 0..15) */
+static volatile int32_t _mus_t0 = -1;   /* the music box: vblank it starts (-1: not yet, -2: played) */
+static volatile uint32_t _mus_i;    /* its next note */
+static uint32_t _mus_on;            /* its slots keyed on */
+static uint32_t _mus_next;
 static uint8_t *_lw;                /* low work RAM from SND_LWRAM_OFF: two line buffers, then a sector */
 static uint32_t _dat_fad;           /* SOUND.DAT on the disc */
 
@@ -106,14 +124,22 @@ audio_hw_init(void)
      * program writes nothing; the ring goes to the top of sound RAM (16 KiB, kept free). */
     volatile uint16_t * const dsp = (volatile uint16_t *)0x25B00700UL;   /* COEF, MADRS, then MPRO */
     for (uint32_t i = 0; i < (0x0C00 - 0x0700) / 2; i++) dsp[i] = 0;
-    scsp_rbl_rbp_set(scsp_rbl_rbp_pack(0, 0x78000));
+    /* then the music box's reverb (it hears only MIXS 0, which only the music's slots send to, and
+     * its outputs are heard only once the music starts) */
+    scsp_rbl_rbp_set(scsp_rbl_rbp_pack(0, 0x7C000));
+    for (uint32_t i = 0; i < 64; i++) dsp[i] = carol_coef[i];
+    for (uint32_t i = 0; i < 32; i++) dsp[0x40 + i] = carol_madrs[i];
+    for (uint32_t i = 0; i < CAROL_MPRO_N; i++) dsp[0x80 + i] = carol_mpro[i];
     scsp_mvol_set(scsp_mvol_pack(true, false, 15));
 }
+
+static void _mus_tick(void);
 
 void
 audio_vblank(void)
 {
     _vb++;
+    if (_mus_t0 >= 0 && !_busy) _mus_tick();         /* (_vb - _mus_t0 may be "negative": the delay) */
 }
 
 uint32_t
@@ -207,12 +233,51 @@ _dipan(int32_t pan)
 static void
 _slot_off(uint8_t slot, bool settle)
 {
+    const bool was = _busy;
+    _busy = true;
     scsp_slot_kyonb_set(slot, false);
     scsp_slot_kyonex_execute();
     if (settle) {
         volatile uint16_t * const r = (volatile uint16_t *)0x25B00400UL;   /* a common register */
         for (uint32_t i = 0; i < 64; i++) (void)*r;                         /* ~0.1 ms over the bus */
     }
+    _busy = was;
+}
+
+/* a slot's registers set and keyed on */
+static void
+_slot_key(uint8_t slot, uint32_t sa, bool pcm8, bool loop, uint16_t lsa, uint16_t lea, uint16_t octfns, uint8_t tl,
+          uint8_t dipan, uint8_t d1r, uint8_t rr, uint8_t imxl)
+{
+    const bool was = _busy;
+    _busy = true;
+    scsp_slot_regs_t r = { 0 };
+    r.lpctl = loop ? 1 : 0;
+    r.pcm8b = pcm8 ? 1 : 0;
+    r.sa_high = (sa >> 16) & 0xF;
+    r.sa = sa & 0xFFFF;
+    r.lsa = lsa;
+    r.lea = lea;
+    r.ar = 31;
+    r.d1r = d1r;
+    r.d2r = d1r;
+    r.krs = 15;
+    r.rr = rr;
+    r.tl = tl;
+    r.oct = (octfns >> 11) & 0xF;
+    r.fns = octfns & 0x3FF;
+    r.isel = 0;
+    r.imxl = imxl;
+    r.disdl = 7;
+    r.dipan = dipan;
+    r.efsdl = _ef[slot] >> 5;
+    r.efpan = _ef[slot] & 31;
+    _dp[slot] = dipan;
+    for (uint8_t w = 1; w < SCSP_SLOT_WORD_COUNT; w++) scsp_slot_word_set(slot, w, r.raw[w]);
+    scsp_slot_word_set(slot, 0, r.raw[0]);
+    scsp_slot_kyonb_set(slot, true);
+    scsp_slot_kyonex_execute();
+    _busy = was;
 }
 
 static void
@@ -221,38 +286,7 @@ _slot_start(uint8_t slot, uint32_t sa, bool pcm8, bool loop, uint16_t lsa, uint1
     const bool was_on = slot == VOICE_SLOT || (_slot_on & (1u << slot)) != 0;
     if (was_on) _slot_off(slot, true);
     if (slot != VOICE_SLOT) _slot_on |= 1u << slot;
-    scsp_slot_regs_t r = { 0 };
-    r.kyonb = 0;
-    r.sbctl = 0;
-    r.ssctl = 0;
-    r.lpctl = loop ? 1 : 0;
-    r.pcm8b = pcm8 ? 1 : 0;
-    r.sa_high = (sa >> 16) & 0xF;
-    r.sa = sa & 0xFFFF;
-    r.lsa = lsa;
-    r.lea = lea;
-    r.ar = 31;
-    r.d1r = 0;
-    r.d2r = 0;
-    r.eghold = 0;
-    r.krs = 15;
-    r.dl = 0;
-    r.rr = 31;
-    r.lpslnk = 0;
-    r.stwinh = 0;
-    r.sdir = 0;
-    r.tl = tl;
-    r.mdl = 0;
-    r.oct = (octfns >> 11) & 0xF;
-    r.fns = octfns & 0x3FF;
-    r.disdl = 7;
-    r.dipan = dipan;
-    r.efsdl = 0;
-    r.efpan = 0;
-    for (uint8_t w = 1; w < SCSP_SLOT_WORD_COUNT; w++) scsp_slot_word_set(slot, w, r.raw[w]);
-    scsp_slot_word_set(slot, 0, r.raw[0]);
-    scsp_slot_kyonb_set(slot, true);
-    scsp_slot_kyonex_execute();
+    _slot_key(slot, sa, pcm8, loop, lsa, lea, octfns, tl, dipan, 0, 31, 0);
 }
 
 static void
@@ -426,8 +460,7 @@ void
 audio_bark(uint32_t bark)
 {
     if (_lw == NULL || bark >= SND_NBARK) return;
-    scsp_slot_kyonb_set(VOICE_SLOT, false);
-    scsp_slot_kyonex_execute();
+    _slot_off(VOICE_SLOT, false);
     _v_on = false;
     _v_live = false;
     const int32_t b = _holding((int32_t)bark);
@@ -565,8 +598,7 @@ audio_update(void)
     /* where it's playing: its rate against 59.94 vblanks a second */
     const uint32_t played = (uint32_t)(((uint64_t)(_vb - _v_t0) * _v_rate * 1000u) / 59940u);
     if (played >= _v_n + 1024) {
-        scsp_slot_kyonb_set(VOICE_SLOT, false);
-        scsp_slot_kyonex_execute();
+        _slot_off(VOICE_SLOT, false);
         _v_live = false;
         _v_on = false;
         return;
@@ -575,4 +607,54 @@ audio_update(void)
     if (to > _v_n + VOICE_AHEAD) to = _v_n + VOICE_AHEAD;     /* silence after the end, till key-off */
     if (vb->got < vb->nsec && to > vb->got * SECTOR_SMP) to = vb->got * SECTOR_SMP;   /* only what's in */
     if (to > _v_wr) _voice_fill(to);
+}
+
+/* ---------------------------------------------------------------- the music box */
+/* (in the vblank interrupt) the notes whose time has come: each on the next of its slots, the one
+ * there (still ringing) let go first */
+static void
+_mus_tick(void)
+{
+    const uint32_t now = _vb - (uint32_t)_mus_t0;
+    if ((int32_t)now < 0) return;
+    if (_mus_i >= CAROL_NEV) {
+        /* the end: the last chord let go, slowly; then the music's done */
+        if (now < carol_ev[CAROL_NEV - 1].vb + MUS_TAIL) return;
+        for (uint8_t k = 0; k < MUS_SLOTS; k++) {
+            const uint8_t slot = (uint8_t)(MUS_SLOT0 + k);
+            if (!(_mus_on & (1u << slot))) continue;
+            scsp_slot_word_set(slot, 5, (uint16_t)(0x0F << 10 | MUS_FADE_RR));    /* KRS off, DL 0, RR */
+            scsp_slot_kyonb_set(slot, false);
+        }
+        scsp_slot_kyonex_execute();
+        _mus_on = 0;
+        _mus_t0 = -2;                   /* (done: never again) */
+        return;
+    }
+    while (_mus_i < CAROL_NEV && carol_ev[_mus_i].vb <= now) {
+        const carol_ev_t *e = &carol_ev[_mus_i++];
+        const uint8_t slot = (uint8_t)(MUS_SLOT0 + _mus_next);
+        _mus_next = (_mus_next + 1) % MUS_SLOTS;
+        if (_mus_on & (1u << slot)) _slot_off(slot, true);
+        _mus_on |= 1u << slot;
+        _slot_key(slot, SND_SRAM_RES + carol_smp[e->smp][0], true, true, (uint16_t)carol_smp[e->smp][1],
+                  (uint16_t)carol_smp[e->smp][2], e->octfns, e->tl, _dipan(e->pan), e->d1r, MUS_RR, MUS_IMXL);
+    }
+}
+
+void
+audio_music(uint32_t delay)
+{
+    if (_lw == NULL || _mus_t0 != -1) return;
+    /* the reverb's return: EFREG 14 on the left, 15 on the right, through slots 14 and 15's EFSDL
+     * (whatever they're playing keeps its own level and pan) */
+    _busy = true;
+    _ef[14] = (uint8_t)(MUS_EFSDL << 5 | _dipan(-AUDIO_PAN_MAX));
+    _ef[15] = (uint8_t)(MUS_EFSDL << 5 | _dipan(AUDIO_PAN_MAX));
+    for (uint8_t sl = 14; sl <= 15; sl++)
+        scsp_slot_word_set(sl, 11, (uint16_t)(7u << 13 | (uint32_t)_dp[sl] << 8 | _ef[sl]));
+    _mus_i = 0;
+    _mus_next = 0;
+    _mus_t0 = (int32_t)(_vb + delay);
+    _busy = false;
 }

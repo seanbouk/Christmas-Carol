@@ -112,3 +112,10 @@ What we could do, roughly in order of value:
 - **Rely on the mono-safe cues:** reverb, occlusion and level carry space on the PVM.
 - **A mono setting** (all pans 0) is cheap to add. We could also follow the Saturn's own stereo/mono setting, if the BIOS keeps it somewhere we can read; not yet checked.
 - **Testing:** the emulator's stereo is the reference for now. Every test recording above also gets a mono sum check.
+
+## The ending's music box (2026-12-17)
+
+- **The Coventry Carol, a music box, after Marley's last line** (`CAROL_DELAY`, 1.5 s on). Tracker-style, so the CD stays free for the voices: six tine samples (19 KB, 8-bit, after the wind in the resident bank), each the pluck then a loop of the steady tone; the slot's envelope does the ring, its pitch the notes between. 101 notes (`carol_ev`), started from the vblank interrupt on slots 18..30 (effects now 1..17), never while the main loop is part way through setting a slot. It plays once, the box running down over the last phrase; the last chord is let go 6 s after the last note.
+- **Reverb on the effects DSP**, the first program we've given it: four damped combs and an allpass each side (57 steps), fed from MIXS 0 (only the music sends to it), out through EFREG 14/15 and slots 14/15's EFSDL. The ring moved to 0x7C000 (16 KiB) to make room for the tines. `tools/audio/carol.py` builds it all and has a model of the DSP; Mednafen 1.29's source (src/ss/scsp.inc) gave the instruction layout (NOFL is bit 8 of the last word).
+- Quiet: its loudest notes about 22 dB under the voices (`VOL_TUNE`).
+

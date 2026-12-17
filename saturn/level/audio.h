@@ -33,4 +33,7 @@ bool audio_bark_busy(void);         /* a line asked for and not yet over */
 bool audio_bark_sounding(void);     /* ... and actually sounding (its start is in) */
 int32_t audio_bark_at(void);        /* vblanks since the line began sounding (-1: none sounding) */
 
+/* the ending's music box (the Coventry Carol), once, starting that many vblanks from now */
+void audio_music(uint32_t delay);
+
 #endif

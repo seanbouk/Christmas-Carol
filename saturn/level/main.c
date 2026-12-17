@@ -454,6 +454,7 @@ static int32_t _sc_wait;
 static bool _m_may_sit, _m_sat;             /* he's been asked to sit (and said he can); he has */
 static int32_t _point_t = -1;               /* vblanks since he screamed and pointed, or -1 */
 #define SCENE_ON (_sc >= 0 && _sc < SCENE_N)
+#define CAROL_DELAY 90             /* after Marley's last line, this long (vblanks) to the music box */
 #define WINDOW_Z (-1434)            /* game z: within 1.4 m of the sitting-room's front wall (its windows) */
 
 static int32_t _pr_panel = -1;      /* panel in the map */
@@ -2060,6 +2061,9 @@ main(void)
 #else
         const bool still = false;
 #endif
+#ifdef TEST_CAROL
+        if (!still) audio_music(0);      /* test builds: the music box as soon as the game's up */
+#endif
         if (!still) {
             _update_camera(dt);
             _footsteps_update();
@@ -2596,6 +2600,7 @@ _scene_update(uint32_t dt)
         _sc++;
         _sc_said = false;
         _sc_wait = 0;
+        if (_sc == SCENE_N) audio_music(CAROL_DELAY);       /* his last word: the music box, softly */
         return;
     }
     audio_prefetch(st[0]);

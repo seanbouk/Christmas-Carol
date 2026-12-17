@@ -21,6 +21,9 @@ import numpy as np
 from scipy.io import wavfile
 from scipy.signal import butter, sosfilt
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import carol                                    # the ending's music box (tools/audio/carol.py)
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BBC = os.path.join(ROOT, "private", "sfx", "bbc")
 BARKS = os.path.join(ROOT, "docs", "audio", "barks")
@@ -458,7 +461,17 @@ def main():
     res += wpcm.tobytes()
     while len(res) % 16:
         res.append(0)
-    assert SRAM_RES + len(res) <= 0x78000, "the bank and the wind overrun the effects DSP's ring"
+    # the ending's music box: its tines after the wind (tools/audio/carol.py)
+    car_tab = []
+    for r in carol.ROOTS:
+        pcm, att, ln = carol.tine(r)
+        while len(res) % 2:
+            res.append(0)
+        car_tab.append((len(res), att, att + ln, r))
+        res += pcm.tobytes()
+    while len(res) % 16:
+        res.append(0)
+    assert SRAM_RES + len(res) <= 0x7C000, "the bank, the wind and the music box overrun the effects DSP's ring"
 
     # barks: auto lines, then each look line's takes
     bark_ids = ([b["id"] for b in CFG["auto"]] + [f"{l['id']}_{k}" for l in CFG["react"] for k in range(len(l["texts"]))]
@@ -583,6 +596,27 @@ def main():
     # volume (Q8, 0..256) -> SCSP total level (attenuation, 0.375 dB a step; 255 = silent)
     tl = [255] + [min(255, round(-20 * np.log10(v / 256) / 0.375)) for v in range(1, 257)]
     L.append("static const uint8_t snd_tl[257] = { " + ", ".join(map(str, tl)) + " };")
+    # the ending's music box (tools/audio/carol.py)
+    L.append("/* the music box: its tines (byte offset in the bank, loop start, loop end: samples, 8-bit, 22050 Hz) */")
+    L.append(f"#define CAROL_NSMP {len(car_tab)}")
+    L.append("static const uint32_t carol_smp[CAROL_NSMP][3] = { " + ", ".join(f"{{ {o}, {a}, {e} }}" for o, a, e, _ in car_tab) + " };")
+    cev = []
+    for vb, m, v in carol.notes():
+        k = min(range(len(car_tab)), key=lambda i: abs(car_tab[i][3] - m))
+        rate = carol.SR * 2 ** ((m - car_tab[k][3]) / 12)
+        f = 440 * 2 ** ((m - 69) / 12)
+        pan = max(-3, min(3, round((m - 70) / 6)))
+        cev.append((vb, k, tl[max(1, round(v * carol.VOL_TUNE))], carol.octfns(rate), carol.d1r_for(f), pan))
+    L.append("/* its notes: vblank from the start, tine, TL, OCT|FNS, D1R (the ring's decay), pan */")
+    L.append("typedef struct { uint16_t vb; uint8_t smp, tl; uint16_t octfns; uint8_t d1r; int8_t pan; } carol_ev_t;")
+    L.append(f"#define CAROL_NEV {len(cev)}")
+    L.append("static const carol_ev_t carol_ev[CAROL_NEV] = { " + ", ".join(f"{{ {a}, {b}, {c}, {d}, {e}, {g} }}" for a, b, c, d, e, g in cev) + " };")
+    L.append("/* its reverb: the effects DSP's coefficients, ring addresses and program (MPRO, 4 words a step) */")
+    L.append("static const uint16_t carol_coef[64] = { " + ", ".join(map(str, carol.coef_words())) + " };")
+    L.append("static const uint16_t carol_madrs[32] = { " + ", ".join(map(str, carol.madrs())) + " };")
+    prog = [w for st in carol.program() for w in carol.encode(st)]
+    L.append(f"#define CAROL_MPRO_N {len(prog)}")
+    L.append("static const uint16_t carol_mpro[CAROL_MPRO_N] = { " + ", ".join(map(str, prog)) + " };")
     L.append("#endif")
     out = os.path.join(ROOT, "saturn", "level", "gen", "sound.h")
     open(out, "w", newline="\n").write("\n".join(L) + "\n")
