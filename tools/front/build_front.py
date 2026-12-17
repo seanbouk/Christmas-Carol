@@ -123,29 +123,85 @@ def quantise(im, n, transparent_mask=None):
     return idx, pal
 
 
-def cells(idx, cpd_off):
+MAX_CELLS = 0x40000 // 64            # the title's cells stay in VRAM banks A0 and A1: on the hardware, hi-res
+                                      # cells in B0 (where the pattern names are read) came out with their
+                                      # 4-pixel halves jumbled (the logo's "presents", 2026-12-16; emulators
+                                      # don't show it)
+LOGO_MAX_CELLS = 0x60000 // 64        # the logo's names go in B1 (no NBG1 then), its cells in A0, A1 and B0
+
+
+def _merge(grid, rgb, keep, limit):
+    """near-duplicate cells merged till there are no more than limit: grid (CH x CW) of cell ids, rgb (n x
+    192) their colours; keep: ids never merged away. Each round takes the cheapest (difference x uses) of
+    the cells to their nearest others, not chaining."""
+    n = len(rgb)
+    alive = np.ones(n, bool)
+    uses = np.bincount(grid.ravel(), minlength=n).astype(float)
+    target = np.arange(n)
+    while alive.sum() > limit:
+        ids = np.nonzero(alive)[0]
+        x = rgb[ids].astype(np.float32)
+        sq = (x * x).sum(1)
+        best = np.full(len(ids), np.inf, np.float32); nn = np.zeros(len(ids), int)
+        for a in range(0, len(ids), 512):
+            d = sq[a:a + 512, None] + sq[None, :] - 2 * x[a:a + 512] @ x.T
+            d[np.arange(d.shape[0]), np.arange(a, a + d.shape[0])] = np.inf
+            j = d.argmin(1); best[a:a + 512] = d[np.arange(d.shape[0]), j]; nn[a:a + 512] = j
+        cost = best * uses[ids]
+        cost[keep[ids]] = np.inf
+        need = int(alive.sum()) - limit
+        locked = np.zeros(n, bool)
+        for i in np.argsort(cost):
+            if need <= 0 or not np.isfinite(cost[i]):
+                break
+            a, b = ids[i], ids[nn[i]]
+            if locked[a] or locked[b]:
+                continue
+            alive[a] = False; target[target == a] = b; uses[b] += uses[a]; locked[b] = True; need -= 1
+        if need > 0 and not locked.any():
+            raise RuntimeError("cells: can't merge down to the limit")
+    remap = np.cumsum(alive) - 1
+    return remap[target[grid]], np.nonzero(alive)[0]
+
+
+def cells(idx, cpd_off, pal=None, keep_idx=None, limit=MAX_CELLS):
     """unique 8x8 cells (8 bpp) and the 2-word pattern names for a 640x448 picture on a 128x64-cell
-    plane (two pages); blank cells share one"""
-    uniq, data, pnd = {}, bytearray(), np.zeros((64, 128), np.uint32)
+    plane (two pages); blank cells share one. Over MAX_CELLS, the nearest-alike cells are merged (pal:
+    the index's colours; keep_idx: cells holding these indices are kept exact)"""
+    blank = bytes(64)
+    uniq, order = {blank: 0}, [blank]
+    grid = np.zeros((CH, CW), np.int64)
     for cy in range(CH):
         for cx in range(CW):
             c = idx[cy * 8:cy * 8 + 8, cx * 8:cx * 8 + 8].astype(np.uint8).tobytes()
             if c not in uniq:
-                uniq[c] = len(uniq)
-                data += c
-            pnd[cy, cx] = (cpd_off + uniq[c] * 64) >> 5
-    blank = bytes(64)
-    if blank not in uniq:
-        uniq[blank] = len(uniq)
-        data += blank
-    b = (cpd_off + uniq[blank] * 64) >> 5
-    for cy in range(64):
-        for cx in range(128):
-            if cy >= CH or cx >= CW:
-                pnd[cy, cx] = b
+                uniq[c] = len(order); order.append(c)
+            grid[cy, cx] = uniq[c]
+    merged = 0
+    if len(order) > limit:
+        a = np.frombuffer(b"".join(order), np.uint8).reshape(-1, 64)
+        p = np.zeros((256, 3)); p[1:len(pal) + 1] = pal
+        # compared at 4x4 (2x2 averages): the cells' shapes, not their grain
+        rgb = p[a].reshape(len(a), 4, 2, 4, 2, 3).mean((2, 4)).reshape(len(a), -1)
+        keep = np.zeros(len(a), bool); keep[0] = True
+        if keep_idx is not None:
+            keep |= np.isin(a, keep_idx).any(1)
+        grid, alive = _merge(grid, rgb, keep, limit)
+        merged = len(order) - len(alive)
+        order = [order[i] for i in alive]
+    pnd = np.full((64, 128), cpd_off >> 5, np.uint32)        # (cell 0: the blank one)
+    pnd[:CH, :CW] = (cpd_off + grid.astype(np.uint32) * 64) >> 5
     # two 64x64 pages side by side, each page row-major
     pages = np.concatenate([pnd[:, :64].ravel(), pnd[:, 64:].ravel()])
-    return bytes(data), pages.astype(">u4").tobytes(), len(uniq)
+    return b"".join(order), pages.astype(">u4").tobytes(), len(order), merged
+
+
+def shown_idx(data, pages):
+    """the picture as its cells and pattern names show it"""
+    a = np.frombuffer(data, np.uint8).reshape(-1, 8, 8)
+    pn = np.frombuffer(pages, ">u4").reshape(2, 64, 64)
+    pn = np.concatenate([pn[0], pn[1]], 1)[:CH, :CW]
+    return a[(pn << 5) // 64].transpose(0, 2, 1, 3).reshape(H, W).astype(np.int32)
 
 
 def palette_words(pal, first=0):
@@ -185,10 +241,19 @@ def reflection_tables(mirror, height, gloss):
     n /= np.linalg.norm(n, axis=-1, keepdims=True)
     # looking straight in, the reflection goes back out at twice the surface's tilt: that's where in
     # the face (as seen from the knocker) it lands
-    rx, ry = 2 * n[..., 0] * n[..., 2], 2 * n[..., 1] * n[..., 2]
-    span = 1.10                                          # the face's half-width, in reflected-direction units
-    du = np.clip(np.round(rx / span * 127), -127, 127)
-    dv = np.clip(np.round(ry / span * 127), -127, 127)
+    # the lens (2026-12-17): not the dome's true reflection (nearly even across it, folding back at the
+    # rim) but a fish-eye: the middle stretched (the nose and eyes big), the rim squashed. rho: 0 in the
+    # middle, 1 at the rim (by the distance in from the edge); the face's offset there LENS_EDGE * g(rho)
+    from scipy.ndimage import distance_transform_edt
+    din = distance_transform_edt(m > 0.5, sampling=(1.0, par))
+    rho = np.clip(1 - din / din.max(), 0, 1)
+    yy, xx = np.mgrid[0:H, 0:W].astype(float)
+    cy, cx = ys.mean(), xs.mean()
+    ox, oy = (xx - cx) * par, yy - cy
+    ol = np.maximum(np.hypot(ox, oy), 1e-6)
+    g = LENS_A * rho + (1 - LENS_A) * rho ** LENS_P
+    du = np.clip(np.round(ox / ol * g * LENS_EDGE * 127), -127, 127)
+    dv = np.clip(np.round(oy / ol * g * LENS_EDGE * 127), -127, 127)
     # your head moving shifts it more where the surface is steep (the edges): k 8..31
     k = np.clip(np.round(8 + 23 * (1 - n[..., 2]) * 3), 8, 31)
     # the gloss: whatever the door art shows inside the mirror (the sky's glint on it) is added over the
@@ -213,6 +278,9 @@ def reflection_tables(mirror, height, gloss):
     return tab.tobytes(), (x0, y0, cw, ch), m > 0.5
 
 
+LENS_A = 0.50                         # the lens's slope in the middle (1: even; less: the middle stretched)
+LENS_P = 3.0                          # how the squash gathers towards the rim
+LENS_EDGE = 1.05                      # how far out in the face the rim sees (1: the picture's edge)
 GLOSS_TOP = 200.0                     # door-art luminance taken as the brightest gloss level
 GLOSS_GAMMA = 1.6                     # levels spaced for the faint glints
 GLOSS_FLOOR = 22.0                    # door-art luminance below this inside the mirror is the glass, not gloss
@@ -257,7 +325,7 @@ def main():
 
     # the logo
     lidx, lpal = quantise(squeeze(logo), 255)
-    lcells, lpnd, ln = cells(lidx, 0)
+    lcells, lpnd, ln, lm = cells(lidx, 0, lpal, limit=LOGO_MAX_CELLS)
     # the door, with PRESS START over it
     d = squeeze(door)
     mir = np.asarray(squeeze(mirror_m.convert("RGB")).convert("L"))
@@ -299,7 +367,7 @@ def main():
     # the text's ramp blends to the door's colour where it's drawn (the average there)
     under = np.array(d)[t > 0].mean(0) if (t > 0).any() else np.zeros(3)
     text_rgb = np.array([236, 226, 200])
-    dcells, dpnd, dn = cells(didx, 0)
+    dcells, dpnd, dn, dm = cells(didx, 0, dpal, [0] + list(range(TEXT0, 256)))
     # the faces
     sface = face(os.path.join(SRC, "scrooge_face_fal.png"), (250, 230, 830, 810), True, 0.9)
     mface = face(os.path.join(SRC, "marley_face_fal.png"), (212, 170, 812, 770), True, 1.0)
@@ -328,14 +396,14 @@ def main():
           "#endif"]
     open(os.path.join(ROOT, "saturn", "level", "cd", "FRONT.DAT"), "wb").write(dat)
     open(os.path.join(ROOT, "saturn", "level", "gen", "front_data.h"), "w", newline="\n").write("\n".join(L) + "\n")
-    print(f"front: logo {ln} cells{' (placeholder)' if ph_logo else ''}, door {dn} cells{' (placeholder)' if ph_door else ''}, "
+    print(f"front: logo {ln} cells ({lm} merged){' (placeholder)' if ph_logo else ''}, door {dn} cells ({dm} merged){' (placeholder)' if ph_door else ''}, "
           f"mirror {rcw}x{rch} cells at {rx0},{ry0}; glass black {black.round().astype(int).tolist()}; FRONT.DAT {len(dat) // 1024} KiB")
-    assert dn * 64 <= 0x50000, "the door's cells overrun its VRAM (A0, A1 and B0 up to 0x50000)"
-    assert ln * 64 <= 0x50000
+    assert dn <= MAX_CELLS and ln <= LOGO_MAX_CELLS
     assert rcw * rch * 64 <= 0x10000 - 0x800, "the mirror's cells overrun B1"
     assert FR_FIT(logo_end) and FR_FIT(len(dat) - logo_end), "FRONT.DAT doesn't fit in low work RAM below the sound's keep-alive sector"
     if preview:
         os.makedirs(preview, exist_ok=True)
+        lidx, didx = shown_idx(lcells, lpnd), shown_idx(dcells, dpnd)       # (as merged)
         lp = np.zeros((256, 3)); lp[1:len(lpal) + 1] = lpal
         Image.fromarray(lp[lidx].astype(np.uint8)).save(os.path.join(preview, "logo.png"))
         dp = np.zeros((256, 3)); dp[1:len(dpal) + 1] = dpal

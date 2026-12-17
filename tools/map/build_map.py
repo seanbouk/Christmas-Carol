@@ -128,7 +128,8 @@ M = dict(
     **{f"prop_{n}": mat(f"{t} (sprite)", f"prop_{n}", scale=1.0) for n, t in (
         ("spoon", "Spoon"), ("slippers", "Slippers"), ("shoe", "Old shoe"), ("key", "Big key"),
         ("watch", "Repeater watch"), ("poker", "Poker"), ("towel", "Towel"), ("pad", "Writing pad"),
-        ("shutters", "Shutters (closed)"), ("sign", "Brass plate"))},
+        ("shutters", "Shutters (closed)"), ("sign", "Brass plate"), ("sash", "Sash"), ("sash_stair", "Sash (stair)"),
+        ("sash_bed", "Sash (bedroom)"))},
     label=mat("Label", rgb=(1.0, 0.85, 0.3), emit=((1.0, 0.85, 0.3), 2.0)),
 )
 
@@ -850,7 +851,7 @@ def place_door(name, axis, at, opening, wall_t, open_angle=0.0, hinge_end=0, hea
                     M["iron"], c, seg=6, axis="y")
 
 
-def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=False):
+def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=False, sash="sash"):
     """Sash window (six over six) in the front/back wall, with folded shutters and a window board.
     inner_sign: +1 if the room is on the +y side of the wall."""
     u0, u1, z0, z1 = opening
@@ -878,6 +879,9 @@ def place_window(name, opening, wall_y, inner_sign, collection, shutters_closed=
                 box(f"{name} bar", uu - tb / 2, yf - 0.015, half[0], uu + tb / 2, yf + 0.015, half[1], M["panel"], c)
             zz = (half[0] + half[1]) / 2
             box(f"{name} bar", u0, yf - 0.015, zz - tb / 2, u1, yf + 0.015, zz + tb / 2, M["panel"], c)
+        # the game's woodwork: one picture of the frame and bars, the panes clear, just in front of the
+        # glass (the game leaves out the frame and bar boxes; the candle's reflection shows behind this)
+        plane(f"{name} sash sprite", "y", yf + inner_sign * 0.01, u0, u1, z0, z1, inner_sign, M[f"prop_{sash}"], c)
     # reveals: the hole's sides and head, plastered, from the frame to the room
     # the hole is lined all round (sides, head and the sill), out to the front of the trim, so it is
     # whole without the trim and the trim's inner sides are the reveals themselves
@@ -938,9 +942,9 @@ place_door("Bedroom door (open)", "x", 4.9, BED_DOOR, 0.15, open_angle=math.radi
 for b in BAYS[1:]:
     place_window(f"Sitting-room window {b:.1f}", WIN_F(b), 0.0, +1, C_SIT)
 place_window("Lumber-room window", WIN_F(BAYS[0]), 0.0, +1, C_LUMBER, shutters_closed=True)
-place_window("Bedroom window", BED_WIN, BACK, -1, C_BED)
-place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), BACK, -1, C_STAIR)
-place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), BACK, -1, C_STAIR)
+place_window("Bedroom window", BED_WIN, BACK, -1, C_BED, sash="sash_bed")
+place_window("Stair window (first half-landing)", STAIR_WIN(HALF1), BACK, -1, C_STAIR, sash="sash_stair")
+place_window("Stair window (second half-landing)", STAIR_WIN(HALF2), BACK, -1, C_STAIR, sash="sash_stair")
 
 # ------------------------------------------------------------------ staircase
 RISE_N = 10

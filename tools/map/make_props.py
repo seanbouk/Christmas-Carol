@@ -86,6 +86,46 @@ def knob(img, across, up, u, v, r=0.028):
     return np.where(kh[..., None], np.array([14, 10, 8]), img)
 
 
+SASHES = {"sash": (1.0, 2.2), "sash_stair": (1.1, 1.8), "sash_bed": (1.0, 1.9)}     # the windows' sizes (m)
+
+
+def sash(w_m, h_m, ppm=200):
+    """a sash window's woodwork, six over six, the panes clear: the frame round it, the two sashes'
+    meeting rails thick across the middle, glazing bars 3 x 2 in each sash; painted drab, each piece
+    lit from above (a pale top edge, a dark lower one) so it reads as moulded wood, not a flat grid"""
+    W, H = round(w_m * ppm), round(h_m * ppm)
+    base = Image.open(os.path.join(OUT, "panelling_paint.png")).convert("RGB")
+    t = np.asarray(base.resize((max(W, 64), max(H, 64)))).astype(float)[:H, :W]
+    across, up = np.meshgrid((np.arange(W) + 0.5) / ppm, h_m - (np.arange(H) + 0.5) / ppm)
+    wood = np.zeros((H, W), bool)
+    shade = np.ones((H, W))
+    FR, BOT, MEET, BAR = 0.06, 0.08, 0.10, 0.032      # frame, bottom rail, meeting rails (both), bars
+    zm = h_m / 2
+
+    def piece(a0, a1, u0, u1):
+        """a rectangle of wood (across a0..a1, up u0..u1): lit top, shadowed under, darker right"""
+        nonlocal wood, shade
+        on = (across >= a0) & (across < a1) & (up >= u0) & (up < u1)
+        wood |= on
+        e = 0.008
+        shade = np.where(on & (up > u1 - e), 1.45, shade)
+        shade = np.where(on & (up < u0 + e), 0.45, shade)
+        shade = np.where(on & (across > a1 - e) & (up >= u0 + e) & (up <= u1 - e), 0.7, shade)
+    for (a0, a1, u0, u1) in ((0, FR, 0, h_m), (w_m - FR, w_m, 0, h_m), (0, w_m, h_m - FR, h_m), (0, w_m, 0, BOT),
+                             (0, w_m, zm - MEET / 2, zm + MEET / 2)):
+        piece(a0, a1, u0, u1)
+    for (lo, hi) in ((BOT, zm - MEET / 2), (zm + MEET / 2, h_m - FR)):
+        for k in (1, 2):
+            c = FR + (w_m - 2 * FR) * k / 3
+            piece(c - BAR / 2, c + BAR / 2, lo, hi)
+        c = (lo + hi) / 2
+        piece(FR, w_m - FR, c - BAR / 2, c + BAR / 2)
+    # the meeting rails: two (the upper sash's in front), a dark line between
+    shade = np.where(wood & (np.abs(up - zm) < 0.004), 0.3, shade)
+    img = t * shade[..., None] * 0.9
+    return Image.fromarray(np.dstack([np.clip(img, 0, 255), wood * 255.0]).astype(np.uint8))
+
+
 def main():
     out = {}
     for k, n in enumerate(FLOOR):
@@ -137,6 +177,9 @@ def main():
     for sx in (20, W - 20):
         d.ellipse((sx - 5, H // 2 - 5, sx + 5, H // 2 + 5), fill=(80, 60, 20, 255))
     out["sign"] = pl
+    # the sash windows' woodwork, in front of each pane (the candle's reflection is behind it)
+    for n, (w_m, h_m) in SASHES.items():
+        out[n] = sash(w_m, h_m)
     for n, im in out.items():
         im.save(os.path.join(OUT, f"prop_{n}.png"))
     print("props:", ", ".join(f"{n} {im.size[0]}x{im.size[1]}" for n, im in out.items()))

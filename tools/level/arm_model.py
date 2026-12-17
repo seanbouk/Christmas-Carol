@@ -132,8 +132,6 @@ def build(flame):
     m = Mesh()
     F = np.array(flame)
     up = np.array([0.0, 1.0, 0.0])
-    # elbow: low, right and back (it rises less than the hand when the candle is raised)
-    E = np.array([F[0] + 0.17, -0.55 + 0.5 * (F[1] + 0.10), F[2] - 0.20])
     # chamberstick: candle under the flame, socket, drip pan; the handle points back to the hand.
     # The socket stands on the pan; the candle stands in the socket, from its mouth up (it went down
     # inside the socket, where the depth sort put the hidden wax in front of the brass), and a brass
@@ -143,7 +141,7 @@ def build(flame):
     lip = 0.003                                      # the pan's top raised a touch (it showed a gap)
     sock = pan + up * 0.026                          # the socket's mouth: the candle's foot
     PAN_R = 0.069                                    # the pan's top edge (2 px wider than it was at rest)
-    toh = unit([0.8, 0.0, -1.0])                     # towards the hand: right and back, level
+    toh = unit([1.0, 0.0, 0.10])                     # the handle: out to the right (a touch forward), level
     side = np.cross(up, toh)
     c0 = len(m.v)
     # the candle, with a ring 3 cm down: the glow (the flame lighting the wax from within) fades over it
@@ -171,39 +169,39 @@ def build(flame):
         rim.append(m.vert(pan + dvec * PAN_R + up * lip, nrm, 1.0, 0.0))
     for k in range(1, 7, 2):
         m.quad(rim[0], rim[k], rim[k + 1], rim[k + 2], BRASS)
-    # the handle: a flat tab out from the pan's rim, and the finger ring under its end
+    # the hand (2026-12-17, after Tomb Raider's Lara): a closed fist round the handle's end, overhand
+    # (the back of the hand up and towards you, the knuckles forward and down), its thumb laid along the
+    # handle towards the pan, on top, where you see it. The forearm comes in from the elbow, low, right
+    # and back, at about 70 degrees to the handle (a fist's grip is across the hand); raised, it's more
+    # upright.
+    P = pan + toh * (PAN_R + 0.064) - up * 0.004     # where the handle goes through the fist
+    t = float(np.clip((F[1] + 0.25) / 0.30, 0, 1))   # 0 held low .. 1 raised
+    fa = unit(np.array([-0.46, 0.40, 0.79]) * (1 - t) + np.array([-0.35, 0.80, 0.48]) * t)
+    hb = unit(np.cross(fa, toh))                      # the back of the hand (up and back)
+    hw = unit(np.cross(hb, fa))                       # across the knuckles, first finger to little
+    Wr = P - fa * 0.054 + hb * 0.010                  # the wrist: the fist's back
+    E = Wr - fa * 0.27                                # the elbow
+    # the handle: a flat tab from the pan's rim into the fist
     t0 = pan + toh * 0.060 - up * 0.004
-    m.block(t0 + toh * 0.030, toh, side, up, 0.030, 0.014, 0.004, BRASS)
-    ring = t0 + toh * 0.052 - up * 0.020
-    m.loft([(ring - side * 0.007, side, up, 0.016, 6), (ring + side * 0.007, side, up, 0.016, 6)], BRASS)
-    # the hand (a right hand, Virtua Fighter style): a palm tapering from the wrist to the knuckles,
-    # the fingers as a mitten in two segments curled through the ring and under the tab, and the
-    # thumb in two segments laid along the tab's top. Rounded sections; gouraud does the rest.
-    K = ring + toh * 0.026 + up * 0.012               # the knuckles, just behind the ring
-    fa = unit(K - E)                                  # the forearm's line, into the hand
-    hu = unit(up - np.dot(up, fa) * fa)              # the hand's up (back of the hand)
-    hs = np.cross(fa, hu)                             # across the hand
-    Wp = K - fa * 0.078                               # the heel of the hand
-    m.loft([(Wp, fa, hs, (0.034, 0.020), 6), (Wp + fa * 0.040, fa, hs, (0.040, 0.019), 6),
-            (K, fa, hs, (0.041, 0.015), 6)], FLESH)
-    d1 = unit(-hu * 0.85 + fa * 0.35)                 # fingers: down through the ring...
-    f1 = K + d1 * 0.034
-    m.loft([(K - d1 * 0.004, d1, hs, (0.039, 0.014), 6), (f1, d1, hs, (0.036, 0.013), 6)], FLESH)
-    d2 = unit(-fa * 0.85 - hu * 0.35)                 # ... and curled back under the tab
-    f2 = f1 + d2 * 0.026
-    m.loft([(f1 - d2 * 0.004, d2, hs, (0.035, 0.012), 6), (f2, d2, hs, (0.031, 0.010), 6)], FLESH,
-           cap_end=True)
-    t1a = Wp + fa * 0.030 + hu * 0.012 + hs * 0.026   # thumb: from the heel's inner side...
-    dt1 = unit(fa * 0.8 + hu * 0.25 - hs * 0.35)
-    t1b = t1a + dt1 * 0.034
-    m.loft([(t1a, dt1, hu, (0.013, 0.011), 6), (t1b, dt1, hu, (0.012, 0.010), 6)], FLESH)
-    dt2 = unit(fa * 0.9 - hs * 0.2 - hu * 0.15)       # ... over onto the tab
-    m.loft([(t1b - dt2 * 0.003, dt2, hu, (0.012, 0.010), 6), (t1b + dt2 * 0.026, dt2, hu, (0.010, 0.008), 6)],
+    L = np.dot(P - t0, toh) + 0.022
+    m.block(t0 + toh * (L / 2), toh, side, up, L / 2, 0.013, 0.004, BRASS)
+    # the fist: a rounded block along the forearm, wide across the knuckles, deep from the back of the
+    # hand to the curled fingers under it; its front (the fingers' middle joints) closed
+    m.loft([(Wr, fa, hw, (0.034, 0.027), 8), (Wr + fa * 0.024, fa, hw, (0.044, 0.035), 8),
+            (Wr + fa * 0.068, fa, hw, (0.045, 0.035), 8), (Wr + fa * 0.086, fa, hw, (0.040, 0.029), 8)],
            FLESH, cap_end=True)
-    Wr = Wp - fa * 0.018                              # the wrist, behind the heel of the hand
-    roll = hu
-    m.loft([(Wr - fa * 0.020, fa, roll, 0.031, 6), (Wr + fa * 0.024, fa, roll, 0.030, 6)], FLESH)   # into the heel: no seam
-    cuff0 = Wr - fa * 0.012                          # the frilled cuff flares back over the wrist
+    # the thumb: out of the fist's inner side by the handle, along its top towards the pan, the tip
+    # turned down onto it (two short segments)
+    th0 = Wr + fa * 0.040 - hw * 0.036 + hb * 0.002
+    dt1 = unit(-hw * 0.80 + fa * 0.35 - hb * 0.15)
+    th1 = th0 + dt1 * 0.034
+    m.loft([(th0, dt1, hb, (0.014, 0.012), 6), (th1, dt1, hb, (0.013, 0.011), 6)], FLESH)
+    dt2 = unit(dt1 - hb * 0.6)
+    m.loft([(th1 - dt2 * 0.004, dt2, hb, (0.013, 0.011), 6), (th1 + dt2 * 0.020, dt2, hb, (0.011, 0.009), 6)],
+           FLESH, cap_end=True)
+    roll = hb
+    m.loft([(Wr - fa * 0.030, fa, roll, 0.030, 6), (Wr + fa * 0.012, fa, roll, (0.033, 0.026), 6)], FLESH)  # the wrist
+    cuff0 = Wr - fa * 0.022                          # the frilled cuff flares back over the wrist
     m.loft([(cuff0 - fa * 0.040, fa, roll, 0.046, 8), (cuff0 - fa * 0.034, fa, roll, 0.052, 8),
             (cuff0, fa, roll, 0.040, 8)], CUFF)
     mid = cuff0 + (E - cuff0) * 0.5 - up * 0.02       # a baggy sleeve sags

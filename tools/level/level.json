@@ -35,7 +35,10 @@
     "Slippers (sprite)": 110,
     "Towel (sprite)": 90,
     "Shutters (closed) (sprite)": 48,
-    "Writing pad (sprite)": 110
+    "Writing pad (sprite)": 110,
+    "Sash (sprite)": 64,
+    "Sash (stair) (sprite)": 64,
+    "Sash (bedroom) (sprite)": 64
   },
   "column_copies": true,
   "interactions": [

@@ -277,7 +277,9 @@ for qi, (nf, i, j, vq) in enumerate(quads):
                for jj in range(len(pr["cv"]) - 1) for ii in range(len(pr["cu"]) - 1)
                if pr["cu"][ii] <= u1 and pr["cu"][ii + 1] >= u0 and pr["cv"][jj] <= v1 and pr["cv"][jj + 1] >= v0]
         mount_entry[nf] = len(mount_parents)
-        mount_parents += [len(lst)] + lst
+        # (bit 15 of the count: on a window's glass, a sash; it sorts a bucket nearer still, in front
+        # of the candle's reflection in the pane, which goes a bucket in front of the glass)
+        mount_parents += [len(lst) | (0x8000 if pr["obj"].endswith(" glass") else 0)] + lst
     quad_mount[qi] = mount_entry[nf]
 print(f"mounts: {len(mount_entry)} faces, {len(mount_parents)} parent words")
 print(f"trim: {int((quad_parent != 0xFFFF).sum())} of {int((quad_bias == 1).sum())} trim quads sort with their wall; "

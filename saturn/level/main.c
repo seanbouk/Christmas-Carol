@@ -1428,7 +1428,10 @@ _trim_zsum(uint32_t q, uint32_t own)
         /* a wall mount: after every wall quad it touches (the nearest of them) */
         const uint16_t *e = &level_mount_parents[mo];
         int32_t best = 0x7FFFFFFF;
-        for (uint32_t k = 1; k <= e[0]; k++) {
+        /* (bit 15: a window's sash, on its glass: a bucket nearer again, so it's drawn over the
+         * candle's reflection in the pane, a bucket in front of the glass) */
+        const uint32_t step = e[0] & 0x8000 ? 2 * TRIM_STEP : TRIM_STEP;
+        for (uint32_t k = 1; k <= (e[0] & 0x7FFFu); k++) {
             const uint16_t *pv = &level_quad_verts[e[k] * 4];
             if (!_face_front[level_vert_face[pv[0]]]) continue;
             /* by its nearest corner (x4, as a sum): a near wall quad is split into pieces, each
@@ -1439,8 +1442,8 @@ _trim_zsum(uint32_t q, uint32_t own)
             if (z < best) best = z;
         }
         if (best == 0x7FFFFFFF) return own;
-        if (best <= (int32_t)TRIM_STEP) return 0;
-        return (uint32_t)best - TRIM_STEP;
+        if (best <= (int32_t)step) return 0;
+        return (uint32_t)best - step;
     }
     const uint32_t pq = level_quad_parent[q];
     if (pq == 0xFFFF) return own;

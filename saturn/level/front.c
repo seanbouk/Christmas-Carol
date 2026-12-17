@@ -11,8 +11,11 @@
  * is steep), with the door art's own gloss added over it. His head sways a little all the time: the
  * door stays still, and his reflection slides and warps over the dome.
  *
- * VDP2 VRAM (512 KiB): NBG0's cells from 0x00000 (A0, A1, B0), its pattern names at 0x50000 (B0; two
- * pages, 2-word); NBG1's pattern names at 0x60000 (B1, one page) and its cells from 0x64000 (a blank
+ * VDP2 VRAM (512 KiB): NBG0's cells from 0x00000, the title's in A0 and A1 only, its pattern names at
+ * 0x50000 (B0; two pages, 2-word). On the hardware, cells in the bank the names are read from come out
+ * with their 4-pixel halves jumbled (the logo's "presents", 2026-12-16), so the title's cells are merged
+ * down to fit A0 and A1 (build_front.py), and the logo (more cells, no NBG1) reads its names from B1 at
+ * 0x70000, its cells filling A0, A1 and B0. NBG1's pattern names at 0x60000 (B1, one page) and its cells from 0x64000 (a blank
  * one, then the mirror's). The level's own VDP2 setup comes after and writes all it uses; the colour
  * RAM is saved and put back. */
 #include <yaul.h>
@@ -27,7 +30,8 @@
 #define VRAM(o) ((volatile uint8_t *)(0x25E00000UL + (o)))
 #define CRAM16 ((volatile uint16_t *)0x25F00000UL)
 #define N0_CPD 0x00000
-#define N0_PND 0x50000
+#define N0_PND 0x50000                /* the title's pattern names (B0, which holds no cells) */
+#define LOGO_PND 0x70000              /* the logo's (B1: no NBG1 then; its cells in A0, A1 and B0) */
 #define N1_PND 0x60000
 #define N1_CPD 0x64000
 #define SWAY_T0 600                   /* the sway starts this far in (vblanks): his face just about to come
@@ -90,15 +94,16 @@ _fade_to(int32_t from, int32_t to, uint32_t vblanks)
 }
 
 static void
-_layers(bool nbg1)
+_layers(bool nbg1)                    /* nbg1: the title (else the logo) */
 {
     static const vdp2_scrn_cell_format_t f0 = {
         .scroll_screen = VDP2_SCRN_NBG0, .ccc = VDP2_SCRN_CCC_PALETTE_256, .char_size = VDP2_SCRN_CHAR_SIZE_1X1,
         .pnd_size = 2, .aux_mode = VDP2_SCRN_AUX_MODE_0, .plane_size = VDP2_SCRN_PLANE_SIZE_2X1,
         .cpd_base = VDP2_VRAM_ADDR(0, N0_CPD), .palette_base = VDP2_CRAM_ADDR(0)
     };
-    static const vdp2_scrn_normal_map_t m0 = { .plane_a = VDP2_VRAM_ADDR(0, N0_PND), .plane_b = VDP2_VRAM_ADDR(0, N0_PND),
-                                              .plane_c = VDP2_VRAM_ADDR(0, N0_PND), .plane_d = VDP2_VRAM_ADDR(0, N0_PND) };
+    const uint32_t pnd = nbg1 ? N0_PND : LOGO_PND;
+    const vdp2_scrn_normal_map_t m0 = { .plane_a = VDP2_VRAM_ADDR(0, pnd), .plane_b = VDP2_VRAM_ADDR(0, pnd),
+                                        .plane_c = VDP2_VRAM_ADDR(0, pnd), .plane_d = VDP2_VRAM_ADDR(0, pnd) };
     static const vdp2_scrn_cell_format_t f1 = {
         .scroll_screen = VDP2_SCRN_NBG1, .ccc = VDP2_SCRN_CCC_PALETTE_256, .char_size = VDP2_SCRN_CHAR_SIZE_1X1,
         .pnd_size = 2, .aux_mode = VDP2_SCRN_AUX_MODE_0, .plane_size = VDP2_SCRN_PLANE_SIZE_1X1,
@@ -114,17 +119,23 @@ _layers(bool nbg1)
         vdp2_scrn_cell_format_set(&f1, &m1);
         vdp2_scrn_priority_set(VDP2_SCRN_NBG1, 5);
     }
-    /* VRAM access (hi-res: four slots a bank): NBG0's cells in A0, A1 and B0, its names in B0; NBG1's
-     * names and cells in B1, with a slot left for the CPU (the mirror's redrawn each frame) */
+    /* VRAM access (hi-res: four slots a bank). The title: NBG0's cells in A0 and A1, its names in B0;
+     * NBG1's names and cells in B1, with a slot left for the CPU (the mirror's redrawn each frame). The
+     * logo: its cells in A0, A1 and B0, its names in B1. (No bank has both a layer's names and its
+     * cells: see the top.) */
     vdp2_vram_cycp_t c;
     memset(&c, 0xFF, sizeof(c));
     c.pt[0].t0 = c.pt[0].t1 = c.pt[0].t2 = c.pt[0].t3 = VDP2_VRAM_CYCP_CHPNDR_NBG0;
     c.pt[1].t0 = c.pt[1].t1 = c.pt[1].t2 = c.pt[1].t3 = VDP2_VRAM_CYCP_CHPNDR_NBG0;
-    c.pt[2].t0 = VDP2_VRAM_CYCP_PNDR_NBG0;
-    c.pt[2].t1 = c.pt[2].t2 = c.pt[2].t3 = VDP2_VRAM_CYCP_CHPNDR_NBG0;
-    c.pt[3].t0 = VDP2_VRAM_CYCP_PNDR_NBG1;
-    c.pt[3].t1 = c.pt[3].t2 = VDP2_VRAM_CYCP_CHPNDR_NBG1;
-    c.pt[3].t3 = VDP2_VRAM_CYCP_CPU_RW;
+    if (nbg1) {
+        c.pt[2].t0 = VDP2_VRAM_CYCP_PNDR_NBG0;
+        c.pt[3].t0 = VDP2_VRAM_CYCP_PNDR_NBG1;
+        c.pt[3].t1 = c.pt[3].t2 = VDP2_VRAM_CYCP_CHPNDR_NBG1;
+        c.pt[3].t3 = VDP2_VRAM_CYCP_CPU_RW;
+    } else {
+        c.pt[2].t0 = c.pt[2].t1 = c.pt[2].t2 = c.pt[2].t3 = VDP2_VRAM_CYCP_CHPNDR_NBG0;
+        c.pt[3].t0 = VDP2_VRAM_CYCP_PNDR_NBG0;
+    }
     vdp2_vram_cycp_set(&c);
     vdp2_scrn_display_set(VDP2_SCRN_DISPTP_NBG0 | (nbg1 ? VDP2_SCRN_DISPTP_NBG1 : 0));
     vdp2_scrn_coff_set(VDP2_SCRN_NBG0, VDP2_SCRN_COFF_A);
@@ -145,7 +156,7 @@ front_logo_begin(void)
     vdp2_tvmd_display_set();          /* (640: the same clock as the game's 320, so no SMPC clock change, which would reset the sound chip) */
     if (_read(0, FR_LOGO_BYTES)) {
         _palette(0, FR_LOGO_PAL_OFF);
-        _copy(N0_PND, FR_LOGO_PND_OFF, FR_LOGO_PND_SIZE);
+        _copy(LOGO_PND, FR_LOGO_PND_OFF, FR_LOGO_PND_SIZE);
         _copy(N0_CPD, FR_LOGO_CPD_OFF, (FR_LOGO_CPD_SIZE + 3) & ~3u);
         _layers(false);
     }
@@ -248,6 +259,10 @@ front_title(void)
      * fast as at first, 2026-12-16; the mirror takes ~2 vblanks a frame, so a phase is a frame or two) */
     static const uint8_t flick[][2] = { { 1, 2 }, { 0, 4 }, { 1, 3 }, { 0, 3 }, { 1, 5 }, { 0, 2 }, { 1, 70 } };
     int32_t started = -1, fl = 0, fl_t = 0, fade = -255;
+    /* the colour RAM is written only in the vblank (just after _wait): written while the picture's
+     * being drawn, the hardware shows white dots along the line it's on (2026-12-16, worst on START,
+     * when the whole reflection palette went in) */
+    int32_t text_a = 0, pal_m = -1;
     const uint32_t vb0 = audio_vblanks();
     uint32_t t = 0, n_frames = 0;
     for (;;) {
@@ -266,17 +281,17 @@ front_title(void)
         smpc_peripheral_digital_port(1, &pad);
         if (started < 0) {
             /* PRESS START: in and out, slowly */
-            _text(128 + (_sn(t * 6) >> 7));
+            text_a = 128 + (_sn(t * 6) >> 7);
 #ifdef TEST_FRONT
             if (t >= TEST_FRONT) pad.pressed.raw |= PERIPHERAL_DIGITAL_START;   /* test builds: START by itself */
 #endif
-            if (fade == 0 && t > 60 && (pad.pressed.raw & PERIPHERAL_DIGITAL_START)) { started = 0; _text(0); }
+            if (fade == 0 && t > 60 && (pad.pressed.raw & PERIPHERAL_DIGITAL_START)) { started = 0; text_a = 0; }
         } else {
             /* Marley's face, in the knocker, in place of Scrooge's: flickering, then holding */
             if (fl_t-- <= 0 && fl < (int32_t)(sizeof(flick) / sizeof(flick[0]))) {
                 const bool m = flick[fl][0] != 0;
                 _face = _dat + (m ? FR_FACE_M_OFF : FR_FACE_S_OFF);
-                _palette(REFL_PAL, m ? FR_REFL_PAL_M_OFF : FR_REFL_PAL_S_OFF);
+                pal_m = m;
                 fl_t = flick[fl][1];
                 fl++;
             }
@@ -285,6 +300,8 @@ front_title(void)
             if (fl >= (int32_t)(sizeof(flick) / sizeof(flick[0])) && fl_t <= 0) break;
         }
         _wait(1);
+        _text(text_a);
+        if (pal_m >= 0) { _palette(REFL_PAL, pal_m ? FR_REFL_PAL_M_OFF : FR_REFL_PAL_S_OFF); pal_m = -1; }
     }
     (void)n_frames;
     /* to black (then the door, opening and slamming behind him, in the dark: main.c) */
