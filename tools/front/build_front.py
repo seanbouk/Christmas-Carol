@@ -285,6 +285,8 @@ GLOSS_TOP = 200.0                     # door-art luminance taken as the brightes
 GLOSS_GAMMA = 1.6                     # levels spaced for the faint glints
 GLOSS_FLOOR = 22.0                    # door-art luminance below this inside the mirror is the glass, not gloss
 BLACK_PCT = 2.0                       # the door's darkest, this percentile up (below it: noise)
+BLACK_RGB = (0x15, 0x20, 0x26)        # the glass's black, set by eye (2026-12-17: higher than the door's
+                                      # darkest, which was 7,8,11); None: from the door as above
 
 
 def refl_palette(ghost, gloss_rgb, black):
@@ -353,6 +355,8 @@ def main():
     lum = door_px @ np.array([0.299, 0.587, 0.114])
     t = np.percentile(lum, BLACK_PCT)
     black = door_px[np.abs(lum - t) <= 4].mean(0)
+    if BLACK_RGB is not None:
+        black = np.array(BLACK_RGB, float)
     # PRESS START: its own 16 entries (the game fades them), drawn into the door's bottom panel
     txt = Image.new("L", (W, H), 0)
     dr = ImageDraw.Draw(txt)
