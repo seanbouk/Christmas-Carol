@@ -2844,6 +2844,9 @@ _props_update(void)
 static void
 _phantoms_update(void)
 {
+#ifdef TEST_PROC
+    if (_proc_t < 0) _proc_t = TEST_PROC;  /* test builds: the phantoms passing, this far in */
+#endif
     if (_proc_t < 0) return;
     _proc_t += 2;
     _hide_glass = 1;
@@ -2858,7 +2861,11 @@ _phantoms_update(void)
         } else {
             /* all drift at 0.45 m/s, spaced evenly (one speed, so they never close up), and wrap */
             x = 14336 - (int32_t)(((uint32_t)(_proc_t * 8) + (uint32_t)i * (PH_SPAN / PH_LINE)) % PH_SPAN);
-            y = 4300 + ((i * 397) % 900) + ((_sin((int32_t)((_proc_t * 5 + i * 211) & 1023)) * 90) >> 14);
+            /* each at its own height, and slowly rising and sinking (2026-12-17: they lined up on the
+             * sash's meeting rail; spread both ways, so some still pass the fanlight over the front
+             * door), with a little bob */
+            y = 3900 + ((i * 397) % 1400) + ((_sin((int32_t)((_proc_t / 3 + i * 307) & 1023)) * 520) >> 14)
+                + ((_sin((int32_t)((_proc_t * 5 + i * 211) & 1023)) * 90) >> 14);
             z = 8192;
         }
         const int32_t hh = (int32_t)fl_ph[k][3], hw = (hh * (int32_t)fl_ph[k][1]) / (int32_t)fl_ph[k][2] / 2;

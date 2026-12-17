@@ -62,6 +62,7 @@ GAME_SKIP = ("Saucepan", "Dead ash", "Cold grate", "Fire-guard bar",
 THIN_TRIM = (" dado rail", " skirting", " cornice", " wall string", " architrave", " window board lip")
 GAME_COLL = "Game versions (simple, for the Saturn)"
 LAND_Y_MAP = 6.50                             # front edge of the stair flights (build_map.LAND_Y)
+SASH_GRID = 0.37                              # a sash picture's pieces (m)
 MAX_WHOLE = 1.6                               # a one-quad face longer than this is cut on the grid
 HAS_GAME_VERSION = ("Scrooge's chair",)       # drawn from its simple game version instead
 SKIP_COLL = {"Labels (plans)"}
@@ -379,6 +380,11 @@ def _kept_raw():
                 if any(w in " " + n for w in MOUNT_WORDS):
                     whole = True             # a wall mount: one quad, sorted after every wall quad it
                                              # touches (build_level: level_mount_parents)
+                if " sash sprite" in n:
+                    # a window's woodwork: cut about a pane a piece. As one quad, close to and across
+                    # it the VDP1's texture mapping (no perspective) slid its rails well off their
+                    # place, over the night (2026-12-17)
+                    whole, g = False, SASH_GRID
             elif whole and kind != "door":
                 ext = max((pts[(i + 1) % len(pts)] - pts[i]).length for i in range(len(pts)))
                 if ext > MAX_WHOLE:
