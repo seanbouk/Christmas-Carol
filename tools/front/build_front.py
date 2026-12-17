@@ -285,7 +285,7 @@ GLOSS_TOP = 200.0                     # door-art luminance taken as the brightes
 GLOSS_GAMMA = 1.6                     # levels spaced for the faint glints
 GLOSS_FLOOR = 22.0                    # door-art luminance below this inside the mirror is the glass, not gloss
 BLACK_PCT = 2.0                       # the door's darkest, this percentile up (below it: noise)
-BLACK_RGB = (0x15, 0x20, 0x26)        # the glass's black, set by eye (2026-12-17: higher than the door's
+BLACK_RGB = (0x0C, 0x10, 0x16)        # the glass's black, set by eye (2026-12-17: higher than the door's
                                       # darkest, which was 7,8,11); None: from the door as above
 
 
