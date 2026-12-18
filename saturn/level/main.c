@@ -31,6 +31,10 @@
 #ifdef NO_HUD
 #define dbgio_printf(...) ((void)0)          /* test builds: shots without the HUD */
 #endif
+/* the one-line HUD (fps, quads, times, walk polygon, state): test builds only, or -DSHOW_HUD */
+#if !defined(SHOW_HUD) && (defined(BENCH_TAG) || defined(SURVEY) || defined(FX_DEBUG) || defined(BOUNCE_DEBUG))
+#define SHOW_HUD 1
+#endif
 #include "lighting.h"
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
@@ -2183,6 +2187,7 @@ main(void)
             fps = fps_frames * 60 / _vblanks;
             fps_frames = 0;
             _vblanks = 0;
+#ifdef SHOW_HUD
             dbgio_printf("\x1b[H\x1b[2J");
             /* one line: fps, quads, the master's build and the VDP1 wait (ms), walk polygon, state */
             dbgio_printf("%lufps q%lu %lu/%lums wp%lu%s%s%s%s\n", fps, quads, _t_build * 477 / 100000,
@@ -2207,6 +2212,7 @@ main(void)
             }
 #endif
             dbgio_flush();
+#endif
         }
 
         const uint16_t tw = cpu_frt_count_get();
