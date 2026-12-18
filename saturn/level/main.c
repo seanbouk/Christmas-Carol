@@ -1446,7 +1446,15 @@ _trim_zsum(uint32_t q, uint32_t own)
             z *= 4;
             if (z < best) best = z;
         }
-        if (best == 0x7FFFFFFF) return own;
+        if (best == 0x7FFFFFFF) {
+            if (!(e[0] & 0x8000)) return own;
+            /* a sash whose glass isn't drawn (hidden while the phantoms pass, and after): by its own
+             * nearest corner instead, in the glass's plane, so still over the reflection */
+            const uint16_t *pv = &level_quad_verts[q * 4];
+            int32_t z = _v[pv[0]].z;
+            for (uint32_t c = 1; c < 4; c++) if (_v[pv[c]].z < z) z = _v[pv[c]].z;
+            best = z * 4;
+        }
         if (best <= (int32_t)step) return 0;
         return (uint32_t)best - step;
     }
