@@ -1,15 +1,814 @@
 <!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>A Christmas Carol (Saturn, in the browser)</title>
-<style>body{margin:0;background:#000}#game{width:960px;height:720px}</style></head>
-<body><!-- the Saturn disc in EmulatorJS (its Yabause core, no BIOS needed): tools/web/serve.py -->
-<div id="game"></div>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>A Christmas Carol</title>
+<!-- The itch.io page: the Saturn disc in EmulatorJS (its Yabause core, no BIOS), on a PVM, with the
+     controls traced pad -> function -> keys. Laid out after Super Waverace's page. Served locally and
+     zipped for itch by tools/web/serve.py, which stamps __DISC__ (the disc's file name and ?v=). -->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #0a0b0d;
+    --ink: #d4d8dc;
+    --ink-dim: #7c838b;
+    --ink-faint: #4b5159;
+    --hair: #1c2026;
+    --led-on: #43ff84;
+    --led-off: #0e2716;
+    --phos: #5fff9e;
+
+    /* function-trace colours (CRT phosphors) */
+    --fn-walk: #56d6c2;
+    --fn-step: #7fb2ff;
+    --fn-act: #ffc24d;
+    --fn-push: #ff8f4d;
+    --fn-raise: #fff08a;
+    --fn-wave: #b99cff;
+    --fn-out: #ff6f91;
+    --fn-start: #5fff9e;
+
+    --col: 900px;
+    --mon-w: 900px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; overflow-x: hidden; }
+
+  body {
+    background:
+      radial-gradient(120% 80% at 50% -10%, #14171c 0%, var(--bg) 55%) fixed,
+      var(--bg);
+    color: var(--ink);
+    font-family: "IBM Plex Mono", ui-monospace, monospace;
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    padding: 0 0 36px;
+  }
+
+  .col {
+    width: var(--col);
+    max-width: calc(100vw - 32px);
+    margin: 0 auto;
+  }
+
+  /* ---------- monitor band ---------- */
+  .monitor-band {
+    width: 100vw;
+    margin-left: calc(50% - 50vw);
+    display: flex;
+    justify-content: center;
+    padding: 26px 0 0;
+  }
+  .monitor {
+    width: var(--col);
+    max-width: 100vw;
+    aspect-ratio: 4 / 3;
+    position: relative;
+    filter: drop-shadow(0 24px 46px rgba(0,0,0,0.7));
+  }
+  .screen { position: absolute; inset: 0; }
+  /* picture tube — the game clipped to a squircle (thin black bezel, CRT shape) */
+  .tube {
+    position: absolute;
+    inset: 0;
+    background: #000;
+    overflow: hidden;
+    clip-path: url(#crt-squircle);
+    box-shadow:
+      0 0 26px 10px rgba(0,0,0,0.45) inset,
+      0 0 0 2px rgba(0,0,0,0.5) inset;
+  }
+  /* the EmulatorJS player mounts into #game; the PVM transforms scale it */
+  #game {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    transform-origin: center center;
+    background: #000;
+    transition: transform 420ms cubic-bezier(0.16,0.9,0.3,1.2),
+                opacity 200ms ease-out, filter 340ms ease-out;
+  }
+  #game canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+
+  /* fullscreen "PROJECT" mode */
+  .monitor:fullscreen, .monitor:-webkit-full-screen {
+    width: 100vw; height: 100vh; max-width: none;
+    background: #000;
+    display: flex; align-items: center; justify-content: center;
+    aspect-ratio: auto;
+  }
+  .monitor:fullscreen .screen, .monitor:-webkit-full-screen .screen {
+    position: relative; inset: auto;
+    width: min(100vw, calc(100vh * 4 / 3));
+    height: auto; aspect-ratio: 4 / 3;
+  }
+
+  /* ---------- PVM control panel ---------- */
+  .panel {
+    width: var(--mon-w);
+    max-width: calc(100vw - 32px);
+    margin: 16px auto 0;
+    background: linear-gradient(180deg, #2b2e33, #1a1c20);
+    border: 1px solid #000;
+    border-radius: 10px;
+    box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset, 0 10px 30px -16px #000;
+    padding: 16px 22px 14px;
+    display: flex;
+    align-items: flex-start;
+    gap: 22px;
+    flex-wrap: wrap;
+  }
+  .pgroup { display: flex; flex-direction: column; gap: 10px; }
+  .pgroup > .glabel {
+    font-family: "Silkscreen", monospace;
+    font-size: 9px; letter-spacing: 2px; text-transform: uppercase;
+    color: var(--ink-dim);
+  }
+  .pbtns { display: flex; gap: 16px; }
+  .pdiv { width: 1px; align-self: stretch; background: #000; box-shadow: 1px 0 0 rgba(255,255,255,0.05); }
+
+  .pvm-btn {
+    appearance: none;
+    background: none; border: 0; padding: 0; margin: 0;
+    cursor: pointer; text-decoration: none;
+    display: flex; flex-direction: column; align-items: center; gap: 7px;
+    width: 52px;
+  }
+  .led {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: var(--led-off);
+    box-shadow: inset 0 0 2px #000, 0 0 0 1px #000;
+    transition: background 160ms, box-shadow 160ms;
+  }
+  .pvm-btn[aria-pressed="true"] .led, .pvm-btn.on .led {
+    background: var(--led-on);
+    box-shadow: 0 0 7px var(--led-on), inset 0 0 2px #d6ffe6, 0 0 0 1px #0a3b1d;
+  }
+  .cap {
+    width: 38px; height: 28px; border-radius: 5px;
+    background: linear-gradient(180deg, #e2e2dc, #b4b4ac 70%, #9a9a92);
+    border: 1px solid #000;
+    box-shadow: 0 4px 0 #050505, 0 5px 6px -2px rgba(0,0,0,0.6);
+    transition: transform 120ms cubic-bezier(0.34,1.42,0.64,1), box-shadow 120ms, filter 120ms;
+    display: flex; align-items: center; justify-content: center;
+    color: #3a3a34;
+  }
+  .pvm-btn:hover .cap { filter: brightness(1.05); }
+  .pvm-btn:active .cap, .pvm-btn[aria-pressed="true"] .cap, .pvm-btn.on .cap {
+    transform: translateY(3px);
+    box-shadow: 0 1px 0 #050505, 0 2px 3px -1px rgba(0,0,0,0.6);
+    background: linear-gradient(180deg, #cfcfc8, #a6a69e 70%, #8e8e86);
+  }
+  .cap svg { width: 16px; height: 16px; display: block; }
+  .clabel {
+    font-family: "Silkscreen", monospace;
+    font-size: 8px; letter-spacing: 1px; text-transform: uppercase;
+    color: var(--ink-dim); text-align: center; line-height: 1.3;
+  }
+
+  /* ---------- section heading ---------- */
+  .section { margin-top: 58px; }
+  .section > h2 {
+    font-family: "Silkscreen", monospace;
+    font-size: 15px; letter-spacing: 2px; text-transform: uppercase;
+    margin: 0 0 4px; color: var(--ink);
+  }
+  .section > .sub { color: var(--ink-dim); font-size: 13px; margin: 0 0 26px; }
+
+  /* ---------- controls diagram ---------- */
+  .diagram { position: relative; }
+  .diagram > * { position: relative; z-index: 1; }
+  /* wires draw OVER the pad/cards so each trace visibly runs from the button
+     to its key (pointer-events:none keeps them click-through) */
+  .diagram > svg.wires {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    pointer-events: none; z-index: 5; overflow: visible;
+  }
+
+  .controller-wrap { display: flex; justify-content: center; }
+  /* a black pad on a black page: stood in a pool of candlelight */
+  .satpad { position: relative; width: 500px; max-width: 94%; }
+  .satpad::before {
+    content: ""; position: absolute; inset: -14% -18% -22%;
+    background: radial-gradient(closest-side, rgba(255,190,110,0.16), rgba(255,170,90,0.05) 60%, transparent);
+    z-index: -1;
+  }
+  .satpad img { display: block; width: 100%; height: auto;
+    filter: brightness(1.1) drop-shadow(0 0 1px rgba(255,215,160,0.35)) drop-shadow(0 18px 30px rgba(0,0,0,0.7)); }
+  .cpad-anchor {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    border: 2.5px solid var(--c);
+    box-shadow: 0 0 9px -1px var(--c), inset 0 0 6px -2px var(--c);
+    opacity: 0.92;
+    pointer-events: none;
+    transition: background 80ms;
+  }
+  .cpad-anchor.down { background: color-mix(in oklab, var(--c), transparent 55%); }
+
+  /* function nodes */
+  .functions {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 8px;
+    margin: 58px 0;
+  }
+  @media (max-width: 720px) {
+    .functions { grid-template-columns: repeat(4, 1fr); }
+  }
+  .fn {
+    --c: var(--ink);
+    background: linear-gradient(180deg, #181b20, #111317);
+    border: 1px solid var(--hair);
+    border-top: 2px solid var(--c);
+    border-radius: 8px;
+    padding: 12px 7px 10px;
+    text-align: center;
+    box-shadow: 0 6px 18px -12px #000;
+  }
+  .fn .fn-name {
+    font-family: "Silkscreen", monospace;
+    font-size: 10px; letter-spacing: 1px; text-transform: uppercase;
+    color: var(--c); margin-bottom: 7px;
+  }
+  .fn .fn-desc { font-size: 11px; color: var(--ink); line-height: 1.35; }
+  .fn .fn-desc b { color: var(--c); }
+  .fn .fn-keys {
+    margin-top: 9px; font-size: 10px; color: var(--ink-dim);
+    display: flex; gap: 3px; justify-content: center; flex-wrap: wrap; align-items: center;
+  }
+  .fn .fn-keys kbd {
+    font-family: "IBM Plex Mono", monospace;
+    background: #0c0e11; border: 1px solid #2a2f36; border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 4px; color: var(--ink); font-size: 10px;
+  }
+  .fn .fn-keys i { font-style: normal; color: var(--ink-faint); }
+
+  /* keyboard */
+  .keyboard-wrap { display: flex; justify-content: center; overflow-x: auto; padding-bottom: 4px; }
+  .keyboard {
+    background: linear-gradient(180deg, #2a2d32, #16181c);
+    border: 1px solid #000;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: 0 1px 0 rgba(255,255,255,0.05) inset, 0 18px 40px -22px #000;
+    display: flex; gap: 14px; align-items: flex-end;
+  }
+  .kb-main { display: flex; flex-direction: column; gap: 5px; }
+  .krow { display: flex; gap: 5px; }
+  .key {
+    height: 31px; min-width: 31px;
+    border-radius: 5px;
+    background: linear-gradient(180deg, #3a3e44, #24272c);
+    border: 1px solid #000;
+    box-shadow: 0 2px 0 #000, 0 1px 0 rgba(255,255,255,0.06) inset;
+    color: var(--ink-dim); font-size: 10px;
+    display: flex; align-items: center; justify-content: center;
+    position: relative; padding: 0 6px; flex: 0 0 auto; white-space: nowrap;
+    transition: transform 60ms, filter 60ms;
+  }
+  .key.wide { min-width: 50px; }
+  .key.tab { min-width: 46px; }
+  .key.caps { min-width: 56px; }
+  .key.shift { min-width: 74px; }
+  .key.enter { min-width: 66px; }
+  .key.space { min-width: 200px; flex: 1; }
+  .key.hl {
+    color: #0b0d10;
+    background: linear-gradient(180deg, var(--c), color-mix(in oklab, var(--c), #000 28%));
+    border-color: #000;
+    box-shadow: 0 0 12px -1px var(--c), 0 2px 0 #000;
+    font-weight: 700;
+  }
+  .key.down { transform: translateY(2px); filter: brightness(1.35); }
+  .kb-arrows { display: flex; flex-direction: column; gap: 5px; align-items: center; }
+  .kb-arrows .krow { justify-content: center; }
+  .kb-pad {
+    display: grid; gap: 5px;
+    grid-template-columns: repeat(4, 31px);
+    grid-template-rows: repeat(5, 31px);
+  }
+  .kb-pad .key { min-width: 0; height: auto; padding: 0; }
+  .kb-pad .tall { grid-row: span 2; }
+  .kb-pad .long { grid-column: span 2; }
+
+  .legend {
+    display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    margin-top: 22px; font-size: 11px; color: var(--ink-dim);
+    text-transform: uppercase; letter-spacing: 1px;
+  }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .note { margin-top: 18px; font-size: 12px; color: var(--ink-dim); text-align: center; }
+
+  footer {
+    margin-top: 60px;
+    border-top: 1px solid var(--hair);
+    padding-top: 18px;
+    font-size: 11px; letter-spacing: 1px; text-transform: uppercase;
+    color: var(--ink-faint);
+    display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  footer a { color: var(--ink-dim); text-decoration: none; }
+  footer a:hover { color: var(--phos); }
+</style>
+</head>
+<body>
+
+  <!-- squircle clip for the CRT glass (objectBoundingBox = scales with the screen) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <clipPath id="crt-squircle" clipPathUnits="objectBoundingBox">
+        <path d="M 0.5,0 Q 0.82,0 0.95,0.015 Q 0.99,0.03 0.995,0.07 Q 1,0.18 1,0.5 Q 1,0.82 0.995,0.93 Q 0.99,0.97 0.95,0.985 Q 0.82,1 0.5,1 Q 0.18,1 0.05,0.985 Q 0.01,0.97 0.005,0.93 Q 0,0.82 0,0.5 Q 0,0.18 0.005,0.07 Q 0.01,0.03 0.05,0.015 Q 0.18,0 0.5,0 Z" />
+      </clipPath>
+    </defs>
+  </svg>
+
+  <!-- ===================== MONITOR ===================== -->
+  <div class="monitor-band">
+    <div class="monitor" id="monitor">
+      <div class="screen">
+        <div class="tube">
+          <div id="game"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== CONTROL PANEL ===================== -->
+  <div class="panel" id="panel">
+    <div class="pgroup">
+      <span class="glabel">Output</span>
+      <div class="pbtns">
+        <button class="pvm-btn" id="project-btn" title="Fullscreen">
+          <span class="led"></span>
+          <span class="cap"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/></svg></span>
+          <span class="clabel">Project</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="pdiv"></div>
+
+    <div class="pgroup">
+      <span class="glabel">Scan</span>
+      <div class="pbtns" id="scan-group">
+        <button class="pvm-btn" data-scan="under"><span class="led"></span><span class="cap"></span><span class="clabel">Under<br />Scan</span></button>
+        <button class="pvm-btn" data-scan="over"><span class="led"></span><span class="cap"></span><span class="clabel">Over<br />Scan</span></button>
+      </div>
+    </div>
+
+    <div class="pdiv"></div>
+
+    <div class="pgroup">
+      <span class="glabel">Geometry</span>
+      <div class="pbtns">
+        <button class="pvm-btn" id="hsize-btn"><span class="led"></span><span class="cap"></span><span class="clabel">H<br />Size</span></button>
+      </div>
+    </div>
+
+    <div class="pdiv"></div>
+
+    <div class="pgroup">
+      <span class="glabel">Media</span>
+      <div class="pbtns">
+        <a class="pvm-btn on" id="download-btn" href="__DISC_FILE__" download title="Download the disc image">
+          <span class="led"></span>
+          <span class="cap"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg></span>
+          <span class="clabel">Disc</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="pgroup" style="margin-left:auto;">
+      <span class="glabel">Power</span>
+      <div class="pbtns">
+        <button class="pvm-btn on" id="power-btn"><span class="led"></span><span class="cap"></span><span class="clabel">Power</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== CONTROLS DIAGRAM ===================== -->
+  <div class="col section" style="margin-top:46px">
+    <h2>Controls</h2>
+    <p class="sub">Keyboard, or plug in a gamepad. Every pad button has two keys: one on the numpad (N), one around J K L.</p>
+
+    <div class="diagram" id="diagram">
+      <svg class="wires" id="wires" aria-hidden="true"></svg>
+
+      <!-- SATURN CONTROLLER (photo: Evan-Amos, public domain) -->
+      <div class="controller-wrap">
+        <div class="satpad" id="satpad">
+          <img src="assets/saturn-pad.webp" alt="Sega Saturn control pad" />
+          <span class="cpad-anchor" id="c-dpad"  style="--c:var(--fn-walk);  left:24.8%; top:38.4%; width:17%;"></span>
+          <span class="cpad-anchor" id="c-l"     style="--c:var(--fn-step);  left:13.2%; top:15.5%; width:6.5%;"></span>
+          <span class="cpad-anchor" id="c-r"     style="--c:var(--fn-step);  left:92.1%; top:21.3%; width:6.5%;"></span>
+          <span class="cpad-anchor" id="c-start" style="--c:var(--fn-start); left:47%;   top:54.3%; width:6.5%;"></span>
+          <span class="cpad-anchor" id="c-a"     style="--c:var(--fn-act);   left:63.9%; top:60.4%; width:8.4%;"></span>
+          <span class="cpad-anchor" id="c-b"     style="--c:var(--fn-push);  left:74.8%; top:54.8%; width:8.4%;"></span>
+          <span class="cpad-anchor" id="c-c"     style="--c:var(--fn-raise); left:87.3%; top:52.2%; width:8.4%;"></span>
+          <span class="cpad-anchor" id="c-y"     style="--c:var(--fn-wave);  left:72.5%; top:38.4%; width:8%;"></span>
+          <span class="cpad-anchor" id="c-z"     style="--c:var(--fn-out);   left:82.4%; top:37%;   width:8%;"></span>
+        </div>
+      </div>
+
+      <!-- FUNCTION NODES -->
+      <div class="functions" id="functions">
+        <div class="fn" id="f-walk" style="--c: var(--fn-walk)">
+          <div class="fn-name">Walk</div>
+          <div class="fn-desc"><b>D-pad</b> walks and turns. Seated: looks.</div>
+          <div class="fn-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><i>/</i><kbd>&uarr;</kbd><kbd>&larr;</kbd><kbd>&darr;</kbd><kbd>&rarr;</kbd></div>
+        </div>
+        <div class="fn" id="f-step" style="--c: var(--fn-step)">
+          <div class="fn-name">Sidestep</div>
+          <div class="fn-desc"><b>L</b> and <b>R</b> step aside.</div>
+          <div class="fn-keys"><kbd>Q</kbd><kbd>E</kbd><i>/</i><kbd>N1</kbd><kbd>N3</kbd></div>
+        </div>
+        <div class="fn" id="f-start" style="--c: var(--fn-start)">
+          <div class="fn-name">Start</div>
+          <div class="fn-desc"><b>Start</b> at the title.</div>
+          <div class="fn-keys"><kbd>Enter</kbd><i>/</i><kbd>Space</kbd></div>
+        </div>
+        <div class="fn" id="f-act" style="--c: var(--fn-act)">
+          <div class="fn-name">Act</div>
+          <div class="fn-desc">Hold <b>A</b> to look, sit, stand.</div>
+          <div class="fn-keys"><kbd>N4</kbd><i>/</i><kbd>J</kbd></div>
+        </div>
+        <div class="fn" id="f-wave" style="--c: var(--fn-wave)">
+          <div class="fn-name">Wave</div>
+          <div class="fn-desc"><b>Y</b> waves the candle about.</div>
+          <div class="fn-keys"><kbd>N8</kbd><i>/</i><kbd>I</kbd></div>
+        </div>
+        <div class="fn" id="f-push" style="--c: var(--fn-push)">
+          <div class="fn-name">Push</div>
+          <div class="fn-desc"><b>B</b> pushes the candle out. Lights.</div>
+          <div class="fn-keys"><kbd>N5</kbd><i>/</i><kbd>K</kbd></div>
+        </div>
+        <div class="fn" id="f-out" style="--c: var(--fn-out)">
+          <div class="fn-name">Hold out</div>
+          <div class="fn-desc"><b>Z</b> holds it aside. Snuffs.</div>
+          <div class="fn-keys"><kbd>N9</kbd><i>/</i><kbd>O</kbd></div>
+        </div>
+        <div class="fn" id="f-raise" style="--c: var(--fn-raise)">
+          <div class="fn-name">Raise</div>
+          <div class="fn-desc"><b>C</b> lifts the candle up.</div>
+          <div class="fn-keys"><kbd>N6</kbd><i>/</i><kbd>L</kbd></div>
+        </div>
+      </div>
+
+      <!-- KEYBOARD (built by JS) -->
+      <div class="keyboard-wrap">
+        <div class="keyboard" id="keyboard"></div>
+      </div>
+    </div>
+
+    <div class="legend" id="legend">
+      <span><i style="background:var(--fn-walk)"></i>Walk</span>
+      <span><i style="background:var(--fn-step)"></i>Sidestep</span>
+      <span><i style="background:var(--fn-start)"></i>Start</span>
+      <span><i style="background:var(--fn-act)"></i>Act</span>
+      <span><i style="background:var(--fn-wave)"></i>Wave</span>
+      <span><i style="background:var(--fn-push)"></i>Push</span>
+      <span><i style="background:var(--fn-out)"></i>Hold out</span>
+      <span><i style="background:var(--fn-raise)"></i>Raise</span>
+    </div>
+    <p class="note">Keys go by where they sit, not what they say: on an AZERTY keyboard, Z Q S D walk.</p>
+  </div>
+
+  <footer class="col">
+    <span>A Christmas Carol &middot; Sega Saturn</span>
+    <span>Emulation: EmulatorJS (Yabause) &middot; Pad photo: Evan-Amos &middot; <a href="__DISC_FILE__" download>Download disc</a></span>
+  </footer>
+
 <script>
-  const q = new URLSearchParams(location.search);
-  EJS_player = "#game";
-  EJS_core = "yabause";
-  EJS_gameUrl = q.get("game") || "level.iso";
-  EJS_pathtodata = "https://cdn.emulatorjs.org/stable/data/";
-  EJS_startOnLoaded = true;
+/* ============================================================
+   A Christmas Carol — PVM panel, keyboard, controller/keyboard wiring
+   (adapted from Super Waverace's page)
+   ============================================================ */
+(function () {
+  "use strict";
+
+  var DEFAULTS = { scan: null, hsize: false, power: true };
+  var state = load();
+  function load() {
+    try {
+      var s = JSON.parse(localStorage.getItem("carol-crt-state"));
+      if (s && typeof s === "object") {
+        return {
+          scan: s.scan === "under" || s.scan === "over" ? s.scan : null,
+          hsize: !!s.hsize,
+          power: s.power !== false
+        };
+      }
+    } catch (e) {}
+    return Object.assign({}, DEFAULTS);
+  }
+  function save() { try { localStorage.setItem("carol-crt-state", JSON.stringify(state)); } catch (e) {} }
+
+  var UNDER = 0.90, OVER = 1.08, HSIZE = 1.18;
+  var game = document.getElementById("game");
+
+  function apply() {
+    var s = state.scan === "under" ? UNDER : state.scan === "over" ? OVER : 1;
+    var sx = s * (state.hsize ? HSIZE : 1);
+    var sy = s * (state.power ? 1 : 0.006);
+    game.style.transform = "scale(" + sx.toFixed(4) + ", " + sy.toFixed(4) + ")";
+    game.style.opacity = state.power ? "1" : "0";
+    game.style.filter = state.power ? "brightness(1)" : "brightness(1.9)";
+    document.getElementById("power-btn").classList.toggle("on", state.power);
+    document.querySelectorAll("#scan-group .pvm-btn").forEach(function (b) {
+      b.classList.toggle("on", b.dataset.scan === state.scan);
+    });
+    document.getElementById("hsize-btn").classList.toggle("on", state.hsize);
+    save();
+  }
+
+  document.getElementById("power-btn").addEventListener("click", function () { state.power = !state.power; apply(); });
+  document.getElementById("scan-group").addEventListener("click", function (e) {
+    var b = e.target.closest(".pvm-btn"); if (!b) return;
+    state.scan = state.scan === b.dataset.scan ? null : b.dataset.scan; apply();
+  });
+  document.getElementById("hsize-btn").addEventListener("click", function () { state.hsize = !state.hsize; apply(); });
+
+  var monitor = document.getElementById("monitor");
+  var projectBtn = document.getElementById("project-btn");
+  projectBtn.addEventListener("click", function () {
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
+    else { (monitor.requestFullscreen || monitor.webkitRequestFullscreen).call(monitor); }
+  });
+  function onFs() {
+    var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    projectBtn.classList.toggle("on", fsEl === monitor);
+  }
+  document.addEventListener("fullscreenchange", onFs);
+  document.addEventListener("webkitfullscreenchange", onFs);
+
+  /* ---------- input: two keys to every pad button ----------
+     By physical key (KeyboardEvent.code), so the layout doesn't matter and the numpad works with
+     Num Lock off. EmulatorJS's own keyboard bindings are cleared once it starts; its gamepad ones stay.
+     Its button numbers for the Saturn: */
+  var SAT = { B: 0, A: 1, START: 3, UP: 4, DOWN: 5, LEFT: 6, RIGHT: 7, C: 8, X: 9, Y: 10, Z: 11, L: 12, R: 13 };
+  var KEYS = {
+    KeyW: ["UP", "walk"], ArrowUp: ["UP", "walk"],
+    KeyS: ["DOWN", "walk"], ArrowDown: ["DOWN", "walk"],
+    KeyA: ["LEFT", "walk"], ArrowLeft: ["LEFT", "walk"],
+    KeyD: ["RIGHT", "walk"], ArrowRight: ["RIGHT", "walk"],
+    KeyQ: ["L", "step"], Numpad1: ["L", "step"],
+    KeyE: ["R", "step"], Numpad3: ["R", "step"],
+    Numpad4: ["A", "act"], KeyJ: ["A", "act"],
+    Numpad5: ["B", "push"], KeyK: ["B", "push"],
+    Numpad6: ["C", "raise"], KeyL: ["C", "raise"],
+    Numpad7: ["X", null], KeyU: ["X", null],          /* X: unused by the game */
+    Numpad8: ["Y", "wave"], KeyI: ["Y", "wave"],
+    Numpad9: ["Z", "out"], KeyO: ["Z", "out"],
+    Enter: ["START", "start"], NumpadEnter: ["START", "start"], Space: ["START", "start"]
+  };
+  var ANCHOR = { UP: "c-dpad", DOWN: "c-dpad", LEFT: "c-dpad", RIGHT: "c-dpad", L: "c-l", R: "c-r",
+                 A: "c-a", B: "c-b", C: "c-c", Y: "c-y", Z: "c-z", START: "c-start" };
+  var down = {};          /* code -> true while held */
+
+  function emu() {
+    var e = window.EJS_emulator;
+    return e && e.started && e.gameManager ? e : null;
+  }
+  function clearEjsKeys(e) {
+    for (var p = 0; p < 4; p++) {
+      var c = e.controls && e.controls[p];
+      if (!c) continue;
+      Object.keys(c).forEach(function (j) { if (c[j]) c[j].value = 0; });
+    }
+  }
+  function held(btn) {
+    return Object.keys(down).some(function (c) { return down[c] && KEYS[c][0] === btn; });
+  }
+  function onKey(ev) {
+    var m = KEYS[ev.code];
+    if (!m) return;
+    var e = emu();
+    if (!e) return;
+    if (e.isPopupOpen && e.isPopupOpen()) return;              /* EmulatorJS's menus keep their keys */
+    if (e.settingsMenu && e.settingsMenu.style.display !== "none") return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (ev.repeat) return;
+    clearEjsKeys(e);
+    var isDown = ev.type === "keydown";
+    var was = held(m[0]);
+    down[ev.code] = isDown;
+    var now = held(m[0]);
+    if (now !== was) {
+      e.gameManager.simulateInput(0, SAT[m[0]], now ? 1 : 0);
+      var a = document.getElementById(ANCHOR[m[0]]);
+      if (a) a.classList.toggle("down", now || (ANCHOR[m[0]] === "c-dpad" && ["UP","DOWN","LEFT","RIGHT"].some(held)));
+    }
+    var k = document.getElementById("k-" + ev.code);
+    if (k) k.classList.toggle("down", isDown);
+  }
+  window.addEventListener("carol-ejs-start", function () { var e = emu() || window.EJS_emulator; if (e) clearEjsKeys(e); });
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+  window.addEventListener("blur", function () {           /* nothing stays held when the tab loses focus */
+    var e = emu();
+    Object.keys(down).forEach(function (c) {
+      if (!down[c]) return;
+      down[c] = false;
+      if (e) e.gameManager.simulateInput(0, SAT[KEYS[c][0]], 0);
+      var k = document.getElementById("k-" + c); if (k) k.classList.remove("down");
+    });
+    document.querySelectorAll(".cpad-anchor.down").forEach(function (a) { a.classList.remove("down"); });
+  });
+
+  /* ---------- keyboard drawing ---------- */
+  var FN_VAR = {
+    walk: "--fn-walk", step: "--fn-step", act: "--fn-act", push: "--fn-push",
+    raise: "--fn-raise", wave: "--fn-wave", out: "--fn-out", start: "--fn-start"
+  };
+  function L(ch) { return { l: ch, code: "Key" + ch }; }
+  var ROWS = [
+    [{ l: "`", code: "Backquote" }].concat("1234567890".split("").map(function (d) { return { l: d, code: "Digit" + d }; }))
+      .concat([{ l: "-", code: "Minus" }, { l: "=", code: "Equal" }, { l: "⌫", code: "Backspace", cls: "wide" }]),
+    [{ l: "Tab", code: "Tab", cls: "tab" }].concat("QWERTYUIOP".split("").map(L))
+      .concat([{ l: "[", code: "BracketLeft" }, { l: "]", code: "BracketRight" }, { l: "\\", code: "Backslash" }]),
+    [{ l: "Caps", code: "CapsLock", cls: "caps" }].concat("ASDFGHJKL".split("").map(L))
+      .concat([{ l: ";", code: "Semicolon" }, { l: "'", code: "Quote" }, { l: "Enter", code: "Enter", cls: "enter" }]),
+    [{ l: "Shift", code: "ShiftLeft", cls: "shift" }].concat("ZXCVBNM".split("").map(L))
+      .concat([{ l: ",", code: "Comma" }, { l: ".", code: "Period" }, { l: "/", code: "Slash" }, { l: "Shift", code: "ShiftRight", cls: "shift" }]),
+    [{ l: "Ctrl", code: "ControlLeft", cls: "wide" }, { l: "Alt", code: "AltLeft", cls: "wide" }, { l: "Space", code: "Space", cls: "space" },
+     { l: "Alt", code: "AltRight", cls: "wide" }, { l: "Ctrl", code: "ControlRight", cls: "wide" }]
+  ];
+  var PAD = [
+    { l: "Num", code: "NumLock" }, { l: "/", code: "NumpadDivide" }, { l: "*", code: "NumpadMultiply" }, { l: "-", code: "NumpadSubtract" },
+    { l: "7", code: "Numpad7" }, { l: "8", code: "Numpad8" }, { l: "9", code: "Numpad9" }, { l: "+", code: "NumpadAdd", cls: "tall" },
+    { l: "4", code: "Numpad4" }, { l: "5", code: "Numpad5" }, { l: "6", code: "Numpad6" },
+    { l: "1", code: "Numpad1" }, { l: "2", code: "Numpad2" }, { l: "3", code: "Numpad3" }, { l: "⏎", code: "NumpadEnter", cls: "tall" },
+    { l: "0", code: "Numpad0", cls: "long" }, { l: ".", code: "NumpadDecimal" }
+  ];
+
+  function makeKey(spec) {
+    var key = document.createElement("div");
+    key.className = "key" + (spec.cls ? " " + spec.cls : "");
+    key.id = "k-" + spec.code;
+    var m = KEYS[spec.code];
+    if (m && m[1]) {
+      key.classList.add("hl");
+      key.style.setProperty("--c", "var(" + FN_VAR[m[1]] + ")");
+    }
+    key.appendChild(document.createTextNode(spec.l));
+    return key;
+  }
+  function buildKeyboard() {
+    var kb = document.getElementById("keyboard");
+    kb.innerHTML = "";
+    var main = document.createElement("div");
+    main.className = "kb-main";
+    ROWS.forEach(function (row) {
+      var r = document.createElement("div"); r.className = "krow";
+      row.forEach(function (spec) { r.appendChild(makeKey(spec)); });
+      main.appendChild(r);
+    });
+    kb.appendChild(main);
+    var arrows = document.createElement("div");
+    arrows.className = "kb-arrows";
+    var up = document.createElement("div"); up.className = "krow";
+    up.appendChild(makeKey({ l: "↑", code: "ArrowUp" }));
+    var bottom = document.createElement("div"); bottom.className = "krow";
+    bottom.appendChild(makeKey({ l: "←", code: "ArrowLeft" }));
+    bottom.appendChild(makeKey({ l: "↓", code: "ArrowDown" }));
+    bottom.appendChild(makeKey({ l: "→", code: "ArrowRight" }));
+    arrows.appendChild(up); arrows.appendChild(bottom);
+    kb.appendChild(arrows);
+    var pad = document.createElement("div");
+    pad.className = "kb-pad";
+    PAD.forEach(function (spec) { pad.appendChild(makeKey(spec)); });
+    kb.appendChild(pad);
+  }
+
+  /* ---------- wires: controller -> function -> keyboard ---------- */
+  var CONNECTIONS = [
+    ["c-dpad", "f-walk", "--fn-walk"],
+    ["c-l", "f-step", "--fn-step"],
+    ["c-r", "f-step", "--fn-step"],
+    ["c-a", "f-act", "--fn-act"],
+    ["c-start", "f-start", "--fn-start"],
+    ["c-b", "f-push", "--fn-push"],
+    ["c-c", "f-raise", "--fn-raise"],
+    ["c-y", "f-wave", "--fn-wave"],
+    ["c-z", "f-out", "--fn-out"]
+  ];
+  Object.keys(KEYS).forEach(function (code) {
+    var fn = KEYS[code][1];
+    if (fn && code !== "NumpadEnter") CONNECTIONS.push(["f-" + fn, "k-" + code, FN_VAR[fn]]);
+  });
+  var SVGNS = "http://www.w3.org/2000/svg";
+  function centerBottom(el, cont) {
+    var r = el.getBoundingClientRect(), c = cont.getBoundingClientRect();
+    return { x: r.left - c.left + r.width / 2, y: r.bottom - c.top };
+  }
+  function centerTop(el, cont) {
+    var r = el.getBoundingClientRect(), c = cont.getBoundingClientRect();
+    return { x: r.left - c.left + r.width / 2, y: r.top - c.top };
+  }
+  function drawWires() {
+    var diagram = document.getElementById("diagram");
+    var svg = document.getElementById("wires");
+    if (!diagram || !svg) return;
+    var w = diagram.clientWidth, h = diagram.clientHeight;
+    svg.setAttribute("width", w); svg.setAttribute("height", h);
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    CONNECTIONS.forEach(function (conn) {
+      var from = document.getElementById(conn[0]), to = document.getElementById(conn[1]);
+      if (!from || !to) return;
+      var a = centerBottom(from, diagram), b = centerTop(to, diagram);
+      if (b.y <= a.y) { var t = a; a = b; b = t; }
+      var dy = Math.max(28, (b.y - a.y) * 0.42);
+      var d = "M " + a.x + " " + a.y + " C " + a.x + " " + (a.y + dy) +
+              " " + b.x + " " + (b.y - dy) + " " + b.x + " " + b.y;
+      var color = "var(" + conn[2] + ")";
+      var glow = document.createElementNS(SVGNS, "path");
+      glow.setAttribute("d", d); glow.setAttribute("fill", "none");
+      glow.setAttribute("stroke", color); glow.setAttribute("stroke-width", "5");
+      glow.setAttribute("stroke-linecap", "round"); glow.setAttribute("opacity", "0.14");
+      svg.appendChild(glow);
+      var path = document.createElementNS(SVGNS, "path");
+      path.setAttribute("d", d); path.setAttribute("fill", "none");
+      path.setAttribute("stroke", color); path.setAttribute("stroke-width", "1.4");
+      path.setAttribute("stroke-linecap", "round"); path.setAttribute("opacity", "0.8");
+      svg.appendChild(path);
+      [a, b].forEach(function (p) {
+        var dot = document.createElementNS(SVGNS, "circle");
+        dot.setAttribute("cx", p.x); dot.setAttribute("cy", p.y);
+        dot.setAttribute("r", "2.4"); dot.setAttribute("fill", color);
+        svg.appendChild(dot);
+      });
+    });
+  }
+  function debounce(fn, ms) { var t; return function () { clearTimeout(t); t = setTimeout(fn, ms); }; }
+
+  function boot() {
+    game.style.transition = "none";
+    apply();
+    requestAnimationFrame(function () { requestAnimationFrame(function () { game.style.transition = ""; }); });
+    buildKeyboard();
+    drawWires();
+    window.addEventListener("resize", debounce(drawWires, 80));
+    if (window.ResizeObserver) { new ResizeObserver(debounce(drawWires, 60)).observe(document.getElementById("diagram")); }
+    if (document.fonts && document.fonts.ready) { document.fonts.ready.then(drawWires); }
+    var img = document.querySelector(".satpad img");
+    if (img && !img.complete) img.addEventListener("load", drawWires);
+    setTimeout(drawWires, 120);
+    setTimeout(drawWires, 500);
+  }
+  if (document.readyState === "loading") { document.addEventListener("DOMContentLoaded", boot); }
+  else { boot(); }
+})();
 </script>
-<script src="https://cdn.emulatorjs.org/stable/data/loader.js"></script>
-</body></html>
+
+<script>
+  window.EJS_player = "#game";
+  window.EJS_core = "yabause";
+  window.EJS_gameName = "A Christmas Carol";
+  // __DISC__ is stamped by serve.py with the disc's name and ?v=<commit> (a fresh page always names
+  // a fresh disc URL). IndexedDB caching is off: a stale cached disc would hide a new build.
+  window.EJS_gameUrl = "__DISC__";
+  window.EJS_disableDatabases = true;
+  window.EJS_pathtodata = "https://cdn.emulatorjs.org/4.2.3/data/";
+  window.EJS_backgroundColor = "#000000";
+  // keyboard: the page's own two-keys-a-button handler (above); gamepad: Saturn A on the bottom face
+  // button, B left, Z right, Y top, L/R the bumpers, C the right trigger (hold to raise the candle)
+  window.EJS_defaultControls = {
+    0: {
+      0: { value: "", value2: "BUTTON_3" },               // B
+      1: { value: "", value2: "BUTTON_1" },               // A
+      3: { value: "", value2: "START" },
+      4: { value: "", value2: "DPAD_UP" },
+      5: { value: "", value2: "DPAD_DOWN" },
+      6: { value: "", value2: "DPAD_LEFT" },
+      7: { value: "", value2: "DPAD_RIGHT" },
+      8: { value: "", value2: "RIGHT_BOTTOM_SHOULDER" },  // C
+      9: { value: "", value2: "LEFT_BOTTOM_SHOULDER" },   // X
+      10: { value: "", value2: "BUTTON_4" },              // Y
+      11: { value: "", value2: "BUTTON_2" },              // Z
+      12: { value: "", value2: "LEFT_TOP_SHOULDER" },     // L
+      13: { value: "", value2: "RIGHT_TOP_SHOULDER" }     // R
+    },
+    1: {}, 2: {}, 3: {}
+  };
+  // EmulatorJS's own keyboard bindings go once the game starts (saved settings could bring them back)
+  window.EJS_onGameStart = function () { window.dispatchEvent(new Event("carol-ejs-start")); };
+</script>
+<script src="https://cdn.emulatorjs.org/4.2.3/data/loader.js"></script>
+
+</body>
+</html>

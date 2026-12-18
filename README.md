@@ -64,3 +64,14 @@ For accurate testing use Mednafen (needs a Saturn BIOS dumped from your own cons
   1. **Mean-aware offsets:** per vertex, `offset = mean_texel × (light − 1)`, where the mean comes from that polygon's texture. The add then equals a multiply at the texture's average colour.
   2. **Texture averages ≤ 16 (out of 31):** an offset can only darken by 16 steps, so anything brighter can never reach black.
 - **Remaining limit:** texture *detail* doesn't fade in darkness the way it would with a true multiply, so keep textures low-contrast.
+
+## In a browser (the itch.io page)
+
+`tools/web/` is the game's itch.io page: the disc in [EmulatorJS](https://emulatorjs.org/) (its Yabause core needs no BIOS) on a PVM, with the controls traced from the pad to the keys. The page maps the keyboard itself, two keys to every pad button (WASD or the arrows; the numpad or the keys around J K L).
+
+```
+python tools/web/serve.py          # build/web, served on http://127.0.0.1:8765
+python tools/web/serve.py --zip    # ... and build/web-itch/christmas-carol-itch.zip to upload
+```
+
+The pad photo is Evan-Amos's (public domain, Wikimedia Commons).
