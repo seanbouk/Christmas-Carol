@@ -845,9 +845,9 @@
     },
     1: {}, 2: {}, 3: {}
   };
-  // Crackle: when the browser falls behind, the core skips a frame rather than starving the sound,
-  // and RetroArch's audio buffer is 128 ms, not EmulatorJS's 64 (patched into the retroarch.cfg it writes)
-  window.EJS_defaultOptions = { yabause_frameskip: "enabled" };
+  // Crackle: RetroArch's audio buffer 128 ms, not EmulatorJS's 64 (patched into the retroarch.cfg it
+  // writes). Not the core's frame skip: it tore the game's picture into black stripes.
+  window.EJS_defaultOptions = { yabause_frameskip: "disabled" };
   window.EJS_ready = function () {
     var GM = window.EJS_GameManager, cfg = GM && GM.prototype.getRetroArchCfg;
     if (cfg) GM.prototype.getRetroArchCfg = function () {

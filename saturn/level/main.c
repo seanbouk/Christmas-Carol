@@ -2001,6 +2001,10 @@ main(void)
     dbgio_init();
     dbgio_dev_default_init(DBGIO_DEV_VDP2_ASYNC);
     dbgio_dev_font_load();
+    /* cleared once: with no HUD printing, its layer would show whatever was left in VRAM (black stripes).
+     * The name in brackets is the function itself, past the NO_HUD macro. */
+    (dbgio_printf)("\x1b[H\x1b[2J");
+    dbgio_flush();
     if (!data_ok) {
         dbgio_printf("level data missing or does not match level_data.h:\nrebuild gen/ and cd/LEVEL.DAT\n");
         dbgio_flush();
