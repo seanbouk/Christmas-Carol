@@ -67,7 +67,7 @@ For accurate testing use Mednafen (needs a Saturn BIOS dumped from your own cons
 
 ## In a browser (the itch.io page)
 
-`tools/web/` is the game's itch.io page: the disc in [EmulatorJS](https://emulatorjs.org/) (its Yabause core needs no BIOS) on a PVM, with the controls traced from the pad to the keys. The page maps the keyboard itself, two keys to every pad button (WASD or the arrows; the numpad or the keys around J K L).
+`tools/web/` is the game's itch.io page: the disc in [EmulatorJS](https://emulatorjs.org/) (its Yabause core needs no BIOS) on a PVM, with the controls traced from the pad to the keys. The page maps the keyboard itself, two keys to every pad button (WASD or the arrows; the numpad or the keys around J K L, each laid out as the pad: A B C on 1 2 3 / J K L, Y Z a row up, L R a row up again).
 
 ```
 python tools/web/serve.py          # build/web, served on http://127.0.0.1:8765

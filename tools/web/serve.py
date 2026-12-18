@@ -37,8 +37,10 @@ def stamp():
 
 
 def build():
-    if os.path.isdir(WEB):
-        shutil.rmtree(WEB)
+    os.makedirs(WEB, exist_ok=True)
+    for f in os.listdir(WEB):            # emptied, not removed (a shell may be sitting in it)
+        full = os.path.join(WEB, f)
+        shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
     shutil.copytree(os.path.join(SRC, "assets"), os.path.join(WEB, "assets"))
     html = open(os.path.join(SRC, "index.html"), encoding="utf-8").read()
     html = html.replace("__DISC_FILE__", DISC).replace("__DISC__", f"{DISC}?v={stamp()}")
