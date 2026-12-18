@@ -354,7 +354,7 @@
           <feFuncB type="linear" slope="2" intercept="-0.6" />
         </feComponentTransfer>
         <feGaussianBlur id="crt-bloom" in="hi" stdDeviation="7" result="glow" />
-        <feComposite in="soft" in2="glow" operator="arithmetic" k1="0" k2="1.08" k3="0.9" k4="0" />
+        <feComposite in="soft" in2="glow" operator="arithmetic" k1="0" k2="1.06" k3="0.6" k4="0" />
       </filter>
     </defs>
   </svg>
@@ -593,8 +593,9 @@
   /* ---------- input: two keys to every pad button ----------
      By physical key (KeyboardEvent.code), so the layout doesn't matter and the numpad works with
      Num Lock off. EmulatorJS's own keyboard bindings are cleared once it starts; its gamepad ones stay.
-     Its button numbers for the Saturn: */
-  var SAT = { B: 0, A: 1, START: 3, UP: 4, DOWN: 5, LEFT: 6, RIGHT: 7, C: 8, X: 9, Y: 10, Z: 11, L: 12, R: 13 };
+     The Saturn's buttons by the RetroPad slots the Yabause core reads them from (libretro.c:
+     B->A, Y->X, A->B, X->Y, L->Z, R->C, L2->L, R2->R; not EmulatorJS's labels, which are wrong): */
+  var SAT = { A: 0, X: 1, START: 3, UP: 4, DOWN: 5, LEFT: 6, RIGHT: 7, B: 8, Y: 9, Z: 10, C: 11, L: 12, R: 13 };
   var KEYS = {
     KeyW: ["UP", "walk"], ArrowUp: ["UP", "walk"],
     KeyS: ["DOWN", "walk"], ArrowDown: ["DOWN", "walk"],
@@ -828,17 +829,17 @@
   // button, B left, Z right, Y top, L/R the bumpers, C the right trigger (hold to raise the candle)
   window.EJS_defaultControls = {
     0: {
-      0: { value: "", value2: "BUTTON_3" },               // B
-      1: { value: "", value2: "BUTTON_1" },               // A
+      0: { value: "", value2: "BUTTON_1" },               // A
+      1: { value: "", value2: "LEFT_BOTTOM_SHOULDER" },   // X
       3: { value: "", value2: "START" },
       4: { value: "", value2: "DPAD_UP" },
       5: { value: "", value2: "DPAD_DOWN" },
       6: { value: "", value2: "DPAD_LEFT" },
       7: { value: "", value2: "DPAD_RIGHT" },
-      8: { value: "", value2: "RIGHT_BOTTOM_SHOULDER" },  // C
-      9: { value: "", value2: "LEFT_BOTTOM_SHOULDER" },   // X
-      10: { value: "", value2: "BUTTON_4" },              // Y
-      11: { value: "", value2: "BUTTON_2" },              // Z
+      8: { value: "", value2: "BUTTON_3" },               // B
+      9: { value: "", value2: "BUTTON_4" },               // Y
+      10: { value: "", value2: "BUTTON_2" },              // Z
+      11: { value: "", value2: "RIGHT_BOTTOM_SHOULDER" }, // C
       12: { value: "", value2: "LEFT_TOP_SHOULDER" },     // L
       13: { value: "", value2: "RIGHT_TOP_SHOULDER" }     // R
     },
