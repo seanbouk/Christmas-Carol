@@ -25,7 +25,7 @@ How it works, what it cost, and how to reuse it: **[docs/lighting/README.md](doc
 | C | raise the candle |
 | Y | wave the candle |
 | Z | hold the candle out to the side; snuff it |
-| START | start; in the game, back to the scripted walk |
+| START | start |
 
 ## Building
 
@@ -57,7 +57,7 @@ wsl -d Ubuntu-24.04 -- bash saturn/build.sh level    # -> build/saturn/level.iso
     - `TEST_NO_SHADOW` lights the candle unshadowed, `TEST_NO_DIRECT` shows the candle by its bounce alone, and `TEST_SWEEPS=n` holds the bounce after n sweeps.
     - `TEST_TINT=1..5` colours each quad by its CPU, the quad itself, its patch, its cluster or its depth.
     - `TEST_NO_PROMPT` hides the prompts, and `TEST_NO_TEXT` hides PRESS START, for clean shots.
-- `saturn/survey.sh` times the whole route.
+- `saturn/survey.sh` times the whole route: survey and bench builds walk it by themselves when nobody touches the pad, and START goes back to it (`AUTO_WALK`; the game itself just starts inside the front door).
 - After any test build, rebuild the normal disc.
 
 ## In a browser (the itch.io page)

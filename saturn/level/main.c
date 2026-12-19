@@ -36,6 +36,12 @@
 #define SHOW_HUD 1
 #endif
 #include "lighting.h"
+/* the scripted walk through the house (tools/level/walkmesh.py's route) when nobody touches the pad,
+ * and START back to it: survey and bench builds (which time the route), or -DAUTO_WALK. The game
+ * itself starts where the route does, just inside the front door, and leaves the rest to you. */
+#if !defined(AUTO_WALK) && !defined(NO_AUTO_WALK) && (defined(SURVEY) || defined(BENCH_TAG))
+#define AUTO_WALK 1
+#endif
 
 /* bulk data from the disc (cd/LEVEL.DAT), loaded into low work RAM at boot */
 static const uint16_t *level_tex;
@@ -922,7 +928,9 @@ _update_camera(uint32_t dt)
     const uint16_t moves = PERIPHERAL_DIGITAL_UP | PERIPHERAL_DIGITAL_DOWN | PERIPHERAL_DIGITAL_LEFT |
                            PERIPHERAL_DIGITAL_RIGHT | PERIPHERAL_DIGITAL_L | PERIPHERAL_DIGITAL_R;
     if ((held & moves) != 0) _manual = true;
+#ifdef AUTO_WALK
     if ((_digital.held.raw & PERIPHERAL_DIGITAL_START) != 0) _manual = false;
+#endif
     int32_t route_raise = -1;
 
     if (_manual) {
@@ -2105,6 +2113,9 @@ main(void)
         _cam_x = r[0]; _cam_z = r[1]; _cam_y = r[2]; _yaw = r[3]; _pitch = r[4]; _wp = (uint32_t)r[6];
         _floor_y = _cam_y - EYE_H;
     }
+#ifndef AUTO_WALK
+    _manual = true;
+#endif
 
     while (true) {
         smpc_peripheral_process();
