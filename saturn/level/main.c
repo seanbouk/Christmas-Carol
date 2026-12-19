@@ -1145,6 +1145,9 @@ _candle_at(vtx_t *t, uint32_t v)
     uint32_t vis = 0;
     if (_vis_layers & 1) vis = _vis_sum[0][t->vpk & 15];
     if (_vis_layers & 2) vis += _vis_sum[1][t->vpk >> 4];
+#ifdef TEST_NO_SHADOW
+    vis = 768;                              /* test builds: the candle unshadowed */
+#endif
     if (vis == 0) return 0;
     const int16_t *p = &level_vert_pos[v * 3];
     const int32_t dx = _candle[0] - p[0], dy = _candle[1] - p[1], dz = _candle[2] - p[2];
@@ -1188,7 +1191,11 @@ _light_needed(ctx_t *x)
     for (uint32_t n = 0; n < x->n_need; n++) {
         const uint32_t v = x->need[n];
         vtx_t * const t = &_v[v];
+#ifdef TEST_NO_DIRECT
+        const uint32_t e = 0;                   /* test builds: the candle's light only by its bounce */
+#else
         const uint32_t e = _candle_at(t, v);
+#endif
         const uint32_t ef = _fire_on ? _fire_at(v) : 0;
         const uint32_t eg = _ghost_on ? _ghost_at(v) : 0;
         /* bounce: the average of the patches this vertex reads (up to 4) */
@@ -1498,6 +1505,33 @@ _quad_outside(const uint16_t *qv)
     }
     return out_l == 4 || out_r == 4 || out_t == 4 || out_b == 4;
 }
+#ifdef TEST_TINT
+/* test builds: every quad's gouraud replaced by a flat colour, to show how the scene is made:
+ * 1 which CPU builds it, 2 each quad, 3 its bounce patch, 4 its patch's cluster, 5 its depth bucket */
+static void
+_test_tint(const ctx_t *x, uint32_t q, uint32_t bk, uint32_t *gw)
+{
+    uint32_t r = 16, g = 16, b = 16;
+    if (TEST_TINT == 1) {
+        if (x == &_ctx[0]) { r = 26; g = 14; b = 8; } else { r = 8; g = 14; b = 26; }
+    } else if (TEST_TINT == 5) {
+        const uint32_t t = bk / 3 > 31 ? 31 : bk / 3;
+        r = 31 - t; g = 31 - t > 8 ? 12 : 8; b = t;
+    } else {
+        uint32_t id = q;
+        if (TEST_TINT >= 3) {
+            id = level_vert_bp[level_quad_verts[q * 4] * 4];
+            if (id == 0xFFFF) { gw[0] = gw[1] = 0x80008000u | (4u << 26) | (4u << 21) | (4u << 16) | (4u << 10) | (4u << 5) | 4u; return; }
+            if (TEST_TINT == 4) id = level_bp_cluster[id];
+        }
+        const uint32_t h = (id + 1) * 2654435761u;
+        r = 6 + ((h >> 8) % 22); g = 6 + ((h >> 16) % 22); b = 6 + ((h >> 24) % 22);
+    }
+    const uint32_t c = 0x8000u | (b << 10) | (g << 5) | r;
+    gw[0] = gw[1] = (c << 16) | c;
+}
+#endif
+
 /* This CPU's share: cull its faces' quads, light their vertices, write their commands into its
  * slots and its depth buckets. Returns where its commands end. */
 __attribute__((noinline)) static uint32_t
@@ -1614,6 +1648,9 @@ _build_quads(ctx_t *x)
         else if (level_quad_trim[q] == 2) zsum = _near_zsum(q);
         uint32_t bk = zsum >> (2 + BUCKET_SHIFT);
         if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+#ifdef TEST_TINT
+        _test_tint(x, q, bk, gw);
+#endif
         _qnext[ns] = x->bucket_head[bk];
         x->bucket_head[bk] = (uint16_t)ns;
         ns++;
@@ -1758,6 +1795,9 @@ _split_quad(ctx_t *x, uint32_t q, const uint8_t *m, uint32_t ns, int32_t bw, int
             else if (level_quad_trim[q] == 2) zs = _near_zsum(q);
             uint32_t bk = zs >> (2 + BUCKET_SHIFT);
             if (bk >= NBUCKETS) bk = NBUCKETS - 1;
+#ifdef TEST_TINT
+            _test_tint(x, q, bk, gw);
+#endif
             _qnext[ns] = x->bucket_head[bk];
             x->bucket_head[bk] = (uint16_t)ns;
             ns++;
@@ -1885,6 +1925,9 @@ static void
 _bounce_step(void)
 {
     static uint32_t phase = 0, pos = 0;
+#ifdef TEST_SWEEPS
+    if (_sh_sweeps >= TEST_SWEEPS) return;  /* test builds: the bounce held after this many sweeps */
+#endif
     if (phase == 0) {
         const uint32_t end = pos + 32 < LEVEL_NUM_BP ? pos + 32 : LEVEL_NUM_BP;
         for (; pos < end; pos++) _bp_direct_light(pos);
@@ -1971,6 +2014,9 @@ main(void)
         for (int32_t sc = 0; sc < 32; sc++) {
             const int32_t v = 16 + (m * (sc - 16)) / 16;          /* mean-aware offset */
             _g_lut[m][sc] = (uint8_t)(v < 0 ? 0 : (v > 31 ? 31 : v));
+#ifdef TEST_FLAT
+            _g_lut[m][sc] = 16;                                    /* test builds: the textures as stored, unlit */
+#endif
         }
     for (uint32_t i = 0; i < NQ * 3; i++) {
         const uint32_t c2 = level_quad_colour[i] * 2u;
@@ -2049,7 +2095,9 @@ main(void)
         for (volatile uint32_t i = 0; i < 2000; i++) { }
     }
     cpu_frt_init(CPU_FRT_CLOCK_DIV_128);   /* 1 tick = 4.77 us (26.85 MHz), wraps at 312 ms */
+#ifndef TEST_NO_HALF
     _set_double(true);
+#endif
     _prompt_init();
     _route_f = 0;
     {   /* start where the route starts, just inside the front door */
@@ -2103,7 +2151,9 @@ main(void)
             }
         }
 #endif
+#ifndef TEST_NO_PROMPT                     /* test builds: no prompt panels (clean shots) */
         _prompt_update(dt);
+#endif
 #ifdef TEST_SND
         {   /* test builds: a step hard left, one hard right, then a line (record with saturn/sndrec.sh) */
             static uint32_t tf = 0;

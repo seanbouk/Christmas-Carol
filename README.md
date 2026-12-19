@@ -52,6 +52,11 @@ wsl -d Ubuntu-24.04 -- bash saturn/build.sh level    # -> build/saturn/level.iso
   - `HOLD_WP`, `HOLD_YAW`, `HOLD_FWD` and `HOLD_PITCH` freeze the camera.
   - `NO_HUD` hides the debug line.
   - `BOUNCE_GAIN=0` turns the bounce off.
+  - For showing how it works:
+    - `TEST_FLAT` gives the textures unlit, and `TEST_NO_HALF` skips the VDP2 halving.
+    - `TEST_NO_SHADOW` lights the candle unshadowed, `TEST_NO_DIRECT` shows the candle by its bounce alone, and `TEST_SWEEPS=n` holds the bounce after n sweeps.
+    - `TEST_TINT=1..5` colours each quad by its CPU, the quad itself, its patch, its cluster or its depth.
+    - `TEST_NO_PROMPT` hides the prompts, and `TEST_NO_TEXT` hides PRESS START, for clean shots.
 - `saturn/survey.sh` times the whole route.
 - After any test build, rebuild the normal disc.
 

@@ -282,6 +282,9 @@ front_title(void)
         if (started < 0) {
             /* PRESS START: in and out, slowly */
             text_a = 128 + (_sn(t * 6) >> 7);
+#ifdef TEST_NO_TEXT
+            text_a = 0;                             /* test builds: no PRESS START (clean shots) */
+#endif
 #ifdef TEST_FRONT
             if (t >= TEST_FRONT) pad.pressed.raw |= PERIPHERAL_DIGITAL_START;   /* test builds: START by itself */
 #endif
