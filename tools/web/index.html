@@ -6,7 +6,7 @@
 <title>A Christmas Carol</title>
 <!-- The itch.io page: the Saturn disc in EmulatorJS (its Yabause core, no BIOS), on a PVM, with the
      controls traced pad -> function -> keys. Laid out after Super Waverace's page. Served locally and
-     zipped for itch by tools/web/serve.py, which stamps __DISC__ (the disc's file name and ?v=). -->
+     zipped for itch by tools/web/serve.py, which stamps __DISC__ (the disc's file name and ?v=) and __DOWNLOAD__ (the disc zip). -->
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet" />
@@ -410,7 +410,7 @@
     <div class="pgroup">
       <span class="glabel">Media</span>
       <div class="pbtns">
-        <a class="pvm-btn on" id="download-btn" href="__DISC_FILE__" download title="Download the disc image">
+        <a class="pvm-btn on" id="download-btn" href="__DOWNLOAD__" download title="Download the disc: for emulators (iso/cue) and real Saturns (bin/cue)">
           <span class="led"></span>
           <span class="cap"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10"/></svg></span>
           <span class="clabel">Disc</span>
@@ -515,7 +515,7 @@
 
   <footer class="col">
     <span>A Christmas Carol &middot; Sega Saturn</span>
-    <span>Emulation: EmulatorJS (Yabause) &middot; Pad photo: Evan-Amos &middot; <a href="__DISC_FILE__" download>Download disc</a></span>
+    <span>Emulation: EmulatorJS (Yabause) &middot; Pad photo: Evan-Amos &middot; <a href="__DOWNLOAD__" download>Download disc (zip)</a></span>
   </footer>
 
 <script>

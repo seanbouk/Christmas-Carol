@@ -4,8 +4,10 @@
     python tools/web/serve.py --zip      # ... and zips it for itch: build/web-itch/christmas-carol-itch.zip
     python tools/web/serve.py --shots    # or: headless Chrome, screenshots to build/web/shots (Playwright)
 
-Puts tools/web/index.html (the disc's name and ?v=<commit> stamped in), tools/web/assets and
-build/saturn/level.iso (build it first) into build/web (git-ignored). The page maps the keyboard itself,
+Puts tools/web/index.html (the disc's name and ?v=<commit> stamped in), tools/web/assets,
+build/saturn/level.iso (build it first) for the page's emulator, and the Disc button's download
+(christmas-carol-saturn.zip: the iso/cue for emulators, the raw bin/cue for real Saturns, and a readme)
+into build/web (git-ignored). The page maps the keyboard itself,
 two keys to each pad button (see KEYS in index.html).
 """
 import functools
@@ -23,6 +25,32 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SRC = os.path.join(ROOT, "tools", "web")
 WEB = os.path.join(ROOT, "build", "web")
 DISC = "christmas-carol.iso"
+DOWNLOAD = "christmas-carol-saturn.zip"
+DOWNLOAD_README = """A Christmas Carol: Sega Saturn
+=============================
+
+One disc, two forms:
+
+  emulator/       christmas-carol.cue + .iso (2048-byte sectors)
+                  Open the .cue in Mednafen (needs a Saturn BIOS dumped from your own console),
+                  Kronos, Yaba Sanshiro or another Saturn emulator.
+
+  real-saturn/    christmas-carol.cue + .bin (raw 2352-byte sectors)
+                  For a Satiator, Fenrir or other optical drive emulator: copy the folder to its
+                  SD card. Or burn it to a CD-R for a console that boots CD-Rs.
+
+Controls (Saturn pad)
+  D-pad    walk and turn (seated: look up and down)
+  L / R    step sideways
+  A        sit, stand, look (hold)
+  B        push the candle forward; light things
+  C        raise the candle
+  Y        wave the candle
+  Z        hold the candle out to the side; snuff it
+  START    start
+
+Play it in a browser: https://seanofearth.itch.io/
+"""
 PORT = int(os.environ.get("CAROL_WEB_PORT", 8765))   # another port when one is already serving
 
 
@@ -43,9 +71,26 @@ def build():
         shutil.rmtree(full) if os.path.isdir(full) else os.remove(full)
     shutil.copytree(os.path.join(SRC, "assets"), os.path.join(WEB, "assets"))
     html = open(os.path.join(SRC, "index.html"), encoding="utf-8").read()
-    html = html.replace("__DISC_FILE__", DISC).replace("__DISC__", f"{DISC}?v={stamp()}")
+    html = html.replace("__DOWNLOAD__", DOWNLOAD).replace("__DISC__", f"{DISC}?v={stamp()}")
     open(os.path.join(WEB, "index.html"), "w", encoding="utf-8", newline="\n").write(html)
     shutil.copy(os.path.join(ROOT, "build", "saturn", "level.iso"), os.path.join(WEB, DISC))
+    disc_zip(os.path.join(WEB, DOWNLOAD))
+
+
+def disc_zip(path):
+    """The download: the disc for emulators (iso/cue) and for real Saturns (raw bin/cue), and a readme."""
+    sat = os.path.join(ROOT, "build", "saturn")
+    name = DISC[:-4]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"{name}/README.txt", DOWNLOAD_README.replace("\n", "\r\n"))
+        for sub, src, mode in (("emulator", os.path.join(sat, "level.iso"), "MODE1/2048"),
+                               ("real-saturn", os.path.join(sat, "sat", "level.bin"), "MODE1/2352")):
+            ext = src[-3:]
+            if os.path.getmtime(src) + 120 < os.path.getmtime(os.path.join(sat, "level.iso")):
+                raise SystemExit(f"{src} is older than level.iso: rebuild the disc")
+            z.write(src, f"{name}/{sub}/{name}.{ext}")
+            z.writestr(f"{name}/{sub}/{name}.cue",
+                       f'FILE "{name}.{ext}" BINARY\r\n  TRACK 01 {mode}\r\n    INDEX 01 00:00:00\r\n')
 
 
 def zip_for_itch():
